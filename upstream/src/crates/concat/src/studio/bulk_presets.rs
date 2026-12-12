@@ -1318,10 +1318,17 @@ impl Studio {
         if !images&&!videos{self.notify("Choose Images or Video Clips first.",true);return;}
         if !self.gpu_bulk_ready(){return;}
         let mode=match mode{0 if index<0=>"unified_remove",0=>"unified",2=>"unified_random",3=>"unified_favorites",_=>return};
+        if mode=="unified"&&unified_motion::image_only(index)&&!images{
+            self.notify("Slow Push-in, Gentle Pan and Pull-out apply to image clips only. Enable Images to use them.",true);return;
+        }
         self.flush_commit();
         if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            if mode=="unified"&&unified_motion::image_only(index){
+                self.notify("Image camera moves apply to image clips, not a compound parent. Open the compound and select its image clips.",true);return;
+            }
             let choice=if mode=="unified_remove"{None}else if mode=="unified"{Some(index)}else{
-                let pool:Vec<_>=(0..=58).filter(|i|unified_motion::compatible(*i,phase))
+                let pool:Vec<_>=(0..=61).filter(|i|unified_motion::compatible(*i,phase))
+                    .filter(|i|!unified_motion::image_only(*i))
                     .filter(|i|mode!="unified_favorites"||unified_motion::preset_id(*i).is_some_and(|id|self.prefs.physics_motion_favourites.iter().any(|f|f==id))).collect();
                 if pool.is_empty(){self.notify("No compatible favorite animation.",true);return;}
                 Some(pool[fresh_draw()(pool.len())])
@@ -1332,6 +1339,7 @@ impl Studio {
         }
         let media=self.gpu_picture_media();
         let ids:Vec<_>=self.timeline().clips.iter().filter(|c|self.bulk_visible_child(c)&&requested_picture(c,images,videos)
+            && (!unified_motion::image_only(index)||c.kind==ClipKind::Image)
             && !c.extra.contains_key("canvasOwner")&&!c.extra.contains_key("concatOverlayMember")
             && !self.locked(&c.track_id)&&self.timeline().track(&c.track_id).is_some_and(|t|t.visible)
             &&media.contains(c.media_id.as_str())&&(!selected_only||self.selection.contains(&c.id)))
@@ -1360,7 +1368,7 @@ impl Studio {
     pub fn remember_animation_settings(&mut self,index:i32,strength:f32,duration:f32,speed:f32,intensity:f32,canvas:crate::ui::CanvasMotionData) {
         let Some(id)=animation_favourite_id(index) else {return;};
         let mut saved=self.animation_settings(index);
-        if (9..30).contains(&index) || (45..59).contains(&index) {saved.canvas=canvas_controls(&canvas);saved.corners=f64::from(canvas.corner_radius).clamp(0.0,0.2);}
+        if (9..30).contains(&index) || (45..62).contains(&index) {saved.canvas=canvas_controls(&canvas);saved.corners=f64::from(canvas.corner_radius).clamp(0.0,0.2);}
         else {
             saved.physics=PhysicsControls {strength:f64::from(strength),duration:f64::from(duration),speed:f64::from(speed),intensity:f64::from(intensity)};
             saved.canvas.auto_fit=canvas.auto_fit;
@@ -1618,13 +1626,18 @@ mod tests {
         assert!(animation_from_index(44).is_some());
         assert_eq!(animation_favourite_id(45), Some(CanvasMotionPreset::ALL[21].id()));
         assert_eq!(animation_favourite_id(58), Some(CanvasMotionPreset::ALL[34].id()));
-        assert_eq!(animation_favourite_id(59), None);
-        let ids: HashSet<_> = (0..59).map(|index| animation_favourite_id(index).unwrap()).collect();
-        assert_eq!(ids.len(), 59, "all persisted animation IDs must remain unique");
+        assert_eq!(animation_favourite_id(59), Some("canvas-motion.slow-push-in"));
+        assert_eq!(animation_favourite_id(60), Some("canvas-motion.gentle-pan"));
+        assert_eq!(animation_favourite_id(61), Some("canvas-motion.pull-out"));
+        let ids: HashSet<_> = (0..62).map(|index| animation_favourite_id(index).unwrap()).collect();
+        assert_eq!(ids.len(), 62, "all persisted animation IDs must remain unique");
         for canvas_index in 0..35 {
             let card_index = if canvas_index < 21 { canvas_index+9 } else { canvas_index+24 };
             assert_eq!(animation_favourite_id(card_index),
                 CanvasMotionPreset::from_index(canvas_index).map(CanvasMotionPreset::id));
+        }
+        for (offset,preset) in CanvasMotionPreset::ANIMATION_ONLY.iter().enumerate(){
+            assert_eq!(animation_favourite_id(59+offset as i32),Some(preset.id()));
         }
         for index in (0..9).chain(30..45) {
             let kind = animation_from_index(index).expect("all Basic/Physics cards must route");
@@ -1862,13 +1875,13 @@ mod mcp_canvas_index_tests {
     use super::*;
     #[test]
     fn maps_every_canvas_gui_row_to_one_native_preset() {
-        let rows: Vec<i32> = (9..=29).chain(45..=58).collect();
+        let rows: Vec<i32> = (9..=29).chain(45..=58).chain(59..=61).collect();
         let mapped: Vec<_> = rows.iter().map(|&row| canvas_preset_index(row).unwrap()).collect();
-        assert_eq!(mapped, (0..35).collect::<Vec<_>>());
+        assert_eq!(mapped, (0..38).collect::<Vec<_>>());
         for row in rows {
             assert_eq!(animation_favourite_id(row), CanvasMotionPreset::from_index(canvas_preset_index(row).unwrap()).map(CanvasMotionPreset::id));
         }
-        for row in [-1, 0, 8, 30, 44, 59] { assert_eq!(canvas_preset_index(row), None); }
+        for row in [-1, 0, 8, 30, 44, 62] { assert_eq!(canvas_preset_index(row), None); }
     }
 }
 

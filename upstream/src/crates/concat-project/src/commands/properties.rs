@@ -472,41 +472,252 @@ pub(super) fn apply(
             })
         }
 
+        Command::SetClipMask {
+            clip_id,
+            mask,
+            transition_behavior,
+            entrance_start_at,
+            entrance_end_at,
+        } => {
+            let clip=project.active_mut().clip_mut(&clip_id).ok_or_else(||CommandError::UnsafeEdit {
+                reason:"The mask target no longer exists; re-read the selected clips".into()
+            })?;
+            let has_incoming_transition=clip.transition_in.is_some();
+            let behavior=match transition_behavior {
+                Some(value)=>value,
+                None if has_incoming_transition=>return Err(CommandError::UnsafeEdit {
+                    reason:"This clip already has an incoming transition. Choose transitionBehavior preserve, replace or combine before adding the mask.".into()
+                }),
+                None=>crate::model::MaskTransitionBehavior::Preserve,
+            };
+            let next_mask=if mask.is_null(){None}else{
+                let parsed=serde_json::from_value::<crate::model::ClipMask>(mask)
+                    .map_err(|error|CommandError::UnsafeEdit {
+                        reason:format!("The mask geometry is invalid: {error}")
+                    })?;
+                Some(parsed.tidy())
+            };
+            if behavior!=crate::model::MaskTransitionBehavior::Combine
+                &&(entrance_start_at.is_some()||entrance_end_at.is_some()) {
+                return Err(CommandError::UnsafeEdit {
+                    reason:"entranceStartAt and entranceEndAt are only valid with transitionBehavior combine".into()
+                });
+            }
+            if behavior==crate::model::MaskTransitionBehavior::Combine {
+                if next_mask.is_none() {
+                    return Err(CommandError::UnsafeEdit { reason:"A combined entrance reveal requires a mask object".into() });
+                }
+                if clip.is_keyed(KeyProperty::MaskOpacity) {
+                    return Err(CommandError::UnsafeEdit {
+                        reason:"The mask already has maskOpacity keyframes. They were preserved; clear or reposition them before requesting a combined entrance.".into()
+                    });
+                }
+                if next_mask.as_ref().is_some_and(|value|value.opacity<=0.0) {
+                    return Err(CommandError::UnsafeEdit {
+                        reason:"A combined entrance needs a visible mask opacity above zero; use preserve for a fully bypassed mask.".into()
+                    });
+                }
+                let default_end=clip.transition_in.as_ref()
+                    .map(|transition|transition.duration/clip.duration.max(1.0/60.0))
+                    .filter(|value|value.is_finite()&&*value>0.0)
+                    .unwrap_or(0.25).clamp(0.01,1.0);
+                let start=entrance_start_at.unwrap_or(0.0);
+                let end=entrance_end_at.unwrap_or(default_end);
+                if !start.is_finite()||!end.is_finite()
+                    ||start<0.0||end>1.0||start>=end {
+                    return Err(CommandError::UnsafeEdit {
+                        reason:"Combined mask entrance needs 0 <= entranceStartAt < entranceEndAt <= 1".into()
+                    });
+                }
+                let before=clip.clone();
+                clip.mask=next_mask;
+                let start_opacity=clip.mask.as_ref().map_or(1.0,|value|value.opacity);
+                clip.set_key(KeyProperty::MaskOpacity,start,start_opacity,KeyEase::IN_OUT);
+                clip.set_key(KeyProperty::MaskOpacity,end,0.0,KeyEase::IN_OUT);
+                return Ok(Outcome { created_id:None, applied:*clip!=before });
+            }
+            let before=clip.clone();
+            clip.mask=next_mask;
+            if behavior==crate::model::MaskTransitionBehavior::Replace {
+                clip.transition_in=None;
+            }
+            Ok(Outcome { created_id:None, applied:*clip!=before })
+        }
         Command::FrameClip {
             clip_id,
             framing,
             at,
+            focal_x,
+            focal_y,
         } => {
-            let timeline = project.active();
-            let frame = (timeline.video.width, timeline.video.height);
-            let Some(media) = timeline
-                .clip(&clip_id)
-                .and_then(|clip| project.media_by_id(&clip.media_id))
-                .map(|item| (item.width, item.height))
-            else {
-                return Ok(Outcome::default());
+            if !at.is_finite() || !(0.0..=1.0).contains(&at) {
+                return Err(CommandError::UnsafeEdit { reason: "Fit/Fill key time must be between 0 and 1 of the clip".into() });
+            }
+            let (frame, clip_snapshot, media_width, media_height) = {
+                let timeline = project.active();
+                let frame = (timeline.video.width, timeline.video.height);
+                if frame.0 == 0 || frame.1 == 0 {
+                    return Err(CommandError::UnsafeEdit { reason: "Timeline dimensions are invalid; set a valid output size before framing media".into() });
+                }
+                let clip = timeline.clip(&clip_id).ok_or_else(||CommandError::UnsafeEdit {
+                    reason:"The framing target no longer exists; re-read the selected clips".into()
+                })?;
+                if !matches!(clip.kind,crate::model::ClipKind::Image|crate::model::ClipKind::Video) {
+                    return Err(CommandError::UnsafeEdit { reason: "Fit/Fill only supports original image and video clips".into() });
+                }
+                let media = project.media_by_id(&clip.media_id).ok_or(CommandError::MediaGone)?;
+                let width = media.width.filter(|value|*value>0).ok_or_else(||CommandError::UnsafeEdit {
+                    reason:format!("Source width is missing or invalid for {}; re-probe or reimport the media",clip.name)
+                })?;
+                let height = media.height.filter(|value|*value>0).ok_or_else(||CommandError::UnsafeEdit {
+                    reason:format!("Source height is missing or invalid for {}; re-probe or reimport the media",clip.name)
+                })?;
+                (frame,clip.clone(),width,height)
             };
-            let Some(clip) = project.active_mut().clip_mut(&clip_id) else {
-                return Ok(Outcome::default());
+            let media=(Some(media_width),Some(media_height));
+            let scale=clip_snapshot.framing_scale(framing,media,frame,at).ok_or_else(||CommandError::UnsafeEdit {
+                reason:"The source dimensions or crop geometry cannot be framed safely".into()
+            })?;
+            let crop=clip_snapshot.crop.unwrap_or_default().tidy();
+            let picture=(
+                f64::from(media_width)*(1.0-crop.left-crop.right),
+                f64::from(media_height)*(1.0-crop.top-crop.bottom),
+            );
+            let rotation=clip_snapshot.value_at(KeyProperty::Rotation,at);
+            let has_focal=focal_x.is_some()||focal_y.is_some();
+            let (offset_x,offset_y)=if has_focal {
+                if crate::canvas_viewport::Viewport::of(&clip_snapshot).is_some() {
+                    return Err(CommandError::UnsafeEdit { reason:"Canvas viewport focal framing is not supported yet; clear the viewport or use its native foreground controls".into() });
+                }
+                let focal=(focal_x.unwrap_or(0.5),focal_y.unwrap_or(0.5));
+                if !focal.0.is_finite()||!focal.1.is_finite()
+                    ||!(0.0..=1.0).contains(&focal.0)||!(0.0..=1.0).contains(&focal.1) {
+                    return Err(CommandError::UnsafeEdit { reason:"Focal coordinates must be fractions from 0 to 1 of the cropped picture".into() });
+                }
+                let (x,y)=crate::model::framing_focal_offset(picture,frame,scale,rotation,focal)
+                    .ok_or_else(||CommandError::UnsafeEdit { reason:"The focal point cannot be resolved for this source geometry".into() })?;
+                if x.abs()>crate::model::ranges::MAX_OFFSET||y.abs()>crate::model::ranges::MAX_OFFSET {
+                    return Err(CommandError::UnsafeEdit { reason:"That focal point would move the picture beyond the native ±3-frame offset range; choose a nearer point".into() });
+                }
+                (x,y)
+            } else {
+                (0.0,0.0)
             };
-            let at = at.clamp(0.0, 1.0);
-            let Some(scale) = clip.framing_scale(framing, media, frame, at) else {
-                return Ok(Outcome::default());
-            };
-            let before = clip.clone();
-            clip.write_at(KeyProperty::Scale, scale, at);
-            clip.write_at(KeyProperty::OffsetX, 0.0, at);
-            clip.write_at(KeyProperty::OffsetY, 0.0, at);
+            if framing==Framing::Fill
+                &&crate::canvas_viewport::Viewport::of(&clip_snapshot).is_none()
+                &&!crate::model::framing_covers_canvas(picture,frame,scale,rotation,(offset_x,offset_y)) {
+                return Err(CommandError::UnsafeEdit { reason:"The requested fill or focal point would expose blank canvas; choose a nearer focal point or revise the crop/rotation".into() });
+            }
+            let clip=project.active_mut().clip_mut(&clip_id).ok_or_else(||CommandError::UnsafeEdit {
+                reason:"The framing target disappeared before the edit could be applied".into()
+            })?;
+            let before=clip.clone();
+            clip.write_at(KeyProperty::Scale,scale,at);
+            clip.write_at(KeyProperty::OffsetX,offset_x,at);
+            clip.write_at(KeyProperty::OffsetY,offset_y,at);
             // A stretch is a picture pulled out of its shape, and neither a
             // fit nor a fill is: both are the picture as it was shot.
-            clip.stretch_x = 1.0;
-            clip.stretch_y = 1.0;
-            Ok(Outcome {
-                created_id: None,
-                applied: *clip != before,
-            })
+            clip.stretch_x=1.0;
+            clip.stretch_y=1.0;
+            Ok(Outcome { created_id:None, applied:*clip!=before })
         }
 
         _ => unreachable!("commands::apply routes only this module's commands here"),
+    }
+}
+
+#[cfg(test)]
+mod mask_transition_behavior_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn project_with_incoming_transition() -> Project {
+        let mut project=Project::new();
+        let mut clip=Clip::blank("c1","T1",ClipKind::Video,"clip",0.0,5.0);
+        clip.transition_in=Some(Transition {
+            id:"cross-fade".into(),
+            duration:1.0,
+            intensity:None,
+            params:Default::default(),
+        });
+        project.active_mut().clips.push(Arc::new(clip));
+        project
+    }
+
+    fn set_mask(behavior:Option<crate::model::MaskTransitionBehavior>)->Command {
+        Command::SetClipMask {
+            clip_id:"c1".into(),
+            mask:serde_json::json!({"shape":"circle"}),
+            transition_behavior:behavior,
+            entrance_start_at:None,
+            entrance_end_at:None,
+        }
+    }
+
+    #[test]
+    fn an_existing_incoming_transition_requires_an_explicit_policy() {
+        let mut project=project_with_incoming_transition();
+        let before=project.clone();
+        let result=apply(&mut project,&mut IdMint::default(),set_mask(None));
+        assert!(result.is_err());
+        assert_eq!(project,before);
+    }
+
+    #[test]
+    fn preserve_keeps_the_transition_and_replace_removes_only_that_transition() {
+        let mut preserved=project_with_incoming_transition();
+        apply(&mut preserved,&mut IdMint::default(),
+            set_mask(Some(crate::model::MaskTransitionBehavior::Preserve))).unwrap();
+        assert_eq!(preserved.active().clips[0].transition_in.as_ref().unwrap().id,"cross-fade");
+        assert!(preserved.active().clips[0].mask.is_some());
+
+        let mut replaced=project_with_incoming_transition();
+        apply(&mut replaced,&mut IdMint::default(),
+            set_mask(Some(crate::model::MaskTransitionBehavior::Replace))).unwrap();
+        assert!(replaced.active().clips[0].transition_in.is_none());
+        assert!(replaced.active().clips[0].mask.is_some());
+    }
+
+    #[test]
+    fn combine_keeps_transition_and_adds_only_mask_opacity_reveal_keys() {
+        let mut project=project_with_incoming_transition();
+        apply(&mut project,&mut IdMint::default(),
+            set_mask(Some(crate::model::MaskTransitionBehavior::Combine))).unwrap();
+        let clip=&project.active().clips[0];
+        assert_eq!(clip.transition_in.as_ref().unwrap().id,"cross-fade");
+        assert_eq!(clip.keys_on(KeyProperty::MaskOpacity).len(),2);
+        assert_eq!(clip.keys_on(KeyProperty::MaskOpacity)[0].value,1.0);
+        assert_eq!(clip.keys_on(KeyProperty::MaskOpacity)[1].value,0.0);
+        assert_eq!(clip.keys_on(KeyProperty::Opacity).len(),0);
+    }
+
+    #[test]
+    fn combine_rejects_invisible_masks_and_invalid_entrance_ranges() {
+        let mut invisible=project_with_incoming_transition();
+        let mut command=set_mask(Some(crate::model::MaskTransitionBehavior::Combine));
+        if let Command::SetClipMask{mask,..}=&mut command {
+            *mask=serde_json::json!({"shape":"circle","opacity":0.0});
+        }
+        assert!(apply(&mut invisible,&mut IdMint::default(),command).is_err());
+
+        let mut invalid_time=project_with_incoming_transition();
+        let mut command=set_mask(Some(crate::model::MaskTransitionBehavior::Combine));
+        if let Command::SetClipMask{entrance_start_at,entrance_end_at,..}=&mut command {
+            *entrance_start_at=Some(0.5);
+            *entrance_end_at=Some(0.2);
+        }
+        assert!(apply(&mut invalid_time,&mut IdMint::default(),command).is_err());
+    }
+
+    #[test]
+    fn combine_refuses_to_overwrite_existing_mask_opacity_keys() {
+        let mut project=project_with_incoming_transition();
+        let clip=project.active_mut().clip_mut("c1").unwrap();
+        clip.set_key(KeyProperty::MaskOpacity,0.4,0.6,KeyEase::LINEAR);
+        let before=project.clone();
+        let result=apply(&mut project,&mut IdMint::default(),
+            set_mask(Some(crate::model::MaskTransitionBehavior::Combine)));
+        assert!(result.is_err());
+        assert_eq!(project,before);
     }
 }

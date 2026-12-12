@@ -29,14 +29,77 @@ impl State{
         let mut view=api.production_snapshot(path)?;
         view["headless"]=json!(true);
         if action=="preset_catalogue"{
-            let family=args["family"].as_str().ok_or_else(||invalid("Missing family"))?;
-            let mut entries=if family=="project-style"{json!(concat_host::templates::styles::catalogue(&api.dirs().config,args["includeSettings"]==true).map_err(ApiError::failed)?)}else if family=="editing-template"{json!(production::smart_templates::catalogue(&api.dirs().config,args["includeSettings"]==true)?)}else if family=="overlay-asset"{native_production::shared_overlay_asset_catalogue(&api.dirs().config)?}else if family=="overlay"{native_production::overlay_catalogue(args["includeSettings"]==true)}else if family=="sfx"{json!(concat_api::sfx::catalogue(&api.dirs().config)?)}else if family=="caption"{
-                {let settings=args["includeSettings"]==true;let mut rows=concat_api::caption_presets::builtin_caption_catalogue(settings)?;rows.extend(concat_api::caption_presets::list(&api.dirs().config)?.iter().map(|p|p.catalogue(settings)));json!(rows)}
-            }else{native_production::saved_catalogue(family,args["includeSettings"]==true)?};
+            let family_name=args["family"].as_str().ok_or_else(||invalid("Missing family"))?;
+            let family=crate::capabilities::CatalogueFamily::parse(family_name)
+                .ok_or_else(||invalid("Unsupported Headless preset family"))?;
+            let mut entries=match family {
+                crate::capabilities::CatalogueFamily::ProjectStyle => json!(concat_host::templates::styles::catalogue(&api.dirs().config,args["includeSettings"]==true).map_err(ApiError::failed)?),
+                crate::capabilities::CatalogueFamily::EditingTemplate => json!(production::smart_templates::catalogue(&api.dirs().config,args["includeSettings"]==true)?),
+                crate::capabilities::CatalogueFamily::OverlayAsset => {
+                let mut rows=native_production::project_overlay_asset_catalogue(&api.dirs().config,std::path::Path::new(path))?;
+                let lib=production::overlay_library::load(&api.dirs().config)?;
+                if let Some(items)=rows.as_array_mut(){
+                    for row in items{
+                        let favorite_id=row["id"].as_str().map(|id|if row["mediaKind"]=="video"{format!("video:{id}")}else{format!("png:{id}")});
+                        row["favorite"]=json!(favorite_id.as_ref().is_some_and(|id|lib.favourites.iter().any(|saved|saved==id)));
+                    }
+                }
+                rows
+                },
+                crate::capabilities::CatalogueFamily::Overlay => native_production::overlay_catalogue(args["includeSettings"]==true),
+                crate::capabilities::CatalogueFamily::Sfx => json!(concat_api::sfx::catalogue(&api.dirs().config)?),
+                crate::capabilities::CatalogueFamily::Caption => {
+                    let settings=args["includeSettings"]==true;
+                    let mut rows=concat_api::caption_presets::builtin_caption_catalogue(settings)?;
+                    rows.extend(concat_api::caption_presets::list(&api.dirs().config)?.iter().map(|p|p.catalogue(settings)));
+                    json!(rows)
+                },
+                crate::capabilities::CatalogueFamily::Animation |
+                crate::capabilities::CatalogueFamily::Canvas |
+                crate::capabilities::CatalogueFamily::Transition |
+                crate::capabilities::CatalogueFamily::Effect |
+                crate::capabilities::CatalogueFamily::Particle |
+                crate::capabilities::CatalogueFamily::Adjustment |
+                crate::capabilities::CatalogueFamily::Typography |
+                crate::capabilities::CatalogueFamily::Font |
+                crate::capabilities::CatalogueFamily::TextPosition |
+                crate::capabilities::CatalogueFamily::TextMotion |
+                crate::capabilities::CatalogueFamily::TextHighlight |
+                crate::capabilities::CatalogueFamily::TextHierarchy |
+                crate::capabilities::CatalogueFamily::TextDecoration |
+                crate::capabilities::CatalogueFamily::TextBackdrop =>
+                    native_production::saved_catalogue(family.as_str(),args["includeSettings"]==true)?,
+            };
             let mut prefs=favorite_preferences(api);
-            if family=="overlay"{let lib=production::overlay_library::load(&api.dirs().config)?;prefs["overlayFavourites"]=json!(lib.favourites);if let Some(rows)=entries.as_array_mut(){let custom=serde_json::to_value(&lib.templates).map_err(|e|ApiError::failed(e.to_string()))?;rows.extend(native_production::custom_overlay_catalogue(&custom,args["includeSettings"]==true));}}
-            if let Some(rows)=entries.as_array_mut().filter(|_|family!="sfx"&&family!="editing-template"&&family!="project-style"){for row in rows{let key=match args["family"].as_str(){Some("animation")=>"physicsMotionFavourites",Some("canvas")=>"canvasPresetFavourites",Some("overlay")=>"overlayFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
-            if family=="animation" && args["includeSettings"]==true{
+            if matches!(family,crate::capabilities::CatalogueFamily::Overlay|crate::capabilities::CatalogueFamily::OverlayAsset){
+                let lib=production::overlay_library::load(&api.dirs().config)?;
+                prefs["overlayFavourites"]=json!(lib.favourites);
+                if family==crate::capabilities::CatalogueFamily::Overlay{
+                    if let Some(rows)=entries.as_array_mut(){
+                        let custom=serde_json::to_value(&lib.templates).map_err(|e|ApiError::failed(e.to_string()))?;
+                        rows.extend(native_production::custom_overlay_catalogue(&custom,args["includeSettings"]==true));
+                    }
+                }
+            }
+            if let Some(rows)=entries.as_array_mut().filter(|_|!matches!(family,crate::capabilities::CatalogueFamily::Sfx|crate::capabilities::CatalogueFamily::EditingTemplate|crate::capabilities::CatalogueFamily::ProjectStyle|crate::capabilities::CatalogueFamily::OverlayAsset)){for row in rows{let key=match family{crate::capabilities::CatalogueFamily::Animation=>"physicsMotionFavourites",crate::capabilities::CatalogueFamily::Canvas=>"canvasPresetFavourites",crate::capabilities::CatalogueFamily::Overlay=>"overlayFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
+            let mut collections=Vec::new();
+            if args.get("availability").is_some()&&family!=crate::capabilities::CatalogueFamily::OverlayAsset{return Err(invalid("Availability filtering applies only to overlay-asset catalogues"));}
+            if matches!(family,crate::capabilities::CatalogueFamily::Overlay|crate::capabilities::CatalogueFamily::OverlayAsset){
+                let lib=production::overlay_library::load(&api.dirs().config)?;
+                if let Some(rows)=entries.as_array_mut(){
+                    production::overlay_library::decorate_catalogue(rows,&lib,
+                        if family==crate::capabilities::CatalogueFamily::OverlayAsset{"png:"}else{""});
+                }
+                collections=production::overlay_library::collection_catalogue(&lib);
+                if let Some(selected)=args["collection"].as_str(){
+                    let rows=entries.as_array_mut().ok_or_else(||invalid("Missing overlay catalogue"))?;
+                    production::overlay_library::filter_collection(rows,&lib,family.as_str(),selected)?;
+                }
+                if let Some(selected)=args["availability"].as_str(){let rows=entries.as_array_mut().ok_or_else(||invalid("Missing overlay catalogue"))?;production::overlay_library::filter_availability(rows,selected)?;}
+            }else if args.get("collection").is_some(){
+                return Err(invalid("Collections apply only to overlay and overlay-asset catalogues"));
+            }
+            if family==crate::capabilities::CatalogueFamily::Animation && args["includeSettings"]==true{
                 if let Some(rows)=entries.as_array_mut(){
                     for row in rows.iter_mut(){
                         if row.get("smartMotion").is_some(){
@@ -50,11 +113,15 @@ impl State{
             let rows:Vec<_>=entries.as_array().into_iter().flatten().filter(|e|e.to_string().to_lowercase().contains(&query)).cloned().collect();
             let offset=args["offset"].as_u64().unwrap_or(0) as usize;let limit=args["limit"].as_u64().unwrap_or(50) as usize;
             let page:Vec<_>=rows.iter().skip(offset).take(limit).cloned().collect();let next=offset.saturating_add(page.len());
-            return Ok(json!({"family":args["family"],"entries":page,"total":rows.len(),"offset":offset,"nextOffset":(next<rows.len()).then_some(next),"revision":production::revision(&view["project"])}));
+            return Ok(json!({"family":args["family"],"entries":page,"total":rows.len(),"offset":offset,"nextOffset":(next<rows.len()).then_some(next),"collections":collections,"revision":production::revision(&view["project"]),"capability":crate::capabilities::catalogue_family_report("headless",family.as_str())}));
         }
         if args["selectedOnly"]==true{return Err(refused("Headless has no GUI selection; specify clip IDs or track/time scope"));}
         let mut out=production::inspect(action,&view,args)?;
-        if action=="editing_capabilities"{out["backend"]=json!("headless");out["headless"]=json!(true);out["supportedBatchActions"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","text_group","overlay_add","overlay_group","clip_group","adjustment_layer_add","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["supportedBatchOperations"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","text_group","overlay_add","overlay_group","clip_group","adjustment_layer_add","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["guiSelection"]=json!(false);out["note"]=json!("Use deterministic native presets, including replay-stable random modes and persisted starred presets. Headless has no GUI selection; adaptive Canvas uses original source pixels within authorized roots; built-in caption configuration is revision-bound. Local GPU preflight is not deployed render verification.");}
+        if action=="editing_capabilities"{
+            crate::capabilities::decorate_editing_capabilities(&mut out,"headless");
+            out["guiSelection"]=json!(false);
+            out["note"]=json!("Use deterministic native presets, including replay-stable random modes and persisted starred presets. Headless has no GUI selection; adaptive Canvas uses original source pixels within authorized roots; built-in caption configuration is revision-bound. Local GPU preflight is not deployed render verification.");
+        }
         Ok(out)
     }
 
@@ -235,14 +302,40 @@ impl State{
         let gpu=args["requireGpuPreflight"]==true;
         let editable:HashSet<String>=view["editableTrackIds"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
         let raw_ops=args["operations"].as_array().ok_or_else(||invalid("Missing operations"))?;
-        if production::overlay_library::needs_resolution(raw_ops){
+        let batch_id = args.get("batchId").map(|value| {
+            value.as_str().filter(|id| !id.trim().is_empty() && id.len() <= 128)
+                .map(str::to_owned).ok_or_else(||invalid("batchId must be a nonempty string of at most 128 bytes"))
+        }).transpose()?;
+        let mut operation_ids = Vec::with_capacity(raw_ops.len());
+        let mut clean_ops = Vec::with_capacity(raw_ops.len());
+        for (index, raw) in raw_ops.iter().enumerate() {
+            let id = match raw.get("operationId") {
+                Some(value) => value.as_str().filter(|id| !id.trim().is_empty() && id.len() <= 128)
+                    .map(str::to_owned).ok_or_else(||invalid("operationId must be a nonempty string of at most 128 bytes"))?,
+                None => format!("operation-{}",index+1),
+            };
+            if operation_ids.contains(&id) {return Err(invalid("operationId values must be unique within a batch"));}
+            operation_ids.push(id);
+            let mut operation=raw.clone();
+            operation.as_object_mut().ok_or_else(||invalid("Every batch operation must be an object"))?
+                .remove("operationId");
+            clean_ops.push(operation);
+        }
+        if production::overlay_library::needs_resolution(&clean_ops){
             let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
             if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Overlay library outside authorized roots"));}
         }
-        let resolved_ops=production::overlay_library::resolve_operations(&api.dirs().config,raw_ops)?;
+        let resolved_ops=production::overlay_library::resolve_operations(&api.dirs().config,&clean_ops)?;
         let ops=&resolved_ops;
         let mut work=0usize;
         for op in ops{
+            let action=op["action"].as_str().unwrap_or("");
+            if !crate::capabilities::supports_batch_action(action,"headless"){return Err(refused(&format!("Unsupported Headless batch operation: {action}")));}
+            if let Some(kind)=op.pointer("/target/kind").and_then(Value::as_str) {
+                if let Some(reason)=crate::capabilities::batch_target_refusal(action,kind) {
+                    return Err(refused(&reason));
+                }
+            }
             let cost=match op["action"].as_str(){
                 Some("native_commands")=>{production::native_command_targets(&op["commands"])?;
                     op["commands"].as_array().into_iter().flatten().map(|c|c["moves"].as_array().or_else(||c["request"]["moves"].as_array()).or_else(||c["clipIds"].as_array()).map_or_else(||if c["op"]=="insertMedia"{512}else{1},Vec::len)).sum()},
@@ -270,8 +363,8 @@ impl State{
         let out=api.production_transaction(path,dry,|session|{
             let mut editor=SavedEditor{session,editable};
             let mut reports=Vec::new();
-            for op in ops{
-                let reply=match op["action"].as_str(){
+            for (index,op) in ops.iter().enumerate(){
+                let result=match op["action"].as_str(){
                     Some("native_commands")=>editor.live_native_commands(op),
                     Some("visual_pacing")=>editor.live_visual_pacing(op),
                     Some("overlay_add")=>editor.native_typography_overlay_add(op,&config,&project_dir,Some(&roots)),
@@ -282,7 +375,11 @@ impl State{
                     Some("text_add"|"text_edit"|"text_remove"|"text_group")=>editor.live_text_operation(op),
                     Some("bulk_color")=>editor.live_color_operation(op),
                     _=>editor.saved_preset_operation(op,&prefs,&project_dir,&roots),
-                }?;
+                };
+                let reply=result.map_err(|error|refused(&format!(
+                    "Batch {} operation {} ({}) failed: {}; the atomic transaction was rolled back.",
+                    batch_id.as_deref().unwrap_or("unspecified"),index+1,operation_ids[index],error.message
+                )))?;
                 let Reply::Document(value)=reply else{return Err(invalid("Missing production report"));};
                 let report=&value["productionReport"];
                 let changed=report["changed"].as_u64().unwrap_or(0);
@@ -292,17 +389,37 @@ impl State{
                 let optional_preset=args["requireAll"]==false && matches!(op["action"].as_str(),
                     Some("bulk_canvas"|"bulk_animation"|"bulk_transition"|"bulk_effects"|"bulk_adjustment"));
                 if (changed==0&&!optional_preset)||(args["requireAll"]==true&&report["requested"].as_u64()!=Some(changed)){
-                    return Err(refused("Batch did not change all required targets"));
+                    return Err(refused(&format!(
+                        "Batch {} operation {} ({}) did not change all required targets; the atomic transaction was rolled back.",
+                        batch_id.as_deref().unwrap_or("unspecified"),index+1,operation_ids[index]
+                    )));
                 }
-                reports.push(json!({"action":op["action"],"report":report,"skipped":changed==0}));
+                reports.push(json!({
+                    "operationId":operation_ids[index],
+                    "action":op["action"],
+                    "status":if changed==0 {"skipped"} else if dry {"validated"} else {"applied"},
+                    "report":report,
+                    "skipped":changed==0
+                }));
             }
+            let minimum_font_size_audit = if let Some(value)=args.get("minimumFontSizePx") {
+                let minimum=value.as_f64().filter(|n|n.is_finite())
+                    .ok_or_else(||invalid("minimumFontSizePx must be a finite pixel value"))?;
+                let report=editor.minimum_font_size_report(minimum)?;
+                if report["violationCount"].as_u64().unwrap_or(0)>0 {
+                    return Err(refused(&format!("Minimum text size guard rejected the batch: {}",report["violations"])));
+                }
+                Some(report)
+            } else {None};
             let project=serde_json::to_value(editor.project()).map_err(|e|ApiError::failed(e.to_string()))?;
             if project==view["project"]{return Err(refused("Batch made no net change"));}
             let actual=production::revision(&project);
             if candidate.is_some_and(|v|v!=actual){return Err(refused("Candidate revision differs; rerun dry run"));}
             let receipt=if gpu&&!dry{Some(concat_api::gpu_preflight::validate(&project).map_err(ApiError::failed)?)}else{None};
             let mut result=json!({"revision":if dry{revision.clone()}else{actual.clone()},"batchReport":{
-                "operationCount":reports.len(),"operations":reports,"dryRun":dry,"committed":!dry,"singleUndo":!dry,
+                "batchId":batch_id,"status":if dry {"validated"} else {"committed"},
+                "operationCount":reports.len(),"operations":reports,"minimumFontSizeAudit":minimum_font_size_audit,
+                "dryRun":dry,"committed":!dry,"singleUndo":!dry,
                 "saved":!dry,"candidateRevision":actual,"gpuPreflightRequired":gpu,"gpuVerified":false
             }});
             if let Some(receipt)=receipt{result["batchReport"]["gpuPreflight"]=receipt;}

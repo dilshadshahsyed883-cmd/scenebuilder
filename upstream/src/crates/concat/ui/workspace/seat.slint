@@ -103,6 +103,7 @@ export component Seat inherits Rectangle {
             selected-count: Editor.media-selected-count;
             importing: Editor.importing;
             filter: Editor.media-filter;
+            media-query: Editor.media-query;
             jump-token: Editor.media-jump-token;
 
             cb-media-folder: Editor.cb-media-folder;
@@ -134,6 +135,7 @@ export component Seat inherits Rectangle {
 
             import-media => { Editor.import-media(); }
             filter-changed(filter) => { Editor.media-filter-changed(filter); }
+            search-changed(query) => { Editor.media-search-changed(query); }
             sort-changed(index) => { Editor.media-sort-changed(index); }
             floor-pressed => { Editor.blur(); }
             select(id, additive, range) => {

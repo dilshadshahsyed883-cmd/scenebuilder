@@ -24,6 +24,13 @@ export global OverlayControls {
     in property <[CatalogueEntryData]> entries;
     in-out property <int> section: 0;
     in-out property <string> query;
+    in-out property <string> selected-library-id;
+    in-out property <string> tag-draft;
+    in property <[string]> collection-names;
+    in-out property <string> selected-collection;
+    in-out property <string> collection-name-draft;
+    in-out property <bool> collection-filter-enabled: false;
+    in-out property <int> availability-filter: 0;
     callback refresh();
     callback place-selected-png(float);
     callback choose-custom(string);
@@ -300,10 +307,20 @@ export component SmartTemplateInstanceInspector inherits VerticalLayout {
     if !OverlayControls.instance-typography: VerticalLayout {
     for parameter in OverlayControls.instance-fields: VerticalLayout {
         spacing: 3px;
-        Text { text: parameter.name; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
-        if parameter.category != "mediaId": VerticalLayout {
+        if parameter.category != "scale" && parameter.category != "offsetX" && parameter.category != "offsetY" && parameter.category != "rotation": Text {
+            text: parameter.name; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm;
+        }
+        if parameter.category != "mediaId" && parameter.category != "scale" && parameter.category != "offsetX" && parameter.category != "offsetY" && parameter.category != "rotation": VerticalLayout {
             value-field := SearchField { text: parameter.description; placeholder: "Value"; }
             Button { label: "Update"; clicked => { OverlayControls.instance-edit(OverlayControls.instance-group,parameter.id,parameter.category,value-field.text); } }
+        }
+        if parameter.category == "scale" || parameter.category == "offsetX" || parameter.category == "offsetY" || parameter.category == "rotation": Param {
+            label: parameter.category == "scale" ? "Scale" : parameter.category == "offsetX" ? "Horizontal position" : parameter.category == "offsetY" ? "Vertical position" : "Rotation";
+            minimum: parameter.category == "scale" ? 0.05 : parameter.category == "rotation" ? -180 : -3;
+            maximum: parameter.category == "scale" ? 8 : parameter.category == "rotation" ? 180 : 3;
+            step: parameter.category == "rotation" ? 1 : 0.01;
+            value: parameter.description.is-float() ? parameter.description.to-float() : (parameter.category == "scale" ? 1 : 0);
+            changed(value) => { OverlayControls.instance-edit(OverlayControls.instance-group,parameter.id,parameter.category,"\{value}"); }
         }
         if parameter.category == "mediaId": VerticalLayout {
             Text { text: parameter.description; color: Theme.fg-muted; wrap: word-wrap; }

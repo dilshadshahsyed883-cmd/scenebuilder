@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::{
     AppliedFilter, AudioTrack, Background, Clip, ClipKind, ClipMask, ColorRange, ColorSpace, Crop,
     CustomFont, Cutout, CutoutMode, Enhanced, Framing, KeyEase, KeyProperty, MediaItem, MediaKind,
-    MediaOrigin, Project, ShapeStyle, SpeedPoint, Stabilize, Stroke, TextStyle, Timeline, Track,
+    MediaOrigin, MediaProvenance, Project, ShapeStyle, SpeedPoint, Stabilize, Stroke, TextStyle, Timeline, Track,
     Transition, VideoSettings,
 };
 
@@ -321,6 +321,16 @@ pub enum Command {
     AddMedia {
         /// The probed file, as described by the host.
         item: NewMedia,
+    },
+    /// Internal host-only import command. The serialized API accepts only
+    /// caller claims through media.import; clients cannot forge recorded facts.
+    /// Duplicate paths remain idempotent; existing provenance is never overwritten.
+    #[serde(skip)]
+    AddMediaWithProvenance {
+        /// The probed file, as described by the host.
+        item: NewMedia,
+        /// Caller claims and importer-recorded facts, kept separately.
+        provenance: MediaProvenance,
     },
     /// Removes a bin item and every clip referencing it, on *all* timelines
     /// - a clip whose media is gone would linger as a dead reference.
@@ -632,7 +642,19 @@ pub enum Command {
         linked_audio: bool,
     },
     /// Probe/import a replacement source and update the slot atomically, retaining one Undo.
-    ReplaceMediaFromFile { clip_id:String, item:NewMedia, use_source_duration:bool, keep_edits:bool, tracks:Vec<String>, locked_tracks:Vec<String>, #[serde(default)] linked_audio:bool },
+    ReplaceMediaFromFile {
+        clip_id: String,
+        item: NewMedia,
+        use_source_duration: bool,
+        keep_edits: bool,
+        tracks: Vec<String>,
+        locked_tracks: Vec<String>,
+        #[serde(default)]
+        linked_audio: bool,
+        /// Host-generated facts only; never accepted from serialized commands.
+        #[serde(skip)]
+        provenance: Option<MediaProvenance>,
+    },
     /// Replaces a visual source, optionally resizing its slot and rippling the explicit scope.
     ReplaceMediaInSlot {
         clip_id: String, media_id: String, use_source_duration: bool, keep_edits: bool,
@@ -824,6 +846,24 @@ pub enum Command {
         /// Which properties change, and to what.
         patch: ClipPatch,
     },
+    /// Sets or removes a shape mask while making the incoming-transition
+    /// interaction explicit. Combining adds mask-opacity reveal keys without
+    /// replacing any existing transition or unrelated keyframes.
+    SetClipMask {
+        /// The clip to mask.
+        clip_id: String,
+        /// A ClipMask object, or null to remove the mask.
+        mask: serde_json::Value,
+        /// Required when the clip already has an incoming transition.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transition_behavior: Option<crate::model::MaskTransitionBehavior>,
+        /// Normalized clip progress where the combined reveal starts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entrance_start_at: Option<f64>,
+        /// Normalized clip progress where the combined reveal completes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entrance_end_at: Option<f64>,
+    },
     /// Changes playback rate while holding the amount of source covered
     /// constant - the clip's timeline duration is what stretches, which is
     /// what makes this a speed change rather than a trim.
@@ -859,16 +899,23 @@ pub enum Command {
     /// [`crate::model::framing_scale`]; a turned picture is sized as turned).
     /// A scale or a position with keys gets a key at `at` rather than a new
     /// constant, the way every edit of a keyed property lands, so the rest
-    /// of the ride is left as it was. A no-op for a clip that is not a video
-    /// or a still, or whose media's size is unknown.
+    /// of the ride is left as it was. Missing media and invalid dimensions
+    /// are refused. Optional focal coordinates are fractions of the visible
+    /// post-crop picture; (0.5, 0.5) resets to the centred framing.
     FrameClip {
-        /// The clip to size. An unknown id is a no-op.
+        /// The clip to size.
         clip_id: String,
         /// Fit or fill.
         framing: Framing,
         /// Where in the clip, `0..=1`, a keyed property takes its key.
         #[serde(default)]
         at: f64,
+        /// Horizontal point of the cropped picture to align to frame centre, 0 left to 1 right.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focal_x: Option<f64>,
+        /// Vertical point of the cropped picture to align to frame centre, 0 top to 1 bottom.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focal_y: Option<f64>,
     },
     /// Pulls a video clip's sound out into its own audio clip on a free
     /// lane (minting one if none is free), muting the video and moving its
@@ -1214,6 +1261,7 @@ impl Command {
             Command::InsertMedia { time, .. } => bad([*time]),
             Command::CloseTrackGaps { at, .. } => bad(*at),
             Command::AddMedia { item }
+            | Command::AddMediaWithProvenance { item, .. }
             | Command::ReplaceMediaFromFile { item, .. }
             | Command::FillSlot { item, .. }
             | Command::ConsolidateClips { item, .. } => bad(item.duration) || bad(item.frame_rate),
@@ -1356,6 +1404,8 @@ impl Command {
                 || value.intensity.is_some_and(|v|!v.is_finite())
                 || bad(value.params.values().copied()),
             Command::FrameClip { at, .. } => bad([*at]),
+            Command::SetClipMask { entrance_start_at, entrance_end_at, .. } =>
+                bad(entrance_start_at.iter().chain(entrance_end_at.iter()).copied()),
             Command::SetTimelineBackground {
                 background: Background::Blur { amount },
                 ..
@@ -1456,7 +1506,8 @@ fn is_visual_property_edit(command: &Command) -> bool {
         | Command::ApplyGeneratedMotion { .. }
         | Command::ClearGeneratedMotion { .. }
         | Command::SetClipTransform { .. }
-        | Command::FrameClip { .. } => true,
+        | Command::FrameClip { .. }
+        | Command::SetClipMask { .. } => true,
         _ => false,
     }
 }
@@ -1590,6 +1641,7 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
         command @ (Command::InsertMedia { .. } | Command::ReplaceMediaInSlot { .. }
             | Command::CloseTrackGaps { .. } | Command::CloseAllTrackGaps { .. } | Command::SetClipGroup { .. } | Command::SetClipGroupCollapsed { .. } | Command::SetNestedClipGroupCollapsed { .. } | Command::SetTimelineMagnetic { .. } | Command::SetGpuCaptionRequest { .. } | Command::SetCaptionPresetSettings { .. } | Command::RegroupCaptions { .. } | Command::SetPlanningProfile { .. } | Command::ImportGpuCaptions { .. } | Command::ScopedMoveClips { .. } | Command::ReplaceMediaFromFile { .. }) => editing::apply(project, mint, command),
         command @ (Command::AddMedia { .. }
+        | Command::AddMediaWithProvenance { .. }
         | Command::SetMediaPlaceholder { .. }
         | Command::FillSlot { .. }
         | Command::RemoveMedia { .. }
@@ -1627,7 +1679,8 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
         | Command::ClearEffectKeys { .. }
         | Command::SetClipSpeedCurve { .. }
         | Command::SetClipTransform { .. }
-        | Command::FrameClip { .. }) => properties::apply(project, mint, command),
+        | Command::FrameClip { .. }
+        | Command::SetClipMask { .. }) => properties::apply(project, mint, command),
         command @ (Command::DetachAudio { .. } | Command::ExtractAudio { .. } | Command::ReattachAudio { .. } | Command::ApplyMusicDucking { .. } | Command::ApplySpeechDucking { .. } | Command::ClearMusicDucking { .. }) => {
             audio::apply(project, mint, command)
         }

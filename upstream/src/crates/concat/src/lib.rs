@@ -908,7 +908,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     app.global::<TransitionControls>().on_apply(on_window!(|state, json:SharedString| {
         state.set_transition_controls(&json);
     }));
-    app.global::<OverlayControls>().on_refresh(on_window!(|_state| {}));
+    app.global::<OverlayControls>().on_refresh(on_window!(|state| { state.reload_overlay_library(); }));
     app.global::<OverlayControls>().on_place_selected_png(on_window!(|state,duration:f32| {state.place_selected_overlay_png(duration); }));
     {
         let weak=app.as_weak();
@@ -1598,6 +1598,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     // ── the bin ──
     editor.on_media_filter_changed(on_window!(|state, filter: MediaFilter| {
         state.handle(Msg::Media(MediaMsg::FilterChanged(filter)));
+    }));
+    editor.on_media_search_changed(on_window!(|state, query: SharedString| {
+        state.handle(Msg::Media(MediaMsg::SearchChanged(query.to_string())));
     }));
     editor.on_media_sort_changed(on_window!(|state, index: i32| {
         state.handle(Msg::Media(MediaMsg::SortChanged(index)));

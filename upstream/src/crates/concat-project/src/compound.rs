@@ -1514,7 +1514,7 @@ fn scoped_targets(scope:&Scope,command:&Command)->bool{
             !moves.is_empty()&&moves.iter().all(|m|scope.members.contains(&m.clip_id)&&seen.insert(&m.clip_id))
         },
         Command::TrimClip{clip_id,..}|Command::ReplaceMediaInSlot{clip_id,..}|Command::ReplaceMediaFromFile{clip_id,..}|Command::ReplaceClipMedia{clip_id,..}|
-        Command::UpdateClip{clip_id,..}|Command::SetClipTransform{clip_id,..}|Command::SetClipKey{clip_id,..}|Command::ClearClipKey{clip_id,..}|
+        Command::UpdateClip{clip_id,..}|Command::SetClipMask{clip_id,..}|Command::SetClipTransform{clip_id,..}|Command::SetClipKey{clip_id,..}|Command::ClearClipKey{clip_id,..}|
         Command::ClearClipKeys{clip_id,..}|Command::SetEffectKey{clip_id,..}|Command::ClearEffectKey{clip_id,..}|Command::ClearEffectKeys{clip_id,..}|
         Command::ApplyGeneratedMotion{clip_id,..}|Command::ClearGeneratedMotion{clip_id,..}|Command::SetClipSpeed{clip_id,..}|Command::SetClipSpeedCurve{clip_id,..}|Command::FrameClip{clip_id,..}=>scope.members.contains(clip_id),
         Command::SplitClips{clip_ids,..}|Command::RemoveClips{clip_ids,..}|Command::SetClipGroup{clip_ids,..}|Command::SetClipGroupCollapsed{clip_ids,..}=>{
@@ -1538,7 +1538,7 @@ fn allowed(command:&Command)->bool{
         Command::SetClipGroup{..}|Command::SetClipGroupCollapsed{..}|Command::SetParentTransition{..}=>true,
         Command::DragClips{request}=>!request.magnetic,
         Command::InsertMedia{..}|Command::ReplaceMediaInSlot{linked_audio:false,..}|Command::ReplaceMediaFromFile{linked_audio:false,..}|Command::ReplaceClipMedia{..}|Command::CopyClips{..}|Command::MoveClips{..}|Command::TrimClip{..}|Command::SplitClips{..}|Command::RemoveClips{..}|
-        Command::UpdateClip{..}|Command::SetClipTransform{..}|Command::SetClipKey{..}|Command::ClearClipKey{..}|
+        Command::UpdateClip{..}|Command::SetClipMask{..}|Command::SetClipTransform{..}|Command::SetClipKey{..}|Command::ClearClipKey{..}|
         Command::ClearClipKeys{..}|Command::SetEffectKey{..}|Command::ClearEffectKey{..}|Command::ClearEffectKeys{..}|
         Command::ApplyGeneratedMotion{..}|Command::ClearGeneratedMotion{..}|Command::SetClipSpeed{..}|Command::SetClipSpeedCurve{..}|Command::FrameClip{..}=>true,
         _=>false

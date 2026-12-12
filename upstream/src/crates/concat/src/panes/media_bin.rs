@@ -8,11 +8,14 @@
 //! document's: the integer row Slint knows each item by, the selection,
 //! the filter and the sort, and the card artwork. The peaks and
 //! filmstrips are not here: the lanes draw them too, so they stay on the
-//! controller's art store. An import probes on a worker and comes back
-//! as [`MediaMsg::Imported`], one batch of `AddMedia` commands.
+//! controller's art store. An import is copied into the project and probed
+//! on a worker, then comes back as [`MediaMsg::Imported`], one batch of
+//! `AddMedia` commands. The source files are never changed.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use concat_host::media::{self, MediaSummary};
 use concat_project::Command;
@@ -25,10 +28,42 @@ use crate::panes::Msg;
 use crate::studio::Studio;
 use crate::ui::{MediaFilter, MediaItemData, MediaKind};
 
+/// A provisional project copy is removed unless its AddMedia batch commits.
+/// Arc ownership makes cleanup safe if an in-flight UI message is cloned.
+#[derive(Debug)]
+struct PendingMediaCleanup {
+    path: PathBuf,
+    keep: AtomicBool,
+}
+impl Drop for PendingMediaCleanup {
+    fn drop(&mut self) {
+        if !self.keep.load(Ordering::Acquire) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ImportedMedia {
+    summary: MediaSummary,
+    display_name: String,
+    cleanup: Option<Arc<PendingMediaCleanup>>,
+    provenance: Option<model::MediaProvenance>,
+}
+impl ImportedMedia {
+    fn keep(&self) {
+        if let Some(cleanup) = &self.cleanup {
+            cleanup.keep.store(true, Ordering::Release);
+        }
+    }
+}
+
 /// Everything that can happen to the bin.
 #[derive(Clone, Debug)]
 pub enum MediaMsg {
     FilterChanged(MediaFilter),
+    /// Search media names and recorded/supplied provenance.
+    SearchChanged(String),
     /// 0 added, 1 name, 2 kind.
     SortChanged(i32),
     /// A card clicked, by its row; additive keeps what was selected.
@@ -50,8 +85,8 @@ pub enum MediaMsg {
     RemoveSelected,
     /// Files picked, dropped or handed over by the platform.
     Import(Vec<PathBuf>),
-    /// The import's worker is done probing.
-    Imported(Vec<Result<MediaSummary, String>>),
+    /// The import worker has copied and probed the media.
+    Imported(Vec<Result<ImportedMedia, String>>),
     /// Everything selected goes on the timeline at the playhead.
     SelectAllVisible,
     AddSelected {
@@ -69,6 +104,8 @@ pub struct MediaBin {
     pub selected: HashSet<String>,
     anchor: Option<String>,
     pub filter: MediaFilter,
+    /// Case-insensitive search over names, paths and provenance fields.
+    pub query: String,
     /// 0 = Added, 1 = Name, 2 = Kind
     pub sort: usize,
     /// The cards' pictures by media id.
@@ -88,6 +125,7 @@ impl Default for MediaBin {
             selected: HashSet::new(),
             anchor: None,
             filter: MediaFilter::All,
+            query: String::new(),
             sort: 0,
             thumbs: HashMap::new(),
             waves: Default::default(),
@@ -101,6 +139,7 @@ impl MediaBin {
     pub fn update(&mut self, msg: MediaMsg, studio: &mut Studio) {
         match msg {
             MediaMsg::FilterChanged(filter) => self.filter = filter,
+            MediaMsg::SearchChanged(query) => self.query = query,
             MediaMsg::SortChanged(index) => self.sort = (index.max(0) as usize).min(2),
             MediaMsg::Select {
                 row,
@@ -179,37 +218,85 @@ impl MediaBin {
                 });
             }
             MediaMsg::Import(paths) => {
-                if paths.is_empty() || studio.session.is_none() {
+                let Some(project_path) = studio.session.as_ref().map(|session| session.path().to_owned()) else {
+                    return;
+                };
+                if paths.is_empty() {
                     return;
                 }
                 spawn_in_project(
                     move || {
-                        paths
-                            .iter()
-                            .map(|path| media::probe(&path.to_string_lossy()))
-                            .collect::<Vec<_>>()
+                        let project = PathBuf::from(project_path).canonicalize()
+                            .map_err(|e| format!("Could not resolve project folder: {e}"))?;
+                        paths.iter().map(|path| {
+                            let source = media::probe(&path.to_string_lossy())?;
+                            let display_name = source.to_new_media().name;
+                            let copied = media::copy_to_project(&project, &source.path)?;
+                            let cleanup = copied.created_file.then(|| Arc::new(PendingMediaCleanup {
+                                path: copied.path.clone(),
+                                keep: AtomicBool::new(false),
+                            }));
+                            let source_path = copied.source_path.clone();
+                            let content_sha256 = copied.sha256.clone();
+                            let is_image = source.kind == model::MediaKind::Image;
+                            let summary = if copied.created_file || copied.path != source_path {
+                                let destination = copied.path.to_str()
+                                    .ok_or_else(|| "project media path is not valid Unicode".to_owned())?;
+                                media::probe(destination)?
+                            } else {
+                                source
+                            };
+                            let provenance = if is_image {
+                                Some(media::make_provenance(&source_path, &content_sha256, None)?)
+                            } else {
+                                None
+                            };
+                            Ok(ImportedMedia { summary, display_name, cleanup, provenance })
+                        }).collect::<Vec<_>>()
                     },
                     |studio, _, _, results| studio.handle(Msg::Media(MediaMsg::Imported(results))),
                 );
             }
             MediaMsg::Imported(results) => {
+                if studio.session.is_none() {
+                    return;
+                }
                 let mut commands = Vec::new();
                 let mut failures = Vec::new();
+                let mut imported = Vec::new();
                 for result in results {
                     match result {
-                        Ok(summary) => commands.push(Command::AddMedia {
-                            item: summary.to_new_media(),
-                        }),
+                        Ok(media) => {
+                            let mut item = media.summary.to_new_media();
+                            item.name = media.display_name.clone();
+                            if let Some(provenance) = media.provenance.clone() {
+                                commands.push(Command::AddMediaWithProvenance { item, provenance });
+                            } else {
+                                commands.push(Command::AddMedia { item });
+                            }
+                            imported.push(media);
+                        }
                         Err(error) => failures.push(error),
                     }
                 }
-                let added = commands.len();
-                if !commands.is_empty() {
-                    studio.apply(Command::Batch { commands });
+                let added = imported.len();
+                let paths = imported.iter().map(|media| media.summary.path.clone()).collect::<Vec<_>>();
+                let committed = if commands.is_empty() {
+                    false
+                } else {
+                    let result = studio.apply(Command::Batch { commands });
+                    result.is_some() || paths.iter().all(|path| {
+                        studio.project().media.iter().any(|item| item.path == *path)
+                    })
+                };
+                if committed {
+                    for media in &imported {
+                        media.keep();
+                    }
                 }
                 if let Some(error) = failures.first() {
                     studio.notify(&probe_error(error), true);
-                } else if added > 0 {
+                } else if committed {
                     studio.notify(
                         &if added == 1 {
                             t("mediaBin.importedOneFile")
@@ -295,6 +382,30 @@ impl MediaBin {
         }
     }
 
+    /// Match the visible text and provenance fields without changing the
+    /// media's project path or treating caller-supplied claims as verified.
+    fn matches_query(query: &str, item: &MediaItem) -> bool {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() { return true; }
+        let provenance = item.provenance.as_ref();
+        let supplied = provenance.and_then(|record| record.supplied.as_ref());
+        let imported_at = provenance.map(|record| record.recorded.imported_at_unix_ms.to_string());
+        [
+            Some(item.id.as_str()),
+            Some(item.name.as_str()),
+            Some(item.path.as_str()),
+            provenance.map(|record| record.recorded.source_path.as_str()),
+            provenance.map(|record| record.recorded.original_filename.as_str()),
+            provenance.map(|record| record.recorded.content_sha256.as_str()),
+            imported_at.as_deref(),
+            supplied.and_then(|claims| claims.source_uri.as_deref()),
+            supplied.and_then(|claims| claims.capture_time.as_deref()),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|value| value.to_lowercase().contains(&needle))
+    }
+
     /// A click: the one card, or toggled into what is held.
     fn select(&mut self, id: String, additive: bool) {
         self.anchor = Some(id.clone());
@@ -340,7 +451,9 @@ impl MediaBin {
         let mut visible: Vec<&MediaItem> = project
             .media
             .iter()
-            .filter(|item| Self::shows(self.filter, item))
+            .filter(|item| {
+                Self::shows(self.filter, item) && Self::matches_query(&self.query, item)
+            })
             .collect();
         match self.sort {
             // Added: the import order, as the document keeps it.
@@ -475,6 +588,40 @@ mod tests {
             });
         }
         project
+    }
+
+    #[test]
+    fn search_matches_import_names_and_supplied_or_recorded_provenance() {
+        let mut project = project();
+        let image = project.media.iter_mut().find(|item| item.id == "i1").unwrap();
+        image.provenance = Some(model::MediaProvenance {
+            supplied: Some(model::MediaProvenanceInput {
+                source_uri: Some("https://archive.example/stadium/final-frame".into()),
+                capture_time: Some("2026-12-12T04:00:00Z".into()),
+            }),
+            recorded: model::MediaProvenanceRecord {
+                source_path: "/imports/football/stadium-final.png".into(),
+                imported_at_unix_ms: 1_797_055_200_000,
+                original_filename: "stadium-final.png".into(),
+                content_sha256: "a".repeat(64),
+            },
+        });
+        let mut bin = MediaBin::default();
+        let hash_query = "a".repeat(64);
+        for query in [
+            "stadium-final.png",
+            "/imports/football",
+            "archive.example",
+            "2026-12-12T04:00",
+            "1797055200000",
+            hash_query.as_str(),
+        ] {
+            bin.query = query.to_owned();
+            let ids: Vec<&str> = bin.visible(&project).iter().map(|item| item.id.as_str()).collect();
+            assert_eq!(ids, ["i1"], "query should match provenance: {query}");
+        }
+        bin.query = "not-in-this-project".into();
+        assert!(bin.visible(&project).is_empty());
     }
 
     #[test]

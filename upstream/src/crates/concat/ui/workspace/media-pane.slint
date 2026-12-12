@@ -1395,7 +1395,7 @@ export component ShelfGrid inherits Rectangle {
 component OverlayCardGrid inherits Rectangle {
     in property <[CatalogueEntryData]> entries;
     in property <bool> favourites-only: false;
-    callback picked(id:string,name:string,kind:int);
+    callback picked(id:string,name:string,kind:int,user-tags:string);
     property <length> gap: 8px;
     property <int> cols: root.favourites-only ? 2 : Math.max(1,Math.floor((root.width + root.gap) / (102px + root.gap)));
     property <length> card-w: (root.width - (root.cols - 1) * root.gap) / root.cols;
@@ -1412,8 +1412,8 @@ component OverlayCardGrid inherits Rectangle {
         favourite:item.favourite;
         selected:LibraryFocus.page==14 && LibraryFocus.selected-id==item.id;
         inspect-only:true;
-        inspected => { root.picked(item.id,item.name,item.group); }
-        applied => { root.picked(item.id,item.name,item.group); }
+        inspected => { root.picked(item.id,item.name,item.group,item.user_tags); }
+        applied => { root.picked(item.id,item.name,item.group,item.user_tags); }
         favourited(on) => { OverlayControls.library-edit("favorite",item.id,""); }
     }
 }
@@ -1954,10 +1954,11 @@ component AnimationFavoriteCards inherits Rectangle {
             : index == 26 || index == 44 || index == 48 || index == 49 ? 3
             : index == 34 || index == 46 || index == 52 || index == 57 ? 4
             : index == 24 || index == 28 || index == 29 || index == 35
-                || index == 51 || (index >= 53 && index <= 56) || index == 58 ? 5 : 0;
+                || index == 51 || (index >= 53 && index <= 56) || index == 58 ? 5
+            : index >= 59 && index <= 61 ? 6 : 0;
     }
     pure function eligible(index: int) -> bool {
-        return index >= 0 && index < 59
+        return index >= 0 && index < 62
             && (Keyframes.animation-phase == 1 ? Keyframes.animation-in-compatible[index]
                 : Keyframes.animation-phase == 2 ? Keyframes.animation-out-compatible[index]
                 : Keyframes.animation-combo-compatible[index])
@@ -2051,6 +2052,8 @@ export component MediaPane inherits Rectangle {
     /// its pick and the answer comes back here, so the editor can narrow
     /// the bin itself - to all its media, for a file it just made.
     in property <MediaFilter> filter: MediaFilter.all;
+    /// Search across media names, original source paths and provenance facts.
+    in property <string> media-query;
     /// See Editor.media-jump-token: turn to the Media page.
     in property <int> jump-token;
     changed jump-token => { root.tab = 0; }
@@ -2085,6 +2088,7 @@ export component MediaPane inherits Rectangle {
 
     callback import-media();
     callback filter-changed(filter: MediaFilter);
+    callback search-changed(query: string);
     /// The sort dropdown beside the import button picked a new order.
     callback sort-changed(index: int);
     /// A press on the bin's floor; see Editor.blur.
@@ -2318,7 +2322,7 @@ export component MediaPane inherits Rectangle {
         ? ["All Categories", "Fade & Reveal", "Zoom & Pop", "Slide & Fly-in", "Spring & Bounce", "Orbit & Glide"]
         : Keyframes.animation-phase == 2
             ? ["All Categories", "Fade & Dissolve", "Zoom & Pull-away", "Slide & Fly-out", "Spin & Tumble", "Drop & Recoil"]
-            : ["All Categories", "Breathing & Floating", "Pendulum & Swing", "Boomerang & Return", "Orbit & Spiral", "Multi-point Paths"];
+            : ["All Categories", "Breathing & Floating", "Pendulum & Swing", "Boomerang & Return", "Orbit & Spiral", "Multi-point Paths", "Camera Moves"];
     changed animation-filter => { Keyframes.animation-favourites-browser = root.animation-filter == 1; }
     property <[AnimationCardData]> animation-basic-cards: [
         {index: 0, name: "Spring Zoom", art: @image-url("../assets/animation-card-0.svg")},
@@ -2381,7 +2385,10 @@ export component MediaPane inherits Rectangle {
         {index: 55, name: "Staircase Motion", art: @image-url("../assets/animation-card-40.svg")},
         {index: 56, name: "Wave Surf", art: @image-url("../assets/animation-card-41.svg")},
         {index: 57, name: "Magnetic Dock", art: @image-url("../assets/animation-card-42.svg")},
-        {index: 58, name: "Rail Switch", art: @image-url("../assets/animation-card-43.svg")}
+        {index: 58, name: "Rail Switch", art: @image-url("../assets/animation-card-43.svg")},
+        {index: 59, name: "Slow Push-in", art: @image-url("../assets/animation-card-15.svg")},
+        {index: 60, name: "Gentle Pan", art: @image-url("../assets/animation-card-24.svg")},
+        {index: 61, name: "Pull-out", art: @image-url("../assets/animation-card-17.svg")}
     ];
 
 
@@ -2981,7 +2988,15 @@ export component MediaPane inherits Rectangle {
                         busy: root.importing;
                         clicked => { root.import-media(); }
                     }
-                    Rectangle { horizontal-stretch: 1; }
+                    SearchField {
+                        horizontal-stretch: 1;
+                        height: Theme.h;
+                        text: root.media-query;
+                        placeholder: "Search name, source, capture time or SHA-256";
+                        edited(text) => { root.search-changed(text); }
+                        property <string> held: root.media-query;
+                        changed held => { self.text = self.held; }
+                    }
                     // Sort, and sort only: narrowing the bin by kind is the
                     // sidebar's, where each kind carries its count and the
                     // current one stays lit. A second control saying the same
@@ -3072,7 +3087,9 @@ export component MediaPane inherits Rectangle {
 
                 if root.tab == 0 && !root.media-audio-view && root.items.length == 0: Empty {
                     glyph: Glyph.import;
-                    text: root.filter == MediaFilter.speech
+                    text: !root.media-query.is-empty
+                        ? "No media matches your search."
+                        : root.filter == MediaFilter.speech
                         ? I18n.t("mediaPane.nothingReadAloudYet")
                         : root.filter == MediaFilter.processed
                         ? I18n.t("mediaPane.nothingRenderedYetRight")
@@ -3442,29 +3459,103 @@ export component MediaPane inherits Rectangle {
                         changed(index) => { root.overlay-section = index == 1 ? 5 : 4; OverlayControls.refresh(); }
                     }
                     if !root.typography-shelf: SegmentedControl {
-                        options: ["Presets", "PNG Assets", "Custom", "Favorites"];
-                        current: root.overlay-section;
-                        changed(index) => { root.overlay-section = index; OverlayControls.refresh(); }
+                        options: ["Presets", "PNG Assets", "Custom", "Favorites", "Animated"];
+                        current: root.overlay-section == 6 ? 4 : root.overlay-section;
+                        changed(index) => { root.overlay-section = index == 4 ? 6 : index; OverlayControls.refresh(); }
+                    }
+                    if !root.typography-shelf && (root.overlay-section == 1 || root.overlay-section == 6): SegmentedControl {
+                        options: ["All", "Bundled", "Shared", "Project", "Missing"];
+                        current: OverlayControls.availability-filter;
+                        changed(index) => { OverlayControls.availability-filter = index; OverlayControls.refresh(); }
                     }
                     SearchField { text <=> OverlayControls.query; placeholder: root.typography-shelf ? "Search typography" : "Search overlays"; edited(value) => { OverlayControls.query = value; OverlayControls.refresh(); } }
                     OverlayCardGrid {
                         entries: OverlayControls.entries;
                         favourites-only: root.overlay-section == 3 || (root.typography-shelf && root.overlay-section == 5);
-                        picked(id,name,kind) => {
+                        picked(id,name,kind,user-tags) => {
+                            OverlayControls.selected-library-id = id;
+                            OverlayControls.tag-draft = user-tags;
+                            LibraryFocus.page = 14;
+                            LibraryFocus.selected-name = name;
+                            LibraryFocus.selected-id = id;
                             if kind == 1 {
                                 root.add-shape("overlay-favorite-" + id,name);
+                            } else if kind == 6 || kind == 7 {
+                                // Select/manage animated or unavailable assets without applying them as presets.
+                                OverlayControls.preset = "";
+                                OverlayControls.preset-label = name;
+                                OverlayControls.selected-custom = "";
                             } else {
                                 OverlayControls.preset = id;
                                 OverlayControls.preset-label = name;
                                 if kind == 2 { OverlayControls.choose-custom(id); }
                                 else { OverlayControls.selected-custom = ""; }
-                                LibraryFocus.page = 14;
-                                LibraryFocus.selected-name = name;
-                                LibraryFocus.selected-id = id;
                             }
                         }
                     }
-                    if OverlayControls.entries.length == 0: Text { text: root.typography-shelf ? "No saved typography presets match this view." : "No overlays match this view."; color: Theme.fg-muted; wrap: word-wrap; }
+                    if OverlayControls.entries.length == 0: Text { text: root.typography-shelf ? "No saved typography presets match this view." : (root.overlay-section == 6 ? "No animated assets match this view." : "No overlays match this view."); color: Theme.fg-muted; wrap: word-wrap; }
+                    if !root.typography-shelf && OverlayControls.selected-library-id != "": VerticalLayout {
+                        spacing: 4px;
+                        Text { text: "Asset tags"; color: Theme.fg; }
+                        SearchField { text <=> OverlayControls.tag-draft; placeholder: "Comma-separated tags"; edited(value) => { OverlayControls.tag-draft = value; } }
+                        Button { label: "Save Tags"; clicked => { OverlayControls.library-edit("tags",OverlayControls.selected-library-id,OverlayControls.tag-draft); } }
+                    }
+                    if !root.typography-shelf: VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "Reusable collections"; color: Theme.fg; }
+                        SearchField { text <=> OverlayControls.collection-name-draft; placeholder: "Collection name"; }
+                        Button {
+                            label: "Create Collection";
+                            enabled: OverlayControls.collection-name-draft != "";
+                            clicked => { OverlayControls.library-edit("collection_create","",OverlayControls.collection-name-draft); }
+                        }
+                        for collection in OverlayControls.collection-names: HorizontalLayout {
+                            spacing: 4px;
+                            Text { text: collection; color: OverlayControls.selected-collection == collection ? Theme.accent : Theme.fg; vertical-alignment: center; }
+                            Button {
+                                label: OverlayControls.selected-collection == collection ? "Selected" : "Select";
+                                clicked => {
+                                    OverlayControls.selected-collection = collection;
+                                    OverlayControls.collection-filter-enabled = false;
+                                    OverlayControls.refresh();
+                                }
+                            }
+                            Button {
+                                label: "View";
+                                clicked => {
+                                    OverlayControls.selected-collection = collection;
+                                    OverlayControls.collection-filter-enabled = true;
+                                    OverlayControls.refresh();
+                                }
+                            }
+                            Button {
+                                label: "Rename";
+                                enabled: OverlayControls.selected-collection == collection && OverlayControls.collection-name-draft != "";
+                                clicked => { OverlayControls.library-edit("collection_rename","collection:" + collection,OverlayControls.collection-name-draft); }
+                            }
+                            Button { label: "Delete"; clicked => { OverlayControls.library-edit("collection_delete","collection:" + collection,""); } }
+                        }
+                        if OverlayControls.selected-collection != "": HorizontalLayout {
+                            spacing: 4px;
+                            Button {
+                                label: "Show All";
+                                clicked => {
+                                    OverlayControls.collection-filter-enabled = false;
+                                    OverlayControls.refresh();
+                                }
+                            }
+                            Button {
+                                label: "Add Selected";
+                                enabled: OverlayControls.selected-library-id != "";
+                                clicked => { OverlayControls.library-edit("collection_add","collection:" + OverlayControls.selected-collection,OverlayControls.selected-library-id); }
+                            }
+                            Button {
+                                label: "Remove Selected";
+                                enabled: OverlayControls.selected-library-id != "";
+                                clicked => { OverlayControls.library-edit("collection_remove","collection:" + OverlayControls.selected-collection,OverlayControls.selected-library-id); }
+                            }
+                        }
+                    }
                     if root.overlay-section == 2: VerticalLayout {
                         spacing: 6px;
                         Text { text: root.typography-shelf ? "Saved editable typography presets" : "Saved editable overlay presets"; color: Theme.fg; }

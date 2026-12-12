@@ -890,6 +890,30 @@ pub fn sync<T: Clone + PartialEq + 'static>(model: &VecModel<T>, next: Vec<T>) {
     }
 }
 
+/// A replacement media copy is provisional until the clip replacement edit commits.
+#[derive(Default)]
+struct PendingStudioMediaCopy {
+    path: Option<std::path::PathBuf>,
+}
+impl PendingStudioMediaCopy {
+    fn keep(&mut self) {
+        self.path = None;
+    }
+}
+impl Drop for PendingStudioMediaCopy {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+struct PreparedMediaReplacement {
+    item: concat_project::commands::NewMedia,
+    cleanup: PendingStudioMediaCopy,
+    provenance: Option<concat_project::model::MediaProvenance>,
+}
+
 /// The window's state. See the module docs for what is whose.
 pub struct Studio {
     pub host: Host,
@@ -1060,6 +1084,10 @@ pub struct Studio {
     ducking_epoch: Option<u64>,
     /// Stage live bulk edits without autosave, preview or other change side effects.
     production_transaction: bool,
+    /// In-memory receipts for this running editor session; revision checks
+    /// remain the fail-closed guard after process restart.
+    batch_receipts: HashMap<String, (String, String, serde_json::Value)>,
+    operation_receipts: HashMap<String, (String, String, serde_json::Value)>,
     /// The last flattening of the document for the monitor - titles
     /// included - and the revision and output size it was made at. Shared
     /// with the monitor by pointer, so it can keep its plan for as long as
@@ -1414,6 +1442,8 @@ fn shelves(
             group: group as i32,
             description: description.into(),
             favourite: starred,
+            tags: String::new().into(),
+            user_tags: String::new().into(),
             art,
         });
     }
@@ -2593,6 +2623,8 @@ impl Studio {
             revision: 0,
             ducking_epoch: None,
             production_transaction: false,
+            batch_receipts: HashMap::new(),
+            operation_receipts: HashMap::new(),
             flat: None,
             flat_window: -1,
             flat_pending: None,
@@ -3225,7 +3257,10 @@ impl Studio {
             Request::ProjectOpen { path } | Request::ProjectGet { path } | Request::LiveInspect { path, .. } |
             Request::ProjectDocument { path } | Request::ProjectSave { path, .. } |
             Request::ProjectSetVideo { path, .. } | Request::EditApply { path, .. } | Request::LiveBulk { path, .. } |
-            Request::EditUndo { path } | Request::EditRedo { path } | Request::PreviewFrame { path, .. } => path,
+            Request::MediaImport { path, .. } | Request::EditUndo { path } | Request::EditRedo { path } |
+            Request::PreviewFrame { path, .. } | Request::PreviewFramesStart { path, .. } |
+            Request::PreviewFramesStatus { path, .. } | Request::PreviewFramesCancel { path, .. } |
+            Request::PreviewFramesResume { path, .. } => path,
             _ => return Err(ApiError::new(ErrorCode::Refused,
                 "Live mode only edits the open GUI project. Use the GUI for project creation, closing and export.")),
         };
@@ -3244,11 +3279,31 @@ impl Studio {
         // active. Never replace a drag's echo or an in-flight take.
         // The painting flag is a brush preference (true by default), not
         // evidence of an active stroke. Guard the actual pointer gesture.
-        if self.echo.is_some() || self.commit_pending || self.drag_request.is_some()
-            || self.playing || self.voiceover.recording()
-            || self.gesture.blocks_live_edit() || self.confirm.is_some() || self.cb_home || self.export.open
-        {
-            return Err(ApiError::new(ErrorCode::Busy, "Finish the current GUI gesture, playback, recording or dialog before live editing"));
+        // Keep refusals specific so callers can recover without stopping or
+        // dismissing user-controlled editor state on their behalf.
+        let busy_reason = if self.echo.is_some() || self.drag_request.is_some() {
+            Some("A timeline drag is active. Finish or cancel it in the editor, then retry; no MCP edit was applied.")
+        } else if self.commit_pending {
+            Some("A timeline edit is still committing. Wait for it to finish, then retry; no new MCP edit was applied.")
+        } else if self.playing {
+            Some("Timeline playback is active. Pause playback in the editor, then retry; MCP will not stop playback.")
+        } else if self.voiceover.recording() {
+            Some("Voiceover recording is active. Finish or stop recording in the editor, then retry; MCP will not stop it.")
+        } else if self.gesture.blocks_live_edit() {
+            Some("An editor gesture is active. Finish or cancel it in the editor, then retry.")
+        } else if self.confirm.is_some() {
+            Some("A confirmation dialog is open. Resolve it in the editor, then retry.")
+        } else if self.cb_home {
+            Some("C Builder Home is active. Return to the timeline, then retry.")
+        } else if self.export.open {
+            Some("The export dialog is open. Close or finish it in the editor, then retry.")
+        } else {
+            None
+        };
+        if let Some(reason) = busy_reason {
+            if !matches!(&request, Request::PreviewFramesStatus { .. } | Request::PreviewFramesCancel { .. }) {
+                return Err(ApiError::new(ErrorCode::Busy, reason));
+            }
         }
         if let Request::PreviewFrame {time,output,width,height,..} = &request {
             if output.is_some() { return Err(ApiError::new(ErrorCode::Refused,"Live preview is inline only")); }
@@ -3257,9 +3312,114 @@ impl Studio {
             return concat_api::live_session_picture(session,&self.host.titles,&self.host.monitor,*time,
                 (*width).zip(*height)).map(Reply::Picture);
         }
+        match &request {
+            Request::PreviewFramesStart { times, request_id, frame_ids, max_side, start_index, batch_limit, concurrency, .. } => {
+                let result = self.host.preview_jobs.start(session, &self.host.titles, &self.host.monitor,
+                    concat_api::PreviewFramesSpec {
+                        path: path.to_owned(), times: times.clone(), request_id: request_id.clone(),
+                        frame_ids: frame_ids.clone(), max_side: *max_side, start_index: *start_index,
+                        batch_limit: *batch_limit, concurrency: *concurrency,
+                    })?;
+                return Ok(Reply::Document(result));
+            }
+            Request::PreviewFramesStatus { job, after_index, include_frames, .. } => {
+                let result = self.host.preview_jobs.status(session, job, *after_index, *include_frames)?;
+                return Ok(Reply::Document(result));
+            }
+            Request::PreviewFramesCancel { job, .. } => {
+                self.host.preview_jobs.cancel(session.path(), job)?;
+                return Ok(Reply::Done(concat_api::Done {}));
+            }
+            Request::PreviewFramesResume { job, mode, concurrency, .. } => {
+                let result = self.host.preview_jobs.resume(session, &self.host.titles, &self.host.monitor,
+                    job, mode, *concurrency)?;
+                return Ok(Reply::Document(result));
+            }
+            _ => {}
+        }
         let refusal = |error: String| ApiError::new(ErrorCode::Refused, error);
-        match request {
+        let result = match request {
             Request::LiveBulk { spec, .. } => self.live_production(spec),
+            Request::MediaImport { file, copy_to_project, provenance, .. } => {
+                let project_path = self.session.as_ref()
+                    .ok_or_else(|| ApiError::new(ErrorCode::NotOpen, "Project closed"))?
+                    .path().to_owned();
+                let source_path = Path::new(&file).canonicalize()
+                    .map_err(|e| refusal(format!("Could not resolve source image: {e}")))?;
+                let source_text = source_path.to_str()
+                    .ok_or_else(|| ApiError::invalid("Source image path is not valid Unicode"))?;
+                let source_size = std::fs::metadata(&source_path).map_err(|e|
+                    refusal(format!("Could not inspect source image: {e}")))?.len();
+                if source_size > 256 * 1024 * 1024 {
+                    return Err(refusal("Live MCP screenshot/image import is limited to 256 MiB; use Headless MCP for larger media."));
+                }
+                let source = concat_host::media::probe(source_text).map_err(refusal)?;
+                let display_name = source.to_new_media().name;
+                if source.kind != model::MediaKind::Image {
+                    return Err(refusal("Live MCP media import supports still images and screenshots only; use the GUI or Headless MCP for video/audio imports."));
+                }
+                let project_root = Path::new(&project_path).canonicalize()
+                    .map_err(|e| refusal(format!("Could not resolve project folder: {e}")))?;
+                let cleanup_copy = |path: &Path| {
+                    let _ = std::fs::remove_file(path);
+                };
+                let (import_path, created, content_sha256) = if copy_to_project {
+                    let copied = concat_host::media::copy_to_project(&project_root, source_text).map_err(refusal)?;
+                    (copied.path, copied.created_file, Some(copied.sha256))
+                } else {
+                    (Path::new(source_text).to_path_buf(), false, None)
+                };
+                let import_size = match std::fs::metadata(&import_path) {
+                    Ok(metadata) => metadata.len(),
+                    Err(error) => {
+                        if created { cleanup_copy(&import_path); }
+                        return Err(refusal(format!("Could not inspect imported image: {error}")));
+                    }
+                };
+                if import_size > 256 * 1024 * 1024 {
+                    if created { cleanup_copy(&import_path); }
+                    return Err(refusal("Live MCP screenshot/image import is limited to 256 MiB; use Headless MCP for larger media."));
+                }
+                let import_path_text = match import_path.to_str() {
+                    Some(path) => path,
+                    None => {
+                        if created { cleanup_copy(&import_path); }
+                        return Err(ApiError::invalid("Media path is not valid Unicode"));
+                    }
+                };
+                let display_name = source.to_new_media().name;
+                let summary = if copy_to_project {
+                    match concat_host::media::probe(import_path_text) {
+                        Ok(summary) => summary,
+                        Err(error) => {
+                            if created { cleanup_copy(&import_path); }
+                            return Err(refusal(error));
+                        }
+                    }
+                } else { source };
+                let mut item = summary.to_new_media();
+                item.name = display_name;
+                let digest = match content_sha256 {
+                    Some(digest) => digest,
+                    None => match concat_host::media::sha256_file(&source_path) {
+                        Ok(digest) => digest,
+                        Err(error) => {
+                            if created { cleanup_copy(&import_path); }
+                            return Err(refusal(error));
+                        }
+                    },
+                };
+                let provenance = match concat_host::media::make_provenance(&source_path, &digest, provenance) {
+                    Ok(provenance) => provenance,
+                    Err(error) => {
+                        if created { cleanup_copy(&import_path); }
+                        return Err(refusal(error));
+                    }
+                };
+                let result = self.apply_result(Command::AddMediaWithProvenance { item, provenance });
+                if result.is_err() && created { cleanup_copy(&import_path); }
+                result.map(|view| Reply::View(Box::new(view))).map_err(refusal)
+            }
             Request::EditApply { command, .. } => {
                 self.apply_result_prepared(*command, prepared).map(|view| Reply::View(Box::new(view))).map_err(refusal)
             }
@@ -3305,7 +3465,13 @@ impl Studio {
                 }
             }
             _ => Err(ApiError::invalid("Unsupported live request")),
+        };
+        if result.is_ok() {
+            if let Some(session) = self.session.as_ref() {
+                self.host.preview_jobs.invalidate(session)?;
+            }
         }
+        result
     }
 
     /// [`Studio::apply`] as one move of an inspector gesture: the same
@@ -5003,7 +5169,11 @@ impl Studio {
 
     fn place_builtin_overlay_inner(&mut self, id: &str) -> Result<(), String> {
         if self.compound_edit_scope.is_some(){return Err("Return to the main timeline before inserting overlay layers".into());}
-        if concat_project::overlay_assets::builtin_png(id).is_none(){return Err("Unknown built-in overlay PNG".into());}
+        if !concat_project::overlay_assets::valid_asset_id(id){return Err("Unknown overlay PNG asset ID".into());}
+        if concat_project::overlay_assets::builtin_png(id).is_none(){
+            concat_api::native_production::materialize_portable_overlay_asset(
+                &self.host.dirs.config,&self.host.dirs.config,id).map_err(|e|e.message)?;
+        }
         self.flush_commit();
         let start=f64::from(self.playhead.max(0.0));
         let before=self.timeline().clips.iter().map(|c|c.id.clone()).collect::<std::collections::HashSet<_>>();
@@ -5064,7 +5234,7 @@ impl Studio {
                     else if field=="content"{format!("Layer {} · Text",index+1)}
                     else{format!("Layer {} · {} · {field}",index+1,layer["name"].as_str().unwrap_or(kind))};
                 rows.push(CatalogueEntryData{id:format!("{index}:{field}").into(),name:label.into(),
-                    category:field.into(),group:index as i32,description:value.into(),art:slint::Image::default(),favourite:false});
+                    category:field.into(),group:index as i32,description:value.into(),tags:String::new().into(),user_tags:String::new().into(),art:slint::Image::default(),favourite:false});
             }
         }
         let duration=recipe["duration"].as_f64().filter(|d|d.is_finite()&&*d>=0.034&&*d<=14400.0).ok_or("Invalid saved template duration")?;
@@ -5079,7 +5249,7 @@ impl Studio {
         children.sort_by_key(|c|self.timeline().tracks.iter().position(|t|t.id==c.track_id).unwrap_or(usize::MAX));
         let mut rows=Vec::new();
         for (index,clip) in children.iter().enumerate(){
-            let fields:Vec<(&str,String)>=if clip.kind==model::ClipKind::Text{
+            let mut fields:Vec<(&str,String)>=if clip.kind==model::ClipKind::Text{
                 let style=clip.text.as_ref()?;
                 let raw=serde_json::to_value(style).ok()?;
                 ["content","color","background","strokeColor"].iter().filter_map(|field|{
@@ -5092,9 +5262,11 @@ impl Studio {
             }else if matches!(clip.kind,model::ClipKind::Image|model::ClipKind::Video)&&!clip.extra.contains_key("concatOverlayGradient"){
                 vec![("mediaId",clip.name.clone())]
             }else{Vec::new()};
+            fields.extend([("scale",clip.scale.to_string()),("offsetX",clip.offset_x.to_string()),
+                ("offsetY",clip.offset_y.to_string()),("rotation",clip.rotation.to_string())]);
             for (field,value) in fields{
                 rows.push(CatalogueEntryData{id:clip.id.as_str().into(),name:format!("Layer {} · {field}",index+1).into(),
-                    category:field.into(),group:index as i32,description:value.into(),art:slint::Image::default(),favourite:false});
+                    category:field.into(),group:index as i32,description:value.into(),tags:String::new().into(),user_tags:String::new().into(),art:slint::Image::default(),favourite:false});
             }
         }
         Some((group,rows))
@@ -5522,6 +5694,88 @@ impl Studio {
         }
     }
 
+    fn overlay_thumbnail_cache_key(namespace:&str,identity:&str)->String{
+        use sha2::{Digest,Sha256};
+        format!("{namespace}-v2-{:x}",Sha256::digest(identity.as_bytes()))
+    }
+
+    fn overlay_thumbnail_cache_path(data:&std::path::Path,key:&str)->std::path::PathBuf{
+        data.join("overlay-asset-thumbnails").join(format!("{key}.png"))
+    }
+
+    fn read_overlay_thumbnail_cache(data:&std::path::Path,key:&str)->Option<(Vec<u8>,u32,u32)>{
+        if key.is_empty()||!key.chars().all(|c|c.is_ascii_alphanumeric()||c=='-'||c=='_'){return None;}
+        let path=Self::overlay_thumbnail_cache_path(data,key);
+        let meta=std::fs::symlink_metadata(&path).ok()?;
+        if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>2*1024*1024{
+            let _=std::fs::remove_file(&path);return None;
+        }
+        let bytes=std::fs::read(&path).ok()?;
+        let image=match image::load_from_memory(&bytes){
+            Ok(image)=>image.to_rgba8(),
+            Err(_)=>{let _=std::fs::remove_file(&path);return None;}
+        };
+        let (width,height)=(image.width(),image.height());
+        if width==0||height==0||width>320||height>180{
+            let _=std::fs::remove_file(&path);return None;
+        }
+        Some((image.into_raw(),width,height))
+    }
+
+    fn write_overlay_thumbnail_cache(data:&std::path::Path,key:&str,pixels:&[u8],width:u32,height:u32)->Result<(),String>{
+        if key.is_empty()||!key.chars().all(|c|c.is_ascii_alphanumeric()||c=='-'||c=='_'){
+            return Err("Invalid thumbnail cache key".into());
+        }
+        if width==0||height==0||width>320||height>180||pixels.len()!=width as usize*height as usize*4{
+            return Err("Invalid thumbnail pixel buffer".into());
+        }
+        let rgba=image::RgbaImage::from_raw(width,height,pixels.to_vec()).ok_or("Invalid thumbnail RGBA data")?;
+        let mut encoded=Vec::new();
+        image::DynamicImage::ImageRgba8(rgba).write_to(
+            &mut std::io::Cursor::new(&mut encoded),image::ImageFormat::Png
+        ).map_err(|e|e.to_string())?;
+        let folder=data.join("overlay-asset-thumbnails");
+        std::fs::create_dir_all(&folder).map_err(|e|e.to_string())?;
+        let path=Self::overlay_thumbnail_cache_path(data,key);
+        let temp=folder.join(format!(".{key}-{}.tmp",std::process::id()));
+        std::fs::write(&temp,&encoded).map_err(|e|e.to_string())?;
+        if path.exists(){std::fs::remove_file(&path).map_err(|e|e.to_string())?;}
+        if let Err(error)=std::fs::rename(&temp,&path){
+            let _=std::fs::remove_file(&temp);return Err(error.to_string());
+        }
+        Ok(())
+    }
+
+    fn render_overlay_asset_thumbnail(dirs:concat_host::AppDirs,id:String,project:std::path::PathBuf)->Result<(Vec<u8>,u32,u32),String>{
+        let (source,key)=if let Some(asset)=id.strip_prefix("png:"){
+            let bytes=concat_api::native_production::portable_overlay_png_bytes(&dirs.config,&project,asset).map_err(|e|e.message)?;
+            use sha2::{Digest,Sha256};
+            let identity=format!("{id}:{:x}",Sha256::digest(&bytes));
+            let key=Self::overlay_thumbnail_cache_key("asset",&identity);
+            if let Some(cached)=Self::read_overlay_thumbnail_cache(&dirs.data,&key){return Ok(cached);}
+            let source=image::load_from_memory(&bytes).map_err(|e|e.to_string())?;
+            (source,key)
+        }else if let Some(asset)=id.strip_prefix("video:"){
+            let key=Self::overlay_thumbnail_cache_key("asset",&id);
+            if let Some(cached)=Self::read_overlay_thumbnail_cache(&dirs.data,&key){return Ok(cached);}
+            let path=concat_api::native_production::project_portable_overlay_video_path(&dirs.config,&project,asset).map_err(|e|e.message)?;
+            let path_text=path.to_str().ok_or("Invalid animated asset path")?;
+            // The resolver already verifies a decodable video stream. Use
+            // its first real frame; this avoids a second full media probe.
+            let frame=concat_host::media::still_at(path_text,0.0,320)?;
+            let rgba=image::RgbaImage::from_raw(frame.width(),frame.height(),frame.pixels().to_vec())
+                .ok_or("Invalid decoded video thumbnail frame")?;
+            (image::DynamicImage::ImageRgba8(rgba),key)
+        }else{return Err("Unsupported overlay asset thumbnail ID".into());};
+        let thumbnail=source.thumbnail(320,180).to_rgba8();
+        let (width,height)=(thumbnail.width(),thumbnail.height());
+        let pixels=thumbnail.into_raw();
+        if let Err(error)=Self::write_overlay_thumbnail_cache(&dirs.data,&key,&pixels,width,height){
+            log::warn!("Overlay asset thumbnail cache {id}: {error}");
+        }
+        Ok((pixels,width,height))
+    }
+
     /// Build thumbnails in a throwaway native session, never in the user's
     /// timeline. Titles/shapes and the final compositing use the same engine
     /// as the editor/export, including portable PNGs, opacity and motion keys.
@@ -5537,6 +5791,10 @@ impl Studio {
         }
         const W:u32=320;
         const H:u32=180;
+        let cache_key=Self::overlay_thumbnail_cache_key("composition",&op.to_string());
+        if let Some((pixels,width,height))=Self::read_overlay_thumbnail_cache(&dirs.data,&cache_key){
+            if width==W&&height==H{return Ok(pixels);}
+        }
         let duration=op["duration"].as_f64().filter(|d|d.is_finite()&&*d>=0.034&&*d<=14400.0)
             .ok_or("Invalid thumbnail duration")?;
         op["start"]=serde_json::json!(0.0);
@@ -5605,10 +5863,22 @@ impl Studio {
             time,width:W,height:H,moving:false,proxy:false,color_space:session.video().color_space,
         })?;
         if pixels.len()!=W as usize*H as usize*4{return Err("Unexpected thumbnail frame size".into());}
+        if let Err(error)=Self::write_overlay_thumbnail_cache(&dirs.data,&cache_key,&pixels,W,H){
+            log::warn!("Overlay composition thumbnail cache: {error}");
+        }
         Ok(pixels)
     }
 
-    fn overlay_cards(&self,section:i32,query:&str)->Vec<CatalogueEntryData>{
+    pub(crate) fn reload_overlay_library(&mut self){
+        if let Ok(lib)=concat_mcp::production::overlay_library::load(&self.host.dirs.config){
+            self.prefs.overlay_presets=lib.templates;
+            self.prefs.overlay_favourites=lib.favourites;
+            self.prefs.overlay_asset_tags=lib.asset_tags;
+            self.prefs.overlay_asset_collections=lib.collections;
+        }
+    }
+
+    fn overlay_cards(&self,section:i32,query:&str,collection:Option<&str>,availability_filter:i32)->Vec<CatalogueEntryData>{
         // The UI cache is indexed by stable ID and complete recipe; changing
         // a recipe invalidates the old image even when its name is unchanged.
         // One native frame at a time, on the existing background worker pool.
@@ -5616,21 +5886,53 @@ impl Studio {
             static ART: RefCell<HashMap<String,(String,slint::Image)>> = RefCell::new(HashMap::new());
             static FAILED: RefCell<HashMap<String,(String,std::time::Instant)>> = RefCell::new(HashMap::new());
             static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+            static ASSET_PENDING: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+            static ASSET_ACTIVE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         }
         ART.with(|art|art.borrow_mut().retain(|id,_|
             !id.starts_with("custom:")||self.prefs.overlay_presets.contains_key(&id[7..])));
         let preview=|id:&str|->slint::Image{
-            if let Some(png)=id.strip_prefix("png:"){
-                return ART.with(|art|art.borrow_mut().entry(id.to_owned()).or_insert_with(||{
-                    let image=concat_project::overlay_assets::builtin_png(png)
-                        .and_then(|bytes|image::load_from_memory(bytes).ok()).map(|i|i.to_rgba8());
-                    let image=image.map(|pixels|{
-                        let buffer=slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-                            pixels.as_raw(),pixels.width(),pixels.height());
-                        slint::Image::from_rgba8(buffer)
-                    }).unwrap_or_default();
-                    (String::new(),image)
-                }).1.clone());
+            if id.starts_with("png:")||id.starts_with("video:"){
+                if let Some(image)=ART.with(|art|art.borrow().get(id)
+                    .filter(|(key,_)|key==id).map(|(_,image)|image.clone())){return image;}
+                let cooling_down=FAILED.with(|failed|{
+                    let mut failed=failed.borrow_mut();
+                    failed.retain(|_,(_,at)|at.elapsed()<std::time::Duration::from_secs(10));
+                    failed.get(id).is_some_and(|(key,_)|key==id)
+                });
+                let pending=ASSET_PENDING.with(|items|items.borrow().contains(id));
+                if !cooling_down&&!pending{
+                    let slot=ASSET_ACTIVE.with(|active|{
+                        let count=active.get();
+                        if count>=3{false}else{active.set(count+1);true}
+                    });
+                    if slot{
+                        let asset_id=id.to_owned();
+                        ASSET_PENDING.with(|items|{items.borrow_mut().insert(asset_id.clone());});
+                        let dirs=self.host.dirs.clone();
+                        let project=self.session.as_ref().map(|session|std::path::PathBuf::from(session.path())).unwrap_or_else(||dirs.config.clone());
+                        let worker_id=asset_id.clone();
+                        spawn(move||Self::render_overlay_asset_thumbnail(dirs,worker_id,project),move|_studio,app,_,result|{
+                            ASSET_PENDING.with(|items|{items.borrow_mut().remove(&asset_id);});
+                            ASSET_ACTIVE.with(|active|active.set(active.get().saturating_sub(1)));
+                            match result{
+                                Ok((pixels,width,height))=>{
+                                    FAILED.with(|failed|{failed.borrow_mut().remove(&asset_id);});
+                                    let image=slint::Image::from_rgba8(
+                                        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&pixels,width,height));
+                                    ART.with(|art|{art.borrow_mut().insert(asset_id.clone(),(asset_id.clone(),image));});
+                                    app.global::<crate::ui::OverlayControls>().set_entries(ModelRc::new(
+                                        VecModel::<CatalogueEntryData>::default()));
+                                }
+                                Err(error)=>{
+                                    log::warn!("Overlay asset thumbnail {asset_id}: {error}");
+                                    FAILED.with(|failed|{failed.borrow_mut().insert(asset_id.clone(),(asset_id.clone(),std::time::Instant::now()));});
+                                }
+                            }
+                        });
+                    }
+                }
+                return slint::Image::default();
             }
             let recipe=if let Some(name)=id.strip_prefix("custom:"){
                 let Some(recipe)=self.prefs.overlay_presets.get(name)else{return slint::Image::default();};
@@ -5676,31 +5978,90 @@ impl Studio {
             slint::Image::default()
         };
         let q=query.trim().to_lowercase();let mut rows=Vec::new();
-        let mut push=|id:String,name:String,category:String,kind:i32|{
+        let mut push=|id:String,name:String,category:String,kind:i32,tags:Vec<String>|{
             let favourite=self.prefs.overlay_favourites.iter().any(|s|s==&id);
             if matches!(section,4|5){
                 if kind!=2 || section==5&&!favourite{return;}
                 let Some(name)=id.strip_prefix("custom:") else{return;};
                 if !self.prefs.overlay_presets.get(name).and_then(|recipe|recipe["layers"].as_array()).is_some_and(|layers|layers.iter().any(|layer|layer["kind"]=="text")){return;}
             }else{
-                if !(section==kind||section==3&&favourite){return;}
+                let section_kind=if kind==7{if id.starts_with("video:"){6}else{1}}else{kind};
+                if !(section==section_kind||section==3&&favourite){return;}
                 if id.strip_prefix("custom:").and_then(|name|self.prefs.overlay_presets.get(name)).is_some_and(|recipe|recipe["typographyOnly"]==true){return;}
             }
-            if !q.is_empty()&&![&id,&name,&category].iter().any(|s|s.to_lowercase().contains(&q)){return;}
+            if let Some(collection)=collection{
+                if !self.prefs.overlay_asset_collections.get(collection).is_some_and(|members|members.iter().any(|member|member==&id)){return;}
+            }
+            let user_tags=self.prefs.overlay_asset_tags.get(&id).cloned().unwrap_or_default();
+            let mut searchable_tags=tags;
+            let mut seen=searchable_tags.iter().map(|tag|tag.to_lowercase()).collect::<std::collections::BTreeSet<_>>();
+            for tag in &user_tags{if seen.insert(tag.to_lowercase()){searchable_tags.push(tag.clone());}}
+            let tag_search=searchable_tags.join(" ");
+            if !q.is_empty()&&![&id,&name,&category,&tag_search].iter().any(|s|s.to_lowercase().contains(&q)){return;}
             rows.push(CatalogueEntryData{id:id.as_str().into(),name:name.into(),category:category.into(),group:kind,
-                description:if kind==1{"Transparent PNG asset".into()}else{"Editable native composition".into()},
-                art:preview(&id),favourite});
+                description:if kind==7{"Asset unavailable: integrity check failed or the source file is missing. Re-import it or remove the collection entry.".into()}else if kind==1{"Transparent PNG asset".into()}else if kind==6{"Animated video asset — prepare with overlay_asset_prepare".into()}else{"Editable native composition".into()},
+                tags:searchable_tags.join(", ").into(),user_tags:user_tags.join(", ").into(),
+                art:if kind==7{slint::Image::default()}else{preview(&id)},favourite});
         };
         let catalogue=concat_api::native_production::overlay_catalogue(false);
         if let Some(items)=catalogue.as_array(){
             for item in items{
                 if let (Some(id),Some(name),Some(category))=(item["id"].as_str(),item["name"].as_str(),item["category"].as_str()){
-                    push(id.into(),name.into(),category.into(),0);
+                    let tags=item["tags"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).map(str::to_owned).collect();
+                    push(id.into(),name.into(),category.into(),0,tags);
                 }
             }
         }
-        if let Ok(assets)=concat_project::overlay_assets::builtin_catalog(){for asset in assets{push(format!("png:{}",asset.id),asset.name,asset.category,1);}}
-        for name in self.prefs.overlay_presets.keys(){push(format!("custom:{name}"),name.clone(),"Custom".into(),2);}
+        let project=self.session.as_ref().map(|session|std::path::PathBuf::from(session.path()));
+        let assets=(if let Some(project)=project.as_deref(){concat_api::native_production::project_overlay_asset_catalogue(&self.host.dirs.config,project)}
+            else{concat_api::native_production::shared_overlay_asset_catalogue(&self.host.dirs.config)})
+            .or_else(|_|concat_api::native_production::overlay_asset_catalogue());
+        if let Ok(assets)=assets{
+            let mut asset_rows=assets.as_array().cloned().unwrap_or_default();
+            if let Some(collection)=collection{
+                if let Some(members)=self.prefs.overlay_asset_collections.get(collection){
+                    for member in members{
+                        let (raw_id,media_kind)=if let Some(id)=member.strip_prefix("png:"){(id,"image")}
+                            else if let Some(id)=member.strip_prefix("video:"){(id,"video")}
+                            else{continue;};
+                        if asset_rows.iter().any(|asset|asset["id"].as_str()==Some(raw_id)&&asset["mediaKind"]==media_kind){continue;}
+                        let is_video=media_kind=="video";
+                        asset_rows.push(serde_json::json!({
+                            "id":raw_id,"name":if is_video{"Missing animated asset"}else{"Missing PNG asset"},
+                            "category":"Unavailable — missing","mediaKind":media_kind,"animated":is_video,
+                            "integrityStatus":"missing","thumbnailStatus":"unavailable",
+                            "thumbnailError":"Asset file is missing from the shared library.",
+                            "availableLocally":false,"localAvailability":"missing","availability":"missing","availableIn":[],"projectLocalAvailable":false,
+                            "source":"Missing asset","license":"Not recorded",
+                            "livePreviewCompatibility":"unsupported","gpuExportCompatibility":"not-verified",
+                            "tags":["missing","unavailable"]
+                        }));
+                    }
+                }
+            }
+            if matches!(section,1|6){
+                let selected=match availability_filter{1=>Some("bundled"),2=>Some("shared-library"),3=>Some("project-local"),4=>Some("missing"),_=>None};
+                if let Some(selected)=selected{asset_rows.retain(|asset|{
+                    if selected=="missing"{return asset["availability"]=="missing"||asset["integrityStatus"]=="missing";}
+                    asset["availableIn"].as_array().is_some_and(|values|values.iter().any(|value|value.as_str()==Some(selected)))||asset["availability"]==selected
+                });}
+            }
+            for asset in &asset_rows{
+                if let (Some(id),Some(name),Some(category))=(asset["id"].as_str(),asset["name"].as_str(),asset["category"].as_str()){
+                    let animated=asset["mediaKind"]=="video";
+                    let library_id=if animated{format!("video:{id}")}else{format!("png:{id}")};
+                    let invalid=asset["integrityStatus"].as_str().is_some_and(|status|status!="verified");
+                    let kind=if invalid{7}else if animated{6}else{1};
+                    let tags=asset["tags"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).map(str::to_owned).collect();
+                    push(library_id,name.to_owned(),category.to_owned(),kind,tags);
+                }
+            }
+        }
+        for (name,recipe) in &self.prefs.overlay_presets{
+            let tags=if recipe["typographyOnly"]==true{vec!["custom".into(),"typography".into(),"text".into()]}
+                else{vec!["custom".into(),"editable".into(),"composition".into()]};
+            push(format!("custom:{name}"),name.clone(),"Custom".into(),2,tags);
+        }
         rows
     }
 
@@ -5754,10 +6115,18 @@ impl Studio {
                     Some(recipe)
                 }
             }else{None};
-            let spec=serde_json::json!({"mode":mode,"id":id,"name":name,"confirm":true});
+            let mut spec=serde_json::json!({"mode":mode,"id":id,"name":name,"confirm":true});
+            if mode=="tags"{
+                let tags=name.split(',').map(str::trim).filter(|tag|!tag.is_empty()).collect::<Vec<_>>();
+                spec["tags"]=serde_json::json!(tags);
+            }
+            if matches!(mode,"collection_add"|"collection_remove"){spec["assetId"]=serde_json::json!(name);}
             let edited=concat_mcp::production::overlay_library::edit(&self.host.dirs.config,&spec,recipe).map_err(|e|e.message)?;
             let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
-            self.prefs.overlay_presets=lib.templates;self.prefs.overlay_favourites=lib.favourites;
+            self.prefs.overlay_presets=lib.templates;
+            self.prefs.overlay_favourites=lib.favourites;
+            self.prefs.overlay_asset_tags=lib.asset_tags;
+            self.prefs.overlay_asset_collections=lib.collections;
             Ok(edited["id"].as_str().unwrap_or("").to_owned())
         })();
         match result{Ok(id)=>{self.notify(if typography{"Typography library updated"}else{"Overlay library updated"},false);Some(id)},Err(error)=>{self.notify(&error,true);None}}
@@ -11894,9 +12263,17 @@ impl Studio {
                 && matches!(c.kind, model::ClipKind::Image | model::ClipKind::Video | model::ClipKind::Text | model::ClipKind::Shape)));
         overlays.set_custom_names(ModelRc::new(VecModel::from(self.prefs.overlay_presets.iter().filter(|(_,recipe)|recipe["typographyOnly"]!=true).map(|(name,_)|SharedString::from(name.as_str())).collect::<Vec<_>>())));
         overlays.set_favourites(ModelRc::new(VecModel::from(self.prefs.overlay_favourites.iter().filter(|id|!id.strip_prefix("custom:").and_then(|name|self.prefs.overlay_presets.get(name)).is_some_and(|recipe|recipe["typographyOnly"]==true)).map(|s|SharedString::from(s.as_str())).collect::<Vec<_>>())));
-        let cards=self.overlay_cards(overlays.get_section(),overlays.get_query().as_str());
+        overlays.set_collection_names(ModelRc::new(VecModel::from(self.prefs.overlay_asset_collections.keys().map(|name|SharedString::from(name.as_str())).collect::<Vec<_>>())));
+        let selected_collection=overlays.get_selected_collection();
+        if !selected_collection.as_str().is_empty()&&!self.prefs.overlay_asset_collections.contains_key(selected_collection.as_str()){
+            overlays.set_selected_collection("".into());
+            overlays.set_collection_filter_enabled(false);
+        }
+        let selected_collection=overlays.get_selected_collection();
+        let collection_filter=if overlays.get_collection_filter_enabled()&&!selected_collection.as_str().is_empty(){Some(selected_collection.to_string())}else{None};
+        let cards=self.overlay_cards(overlays.get_section(),overlays.get_query().as_str(),collection_filter.as_deref(),overlays.get_availability_filter());
         let current=overlays.get_entries();
-        if current.row_count()!=cards.len()||cards.iter().enumerate().any(|(i,c)|current.row_data(i).is_none_or(|old|old.id!=c.id||old.name!=c.name||old.favourite!=c.favourite||old.art!=c.art)){
+        if current.row_count()!=cards.len()||cards.iter().enumerate().any(|(i,c)|current.row_data(i).is_none_or(|old|old.id!=c.id||old.name!=c.name||old.favourite!=c.favourite||old.tags!=c.tags||old.user_tags!=c.user_tags||old.art!=c.art)){
             overlays.set_entries(ModelRc::new(VecModel::from(cards)));
         }
         self.publish_animation_timing(app);
@@ -11938,12 +12315,12 @@ impl Studio {
         app.global::<crate::ui::TransitionControls>().set_params(parameters
             .and_then(|params|serde_json::to_string_pretty(params).ok()).unwrap_or_else(||"{}".into()).into());
         let keys = app.global::<Keyframes>();
-        let physics_stars: Vec<bool> = (0..59).filter_map(bulk_presets::animation_favourite_id)
+        let physics_stars: Vec<bool> = (0..62).filter_map(bulk_presets::animation_favourite_id)
             .map(|preset| self.prefs.physics_motion_favourites.iter().any(|id| id == preset))
             .collect();
         keys.set_physics_favourites(slint::ModelRc::new(VecModel::from(physics_stars)));
         use concat_project::unified_motion::{self,Phase};
-        let compatible=|phase|slint::ModelRc::new(VecModel::from((0..59).map(|i|unified_motion::compatible(i,phase)).collect::<Vec<bool>>()));
+        let compatible=|phase|slint::ModelRc::new(VecModel::from((0..62).map(|i|unified_motion::compatible(i,phase)).collect::<Vec<bool>>()));
         keys.set_animation_in_compatible(compatible(Phase::In));
         keys.set_animation_out_compatible(compatible(Phase::Out));
         keys.set_animation_combo_compatible(compatible(Phase::Combo));
@@ -13841,6 +14218,8 @@ impl Studio {
                     group: 0,
                     description: (*description).into(),
                     favourite: starred.iter().any(|held| held.as_str() == *id),
+                    tags: String::new().into(),
+                    user_tags: String::new().into(),
                     art: package_art(package, &self.look_art, &self.card_paths),
                 })
             }).collect::<Vec<_>>();
@@ -14029,6 +14408,7 @@ impl Studio {
         );
         editor.set_media_selected_count(self.media.selected.len() as i32);
         editor.set_media_filter(self.media.filter);
+        editor.set_media_query(self.media.query.as_str().into());
         editor.set_media_jump_token(self.media_jump);
         editor.set_importing(false);
 
@@ -14790,23 +15170,82 @@ impl Studio {
         (rows,summary)
     }
 
-    /// File replacement reuses host probing and applies bin import plus source replacement as one edit.
-    fn replace_media_file(&mut self, clip_id:String) {
-        crate::host::pick_files_then("Replace clip media".into(),Some(("Images and Videos".into(), &["jpg","jpeg","png","webp","mp4","mov","mkv","webm"])),
-            move |_,_,_,paths| {
-                if let Some(path)=paths.into_iter().next() {
-                    crate::host::spawn_in_project(move || concat_host::media::probe(&path.to_string_lossy()).map(|s|s.to_new_media()),
-                        move |studio,_,_,result| {
-                            match result {
-                                Ok(item)=>if let Some(track_id)=studio.clip(&clip_id).map(|c|c.track_id.clone()) {
-                                    let(tracks,locked_tracks)=studio.edit_scope(&track_id);
-                                    studio.apply(Command::ReplaceMediaFromFile {clip_id,item,use_source_duration:false,keep_edits:true,tracks,locked_tracks,linked_audio:false});
-                                },
-                                Err(e)=>studio.notify(&e,true),
-                            }
-                        });
+    /// Replace a clip from a project-owned copy, keeping the source file untouched.
+    fn replace_media_file(&mut self, clip_id: String) {
+        let Some(project_path) = self.session.as_ref().map(|session| session.path().to_owned()) else {
+            return;
+        };
+        let expected_project_path = project_path.clone();
+        crate::host::pick_files_then(
+            "Replace clip media".into(),
+            Some(("Images and Videos".into(), &["jpg", "jpeg", "png", "webp", "mp4", "mov", "mkv", "webm"])),
+            move |studio, _, _, paths| {
+                if studio.session.as_ref().is_none_or(|session| session.path() != expected_project_path.as_str()) {
+                    return;
                 }
-            });
+                if let Some(path) = paths.into_iter().next() {
+                    crate::host::spawn_in_project(
+                        move || -> Result<PreparedMediaReplacement, String> {
+                            let source = concat_host::media::probe(&path.to_string_lossy())?;
+                            if source.kind == concat_project::model::MediaKind::Audio {
+                                return Err("Choose an image or video".into());
+                            }
+                            let display_name = source.to_new_media().name;
+                            let is_image = source.kind == concat_project::model::MediaKind::Image;
+                            let project = std::path::PathBuf::from(project_path).canonicalize()
+                                .map_err(|e| format!("Could not resolve project folder: {e}"))?;
+                            let copied = concat_host::media::copy_to_project(&project, &source.path)?;
+                            let destination = copied.path.clone();
+                            let source_path = copied.source_path.clone();
+                            let content_sha256 = copied.sha256.clone();
+                            let created = copied.created_file;
+                            let mut cleanup = PendingStudioMediaCopy::default();
+                            if created {
+                                cleanup.path = Some(destination.clone());
+                            }
+                            let destination_text = destination.to_str()
+                                .ok_or_else(|| "project media path is not valid Unicode".to_owned())?;
+                            let summary = if created || destination != std::path::PathBuf::from(&source.path) {
+                                concat_host::media::probe(destination_text)?
+                            } else {
+                                source
+                            };
+                            let mut item = summary.to_new_media();
+                            item.name = display_name;
+                            let provenance = if is_image {
+                                Some(concat_host::media::make_provenance(&source_path, &content_sha256, None)?)
+                            } else {
+                                None
+                            };
+                            Ok(PreparedMediaReplacement { item, cleanup, provenance })
+                        },
+                        move |studio, _, _, result| match result {
+                            Ok(prepared) => {
+                                if let Some(track_id) = studio.clip(&clip_id).map(|clip| clip.track_id.clone()) {
+                                    let (tracks, locked_tracks) = studio.edit_scope(&track_id);
+                                    let command = Command::ReplaceMediaFromFile {
+                                        clip_id,
+                                        item: prepared.item,
+                                        use_source_duration: false,
+                                        keep_edits: true,
+                                        tracks,
+                                        locked_tracks,
+                                        linked_audio: false,
+                                        provenance: prepared.provenance,
+                                    };
+                                    let mut cleanup = prepared.cleanup;
+                                    match studio.apply_result(command) {
+                                        Ok(_) => cleanup.keep(),
+                                        Err(error) => studio.notify(&error, true),
+                                    }
+                                }
+                            }
+                            Err(error) => studio.notify(&error, true),
+                        },
+                    );
+                }
+            },
+        );
     }
 
     /// The project's override of the user's default magnetic editing preference.
@@ -16289,5 +16728,25 @@ mod tests {
                 "one undo puts {id} back"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod overlay_thumbnail_cache_tests {
+    use super::*;
+
+    #[test]
+    fn thumbnail_cache_round_trips_and_regenerates_corrupt_entries() {
+        let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let data=std::env::temp_dir().join(format!("scenebuilder-thumb-cache-{}-{stamp}",std::process::id()));
+        let pixels=vec![255u8;2*2*4];
+        Studio::write_overlay_thumbnail_cache(&data,"cache-test",&pixels,2,2).unwrap();
+        assert_eq!(Studio::read_overlay_thumbnail_cache(&data,"cache-test"),Some((pixels.clone(),2,2)));
+        let path=Studio::overlay_thumbnail_cache_path(&data,"cache-test");
+        std::fs::write(&path,b"corrupt cache").unwrap();
+        assert!(Studio::read_overlay_thumbnail_cache(&data,"cache-test").is_none());
+        Studio::write_overlay_thumbnail_cache(&data,"cache-test",&pixels,2,2).unwrap();
+        assert_eq!(Studio::read_overlay_thumbnail_cache(&data,"cache-test"),Some((pixels,2,2)));
+        let _=std::fs::remove_dir_all(data);
     }
 }

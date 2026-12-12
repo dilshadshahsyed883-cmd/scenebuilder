@@ -36,13 +36,18 @@ fn curve(i:i32)->Option<Curve>{
         37=>Curve::Basic(PushOut),38=>Curve::Basic(PanLeft),39=>Curve::Basic(PanUp),
         40=>Curve::Basic(PanDown),41=>Curve::Basic(FadeOut),42=>Curve::Basic(RotateLeft),
         43=>Curve::Basic(RotateRight),44=>Curve::Basic(OpacityPulse),
-        45..=58=>Curve::Path(CanvasMotionPreset::from_index(i-24)?),_=>return None,
+        45..=61=>Curve::Path(CanvasMotionPreset::from_index(i-24)?),_=>return None,
     })
 }
 pub fn preset_id(i:i32)->Option<&'static str>{Some(match curve(i)?{
     Curve::Basic(p)=>p.id(),Curve::Physics(p)=>p.id(),Curve::Path(p)=>p.id()
 })}
 const COMBO_CYCLE_SECONDS:f64=7.0;
+pub fn image_only(index:i32)->bool{matches!(index,59..=61)}
+fn whole_shot_camera_move(index:i32)->bool{image_only(index)}
+fn combo_reference_seconds(index:i32,middle:f64)->f64{
+    if whole_shot_camera_move(index){middle.max(MIN_MOTION_SECONDS)}else{COMBO_CYCLE_SECONDS}
+}
 type MotionSegment=(Phase,Slot,f64,f64);
 fn nominal_seconds(index:i32)->f64{
     match curve(index){
@@ -67,17 +72,23 @@ fn schedule_segments(duration:f64,slots:&Slots)->Result<(Vec<MotionSegment>,f64,
         if in_end>0.0{segments.push((Phase::In,slot,0.0,in_end));}
     }
     if let Some(slot)=slots.combo.filter(|_|gap>MIN_MOTION_SECONDS){
-        let cycle_seconds=COMBO_CYCLE_SECONDS/slots.speed;
-        let cycles=(gap/cycle_seconds).ceil();
-        if cycles>((MAX_KEYS-1)/5) as f64{
-            return Err(error("Clip exceeds native seamless-cycle sampling budget"));
-        }
-        let mut first=in_end;
-        while first<out_start-1e-9{
-            let end=(first+cycle_seconds).min(out_start);
-            if end<=first{break;}
-            segments.push((Phase::Combo,slot,first,end));
-            first=end;
+        if whole_shot_camera_move(slot.preset_index){
+            // Camera moves traverse the available Combo span once; shared speed
+            // controls progress and the completed pose holds to the OUT edge.
+            segments.push((Phase::Combo,slot,in_end,out_start));
+        }else{
+            let cycle_seconds=COMBO_CYCLE_SECONDS/slots.speed;
+            let cycles=(gap/cycle_seconds).ceil();
+            if cycles>((MAX_KEYS-1)/5) as f64{
+                return Err(error("Clip exceeds native seamless-cycle sampling budget"));
+            }
+            let mut first=in_end;
+            while first<out_start-1e-9{
+                let end=(first+cycle_seconds).min(out_start);
+                if end<=first{break;}
+                segments.push((Phase::Combo,slot,first,end));
+                first=end;
+            }
         }
     }
     if let Some(slot)=slots.out{
@@ -120,7 +131,7 @@ pub fn compatible(i:i32,phase:Phase)->bool{
             1|2|5
             |24|26..=29
             |31|34|35|44
-            |46|48..=58
+            |46|48..=61
         ),
     }
 }
@@ -200,7 +211,7 @@ fn recipe_geometry(raw:&Value)->Option<Geometry>{
     serde_json::from_value::<Geometry>(raw["geometry"].clone()).ok().filter(|g|g.valid())
 }
 pub fn preferred(index:i32,phase:Phase,seconds:f64)->bool{
-    compatible(index,phase)&&(seconds>=3.0||matches!(index,6..=16|18..=21|24|27|37..=44))
+    compatible(index,phase)&&(seconds>=3.0||matches!(index,6..=16|18..=21|24|27|37..=44|59..=61))
 }
 pub(crate) fn validated_recipe(clip:&Clip,generated:&[ClipKey],raw:Option<&Value>)->bool{
     let Some(raw)=raw else{return false;};
@@ -232,8 +243,9 @@ fn template(base:&Clip,index:i32,seconds:f64,aspect:f64)->Result<Template,String
     // Below the minimum practical gesture length, displacement must fall
     // quadratically with time: linear attenuation alone keeps velocity
     // bounded but lets acceleration explode on sub-second phase allocations.
-    let requested_strength=(base.duration.min(seconds*2.0)/5.0).min(1.0)
-        *(seconds/0.35).min(1.0);
+    let requested_strength=if whole_shot_camera_move(index){1.0}else{
+        (base.duration.min(seconds*2.0)/5.0).min(1.0)*(seconds/0.35).min(1.0)
+    };
     let strength=requested_strength.max(0.1);
     let mut physics=None;
     let result=match curve(index).ok_or_else(||error("Unknown animation preset"))?{
@@ -251,6 +263,9 @@ fn template(base:&Clip,index:i32,seconds:f64,aspect:f64)->Result<Template,String
         Curve::Path(p)=>{
             use CanvasMotionPreset::*;
             let scales=match p{
+                SlowPushIn=>[1.0,1.025,1.05],
+                GentlePan=>[1.0,1.0,1.0],
+                PullOut=>[1.05,1.025,1.0],
                 BreathingLoop=>[1.0,1.055,1.0],
                 FloatingLoop=>[1.04,1.055,1.04],
                 Documentary=>[1.0,1.045,1.09],
@@ -263,7 +278,8 @@ fn template(base:&Clip,index:i32,seconds:f64,aspect:f64)->Result<Template,String
             };
             let controls=CanvasMotionControls{
                 start_scale:1.0+(scales[0]-1.0)*strength,middle_scale:1.0+(scales[1]-1.0)*strength,
-                end_scale:1.0+(scales[2]-1.0)*strength,strength:0.65*strength,
+                end_scale:1.0+(scales[2]-1.0)*strength,
+                strength:if p==GentlePan{1.0}else{0.65*strength},
                 focus_hold_seconds:0.0,blur:0.0,easing:crate::canvas_motion::MotionEasing::Cinematic,
                 seed:base.id.bytes().fold(0u64,|h,b|h.wrapping_mul(31).wrapping_add(u64::from(b))),
                 ..CanvasMotionControls::smart_defaults()
@@ -356,7 +372,11 @@ fn pose(base:&Clip,local:&Template,phase:Phase,t:f64,geometry:Option<Geometry>,i
                 }else{value}
             },
             Phase::Combo=>{
-                if t>=1.0{
+                if whole_shot_camera_move(index){
+                    // One-way camera moves reach their final pose and hold;
+                    // unlike loops, they do not recover to the starting frame.
+                    raw(t)
+                }else if t>=1.0{
                     // Make closure exact, even when the analytic endpoint
                     // comparison or the quintic accumulates rounding error.
                     raw(0.0)
@@ -444,7 +464,7 @@ impl Coverage {
             (self.bounds[1]+ty+(self.bounds[0]+self.travel[0])*turn)/self.half[1],
         ]
     }
-    fn plan(&self,samples:&mut [Sample]){
+    fn plan(&self,samples:&mut [Sample])->f64{
         let original:Vec<_>=samples.iter().map(|s|s.1).collect();
         let attenuate=|v:[f64;5],fraction:f64|{
             let mut pose=v;
@@ -475,6 +495,7 @@ impl Coverage {
             let needed=self.required(sample.1);
             sample.1[0]=sample.1[0].max(needed[0]).max(needed[1]).min(ranges::MAX_SCALE);
         }
+        fraction
     }
     fn contains(&self,v:[f64;5])->bool{
         let needed=self.required(v);
@@ -662,17 +683,21 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     let middle=(out_start-in_end).max(0.0);
     let has_combo=segments.iter().any(|segment|segment.0==Phase::Combo);
     if segments.is_empty(){return Ok(Vec::new());}
+    if has_combo&&slots.combo.is_some_and(|slot|image_only(slot.preset_index))&&geometry.is_none(){
+        return Err(error("Image camera moves require known source dimensions to verify safe coverage."));
+    }
     // Reserve room for neutral gaps and endpoints. Distribute remaining
     // samples by each segment's unmet demand, not equally by phase count.
     // Build each primitive once. Count the union of potentially animated
     // channels rather than charging every preset for all five tracks.
     let aspect=geometry.map_or(1.0,|g|g.aspect);
+    let combo_seconds=slots.combo.map_or(COMBO_CYCLE_SECONDS,|slot|combo_reference_seconds(slot.preset_index,middle));
     // Build each curve at its family-neutral reference duration. Playback
     // speed changes only the segment's timeline allocation, never amplitude,
     // trajectory geometry, spring energy or easing shape.
     let templates=[
         slots.entrance.map(|slot|template(base,slot.preset_index,nominal_seconds(slot.preset_index),aspect)).transpose()?,
-        slots.combo.filter(|_|has_combo).map(|slot|template(base,slot.preset_index,COMBO_CYCLE_SECONDS,aspect)).transpose()?,
+        slots.combo.filter(|_|has_combo).map(|slot|template(base,slot.preset_index,combo_seconds,aspect)).transpose()?,
         slots.out.map(|slot|template(base,slot.preset_index,nominal_seconds(slot.preset_index),aspect)).transpose()?,
     ];
     let mut active=[false;5];
@@ -681,7 +706,7 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
         let local=templates[group_index].as_ref().expect("scheduled phase template");
         let reference_seconds=match phase{
             Phase::In|Phase::Out=>nominal_seconds(slot.preset_index),
-            Phase::Combo=>COMBO_CYCLE_SECONDS,
+            Phase::Combo=>combo_seconds,
         };
         let progress_end=((end-first)*slots.speed/reference_seconds).clamp(0.0,1.0);
         for i in 0..=24{
@@ -735,7 +760,7 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
         }){
             let progress=match *phase{
                 Phase::In|Phase::Out=>(at-*first)*slots.speed/nominal_seconds(slot.preset_index),
-                Phase::Combo=>(at-*first)*slots.speed/COMBO_CYCLE_SECONDS,
+                Phase::Combo=>(at-*first)*slots.speed/combo_reference_seconds(slot.preset_index,middle),
             }.clamp(0.0,1.0);
             let value=pose(base,templates[group(*phase)].as_ref().expect("phase template"),
                 *phase,progress,geometry,slot.preset_index);
@@ -794,7 +819,7 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
             let epsilon=duration*1e-10;
             let complete=match phase{
                 Phase::In|Phase::Out=>(end-first)+epsilon>=nominal_seconds(slot.preset_index)/slots.speed,
-                Phase::Combo=>(end-first)+epsilon>=COMBO_CYCLE_SECONDS/slots.speed,
+                Phase::Combo=>(end-first)+epsilon>=combo_reference_seconds(slot.preset_index,middle)/slots.speed,
             };
             let rest=(at==0.0&&phase==Phase::In&&out_start>epsilon&&eased_edge(slot.preset_index))
                 ||(at==end&&phase==Phase::In&&complete&&!has_combo
@@ -808,7 +833,7 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
                 if (phase==Phase::Combo&&t>0.8)||(phase==Phase::In&&t>0.82)||(phase==Phase::Out&&t<0.18){continue;}
                 let traversal_seconds=match phase{
                     Phase::In|Phase::Out=>nominal_seconds(slot.preset_index)/slots.speed,
-                    Phase::Combo=>COMBO_CYCLE_SECONDS/slots.speed,
+                    Phase::Combo=>combo_reference_seconds(slot.preset_index,middle)/slots.speed,
                 };
                 let at=first+traversal_seconds*t;
                 if at<=end+duration*1e-10{
@@ -840,7 +865,12 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
         push_sample(&mut samples,at,evaluate(at),rest);
     }
     let coverage=geometry.map(|g|Coverage::new(base,g,&samples));
-    if let Some(coverage)=&coverage{coverage.plan(&mut samples);}
+    if let Some(coverage)=&coverage{
+        let fraction=coverage.plan(&mut samples);
+        if slots.combo.is_some_and(|slot|image_only(slot.preset_index))&&fraction<1.0-1e-6{
+            return Err(format!("Image camera move refused: only {:.1}% of the requested motion fits safe source coverage.",fraction*100.0));
+        }
+    }
     let mut tangents:[Vec<f64>;5]=std::array::from_fn(|n|smooth_tangents(&samples,n));
     let mut incoming=tangents.clone();
     for (i,sample) in samples.iter().enumerate(){
@@ -888,10 +918,12 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     let mut seam_times:Vec<f64>=segments.windows(2)
         .filter(|p|p[0].0==Phase::Combo&&p[1].0==Phase::Combo)
         .map(|p|p[0].3).collect();
-    if segments.first().is_some_and(|p|p.0==Phase::Combo){seam_times.push(segments[0].2);}
-    if let Some((Phase::Combo,_,first,end))=segments.last(){
-        let progress=(*end-*first)*slots.speed/COMBO_CYCLE_SECONDS;
-        if (progress-1.0).abs()<1e-8{seam_times.push(*end);}
+    if segments.first().is_some_and(|p|p.0==Phase::Combo&&!whole_shot_camera_move(p.1.preset_index)){
+        seam_times.push(segments[0].2);
+    }
+    if let Some((Phase::Combo,slot,first,end))=segments.last(){
+        let progress=(*end-*first)*slots.speed/combo_reference_seconds(slot.preset_index,middle);
+        if !whole_shot_camera_move(slot.preset_index)&&(progress-1.0).abs()<1e-8{seam_times.push(*end);}
     }
     let seams:Vec<usize>=seam_times.iter()
         .filter_map(|at|samples.iter().position(|s|s.0==*at)).collect();
@@ -1054,7 +1086,7 @@ mod phase_catalogue_tests {
     use super::*;
 
     fn indices(phase:Phase)->Vec<i32>{
-        (0..59).filter(|index|compatible(*index,phase)).collect()
+        (0..62).filter(|index|compatible(*index,phase)).collect()
     }
 
     #[test]
@@ -1230,7 +1262,7 @@ mod phase_catalogue_tests {
 
     #[test]
     fn every_existing_preset_has_an_explicit_phase_home(){
-        for index in 0..59 {
+        for index in 0..62 {
             assert!(
                 compatible(index,Phase::In)
                     || compatible(index,Phase::Out)
@@ -1238,10 +1270,63 @@ mod phase_catalogue_tests {
                 "preset {index} is not assigned to any phase"
             );
         }
-        for invalid in [-1,59,100] {
+        for invalid in [-1,62,100] {
             assert!(!compatible(invalid,Phase::In));
             assert!(!compatible(invalid,Phase::Out));
             assert!(!compatible(invalid,Phase::Combo));
         }
     }
+
+    #[test]
+    fn image_camera_moves_are_combo_only_and_have_stable_ids(){
+        let expected=["canvas-motion.slow-push-in","canvas-motion.gentle-pan","canvas-motion.pull-out"];
+        for (offset,id) in expected.into_iter().enumerate(){
+            let index=59+offset as i32;
+            assert_eq!(preset_id(index),Some(id));
+            assert!(image_only(index));
+            assert!(compatible(index,Phase::Combo));
+            assert!(!compatible(index,Phase::In));
+            assert!(!compatible(index,Phase::Out));
+        }
+    }
+
+    #[test]
+    fn image_camera_moves_use_one_full_combo_span_and_preserve_direction(){
+        let clip=Clip::blank("camera","T1",ClipKind::Image,"source",0.0,4.0);
+        let make=|index:i32,geometry:Option<Geometry>|{
+            let slots=Slots{combo:Some(Slot{preset_index:index}),..Slots::default()};
+            keys_with_geometry(&clip,1.0/30.0,&slots,geometry).unwrap()
+        };
+        let geometry=Geometry::for_size(&clip,(1920,1080),(1920,1080)).unwrap();
+        let push=make(59,Some(geometry));
+        let pull=make(61,Some(geometry));
+        let push_scale:Vec<_>=push.iter().filter(|key|key.property==KeyProperty::Scale).collect();
+        let pull_scale:Vec<_>=pull.iter().filter(|key|key.property==KeyProperty::Scale).collect();
+        assert!((push_scale.last().unwrap().value/push_scale.first().unwrap().value-1.05).abs()<1e-4);
+        assert!((pull_scale.first().unwrap().value/pull_scale.last().unwrap().value-1.05).abs()<1e-4);
+        let pan=make(60,Some(geometry));
+        let x:Vec<_>=pan.iter().filter(|key|key.property==KeyProperty::OffsetX).collect();
+        assert!((x.last().unwrap().value-x.first().unwrap().value-0.03).abs()<1e-4);
+        assert!(x.first().unwrap().value<clip.offset_x&&x.last().unwrap().value>clip.offset_x);
+        for speed in [0.5,1.0,2.0]{
+            let slots=Slots{combo:Some(Slot{preset_index:59}),speed,..Slots::default()};
+            let (segments,first,end)=schedule_segments(4.0,&slots).unwrap();
+            assert_eq!(segments.len(),1);
+            assert_eq!(segments[0].2,first);
+            assert_eq!(segments[0].3,end);
+            assert_eq!(end-first,4.0);
+        }
+    }
+    #[test]
+    fn image_camera_moves_require_dimensions_and_refuse_unsafe_coverage(){
+        let clip=Clip::blank("camera-coverage","T1",ClipKind::Image,"source",0.0,4.0);
+        let slots=Slots{combo:Some(Slot{preset_index:60}),..Slots::default()};
+        let missing=keys_with_geometry(&clip,1.0/30.0,&slots,None).unwrap_err();
+        assert!(missing.contains("source dimensions"));
+        let unsafe_geometry=Geometry{aspect:1.0,source_width:0.001,source_height:0.001,aperture_width:1.0,aperture_height:1.0};
+        let refused=keys_with_geometry(&clip,1.0/30.0,&slots,Some(unsafe_geometry)).unwrap_err();
+        assert!(refused.contains("safe source coverage"));
+        assert!(refused.contains("%"));
+    }
+
 }

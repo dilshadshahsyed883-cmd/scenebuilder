@@ -148,6 +148,14 @@ fn clip_of(clip: &Value) -> Value {
             out.insert(name.into(), Value::Array(ids));
         }
     }
+    let blend=clip["blend"].as_str().filter(|value|!value.is_empty()).unwrap_or("normal");
+    out.insert("blendMode".into(),json!(blend));
+    if let Some(mask)=clip.get("mask").filter(|value|!value.is_null()) {
+        out.insert("mask".into(),mask.clone());
+    }
+    if let Some(crop)=clip.get("crop").filter(|value|!value.is_null()) {
+        out.insert("crop".into(),crop.clone());
+    }
     if let Some(transition) = clip.get("transitionIn").filter(|value| !value.is_null()) {
         out.insert("transitionIn".into(), transition.clone());
     }
@@ -197,6 +205,21 @@ fn round(value: f64, places: i32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_clip_summary_includes_compositing_controls() {
+        let clip=json!({
+            "id":"c1","kind":"video","trackId":"t1","start":0.0,"duration":5.0,
+            "blend":"screen","mask":{"shape":"circle","opacity":0.7},
+            "crop":{"left":0.1,"top":0.0,"right":0.1,"bottom":0.0},
+            "transitionIn":{"id":"cross-fade","duration":1.0}
+        });
+        let summary=clip_of(&clip);
+        assert_eq!(summary["blendMode"],"screen");
+        assert_eq!(summary["mask"]["shape"],"circle");
+        assert_eq!(summary["crop"]["left"],0.1);
+        assert_eq!(summary["transitionIn"]["id"],"cross-fade");
+    }
 
     #[test]
     fn a_view_reads_as_the_active_timeline_in_time_order() {

@@ -31,7 +31,7 @@ use concat_host::session::EditorView;
 use concat_host::templates::TemplateInfo;
 use concat_host::{AppDirs, ProjectInfo};
 use concat_project::Command;
-use concat_project::model::VideoSettings;
+use concat_project::model::{MediaProvenanceInput, VideoSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -187,6 +187,14 @@ pub enum Request {
         path: String,
         /// The file to import.
         file: String,
+        /// Copy into the project's media folder and save a relative path so
+        /// the project remains usable after its folder is moved.
+        #[serde(default)]
+        copy_to_project: bool,
+        /// Optional caller-supplied source URI and capture time. These values
+        /// are preserved as claims and are not independently verified.
+        #[serde(default)]
+        provenance: Option<MediaProvenanceInput>,
     },
 
     /// Every effect package the build knows, with its parameters, so a
@@ -274,6 +282,50 @@ pub enum Request {
         /// Frame height; the timeline's when absent.
         #[serde(default)]
         height: Option<u32>,
+    },
+
+    /// Starts a revision-pinned batch of inline preview frames.
+    #[serde(rename = "preview.frames.start")]
+    PreviewFramesStart {
+        path: String,
+        times: Vec<f64>,
+        #[serde(default)]
+        request_id: Option<String>,
+        #[serde(default)]
+        frame_ids: Option<Vec<String>>,
+        #[serde(default)]
+        max_side: Option<u32>,
+        #[serde(default)]
+        start_index: Option<usize>,
+        #[serde(default)]
+        batch_limit: Option<usize>,
+        #[serde(default)]
+        concurrency: Option<usize>,
+    },
+    /// Reads progress and retained partial results for a preview job.
+    #[serde(rename = "preview.frames.status")]
+    PreviewFramesStatus {
+        path: String,
+        job: String,
+        #[serde(default)]
+        after_index: Option<usize>,
+        #[serde(default)]
+        include_frames: Option<bool>,
+    },
+    /// Cancels a preview job without discarding completed frames.
+    #[serde(rename = "preview.frames.cancel")]
+    PreviewFramesCancel {
+        path: String,
+        job: String,
+    },
+    /// Starts a new job from failed, pending or all frames of a retained job.
+    #[serde(rename = "preview.frames.resume")]
+    PreviewFramesResume {
+        path: String,
+        job: String,
+        mode: String,
+        #[serde(default)]
+        concurrency: Option<usize>,
     },
 }
 
@@ -618,6 +670,9 @@ pub struct ApiError {
     pub code: ErrorCode,
     /// The sentence.
     pub message: String,
+    /// Optional structured context such as a batch rollback report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 impl ApiError {
@@ -626,7 +681,14 @@ impl ApiError {
         ApiError {
             code,
             message: message.into(),
+            data: None,
         }
+    }
+
+    /// Attach structured context to this error response.
+    pub fn with_data(mut self, data: Value) -> ApiError {
+        self.data = Some(data);
+        self
     }
 
     /// [`ErrorCode::Invalid`].
@@ -763,5 +825,21 @@ impl Event {
             | Event::ExportDone { job, .. }
             | Event::ExportFailed { job, .. } => job,
         }
+    }
+}
+
+
+#[cfg(test)]
+mod api_error_data_tests {
+    use super::*;
+
+    #[test]
+    fn structured_error_data_is_optional_and_serialized_when_present() {
+        let ordinary=serde_json::to_value(ApiError::new(ErrorCode::Refused,"refused")).unwrap();
+        assert!(ordinary.get("data").is_none());
+        let structured=ApiError::new(ErrorCode::Refused,"rolled back")
+            .with_data(serde_json::json!({"batchReport":{"status":"rolled_back"}}));
+        let value=serde_json::to_value(structured).unwrap();
+        assert_eq!(value["data"]["batchReport"]["status"],"rolled_back");
     }
 }

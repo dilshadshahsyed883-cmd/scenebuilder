@@ -69,6 +69,8 @@ pub enum Action {
     PreviewFrame,
     /// Bounded, ordered native composited frame samples.
     PreviewFrames,
+    /// Status and retained partial images for an asynchronous preview job.
+    PreviewFramesStatus,
 }
 
 /// How a reply is shown to the agent.
@@ -351,7 +353,7 @@ pub fn catalogue() -> Vec<Tool> {
             idempotent: true,
             action: Action::TimelineRead,
         },
-        Tool { name: "preset_catalogue", title: "Discover native production presets", description: "Find native animation, canvas, transition, effect, particle, caption, adjustment, typography, font, text-position, text-motion, text-highlight text-hierarchy, text-decoration, text-backdrop, sfx, overlay, overlay-asset, editing-template and project-style presets. includeSettings:true supplies executable style/transform/keyframes for native titles. Use family, query and pagination; requires the active project path.", read_only: true, destructive: false, idempotent: true, action: Action::Production("preset_catalogue") },
+        Tool { name: "preset_catalogue", title: "Discover native production presets", description: "Live or Headless only; Window mode does not expose the native production catalogue. Find native animation, canvas, transition, effect, particle, caption, adjustment, typography, font, text-position, text-motion, text-highlight text-hierarchy, text-decoration, text-backdrop, sfx, overlay, overlay-asset, editing-template and project-style presets. overlay-asset rows include decoded dimensions, aspect ratio, alpha/transparency, colour type/bit depth, source/licence, bundled/shared/project-local availability, live-preview support and a separate GPU-export verification status. Filter availability with bundled, shared-library, project-local or missing; one asset can exist in multiple locations. includeSettings:true supplies executable style/transform/keyframes for native titles. Use family, query, optional collection and availability filters for overlay-asset, and pagination; requires the active project path.", read_only: true, destructive: false, idempotent: true, action: Action::Production("preset_catalogue") },
         Tool { name: "gpu_zip_prepare", title: "Prepare offline GPU ZIP", description: "Windows desktop headless only. Save current revision and prepare a local GPU-ready ZIP named after the project folder beside that folder. Never upload, start GPU or overwrite. Requires confirm:true and expectedRevision. Poll gpu_zip_status.", read_only: false, destructive: false, idempotent: false, action: Action::Production("gpu_zip_prepare") },
         Tool { name: "gpu_zip_status", title: "Offline ZIP status", description: "Read progress, completion, verified ZIP path, bytes or error for the requested project in the current headless session.", read_only: true, destructive: false, idempotent: true, action: Action::Production("gpu_zip_status") },
         Tool { name: "gpu_zip_cancel", title: "Cancel offline ZIP", description: "Request cooperative cancellation of the active local ZIP job. Partial files are cleaned by the packer. No remote job is affected.", read_only: false, destructive: false, idempotent: false, action: Action::Production("gpu_zip_cancel") },
@@ -365,25 +367,26 @@ pub fn catalogue() -> Vec<Tool> {
         Tool { name: "narration_cancel", title: "Cancel narration job", description: "Live or desktop headless. Request cancellation of the active Groq transcription, without cancelling unrelated GPU rendering or other editor jobs.", read_only: false, destructive: false, idempotent: false, action: Action::Production("narration_cancel") },
         Tool { name: "project_summary", title: "Project overview", description: "Read compact project counts and paged clipGroups/overlayGroups using groupOffset/groupLimit and nextGroupOffset. Discover compound groupId, parentGroupId, recursive clipIds, parentStyle, parentCompositing, editability and absolute time bounds. Does not change GUI selection.", read_only: true, destructive: false, idempotent: true, action: Action::Production("project_summary") },
         Tool { name: "clips_select", title: "Select production clips", description: "Read paged clip IDs by kind, track, absolute time or compoundGroupId (includes nested descendants). Use kind:any for compound discovery and editableOnly:true for editable tracks. Audio, shape, layer, overlay and any are inspection-only filters; bulk picture targets are unchanged. selectedOnly is Live only. Does not change selection.", read_only: true, destructive: false, idempotent: true, action: Action::Production("clips_select") },
-        Tool { name: "editing_capabilities", title: "Discover universal editing contract", description: "Read-only versioned map of native editing tools, including compound parent geometry and retiming, parent/child command envelopes, named filters, masks, motion, keyframes, transitions and revision-bound execution. Not a deployed GPU compatibility report.", read_only: true, destructive: false, idempotent: true, action: Action::Production("editing_capabilities") },
+        Tool { name: "editing_capabilities", title: "Discover universal editing contract", description: "Read-only versioned capability registry for the connected backend. Reports per-tool Live, Headless and Window availability, all batch actions with per-operation target types, accepted modes, schema-derived settings/units, enforced batch limits, revision and permission requirements, execution constraints, preview/export support, and GPU compatibility separately from actual verification.", read_only: true, destructive: false, idempotent: true, action: Action::Production("editing_capabilities") },
+        Tool { name: "editor_readiness", title: "Inspect live editor readiness", description: "Live or Headless only. Read-only snapshot of playback, active drag and gesture, recording, modal dialogs, pending commits and C Builder Home. Headless reports GUI state as unsupported; Window mode cannot access the GUI-thread readiness snapshot. Mutations recheck readiness on the GUI thread.", read_only: true, destructive: false, idempotent: true, action: Action::Production("editor_readiness") },
         Tool { name: "editing_quality", title: "Analyze timeline quality", description: "Read-only structural findings and adjacent repeated motion and transition records. No perceptual, face, audio-content or GPU analysis.", read_only: true, destructive: false, idempotent: true, action: Action::Production("editing_quality") },
-        Tool { name: "text_placement_plan", title: "Plan protected-region title placement", description: "Read-only Live or Headless. Inspect actual frames with preview_frame first; supply normalized text bounds and protected rectangles for faces or important content across sampled frames. Ranks four corners and side positions; returns no recommendation if all overlap. No automatic face detection.", read_only: true, destructive: false, idempotent: true, action: Action::Production("text_placement_plan") },
+        Tool { name: "text_placement_plan", title: "Plan protected-region title placement", description: "Read-only Window, Live or Headless. Inspect actual frames with preview_frame first; supply normalized text bounds and protected rectangles for faces or important content across sampled frames. Ranks four corners and side positions; returns no recommendation if all overlap. No automatic face detection.", read_only: true, destructive: false, idempotent: true, action: Action::Production("text_placement_plan") },
         Tool { name: "narration_sync_plan", title: "Plan narration-synchronized animation and sound", description: "Live or headless. Read verified cue timestamps; choose intent-specific existing animation and sound presets, align SFX to cue start and animation to nearby clip edges; compile a revision-bound recipe. Prepare/import suggested sounds before replanning. Read-only.", read_only: true, destructive: false, idempotent: true, action: Action::Production("narration_sync_plan") },
         Tool { name: "recipe_plan", title: "Plan versioned editing recipe", description: "Live or headless. Compile explicit native operations into a revision-bound atomic batch; headless supports replay-stable random and starred presets, native commands, text, color and pacing. Reject locked or generated targets. Schema and scope validation only; does not execute or verify GPU compatibility.", read_only: true, destructive: false, idempotent: true, action: Action::Production("recipe_plan") },
         Tool { name: "timeline_validate", title: "Validate timeline structure", description: "Report picture lane gaps/overlaps, media references, compound hierarchy, parent geometry and parent-transition windows, plus audio/visual endpoints; not perceptual sync.", read_only: true, destructive: false, idempotent: true, action: Action::Production("timeline_validate") },
-        Tool { name: "batch_edit", title: "Atomic production batch", description: "Live or headless: up to 128 scoped operations. Compound parent: one setCompoundStyle/setCompoundGeometry/retimeCompound/applyCompoundMotion/applyCompoundEffect/setParentTransition per native_commands group, explicit groupId or parent surface IDs, no child scope. Child: native_commands with compoundGroupId. Both revisions required for Live parent and Headless commits after dry run. Atomic undoable transaction; refusals, required no-change operations or no net change roll back.", read_only: false, destructive: true, idempotent: false, action: Action::Production("batch_edit") },
+        Tool { name: "batch_edit", title: "Atomic production batch", description: "Live or headless: up to 1024 scoped operations, 8192 native work units per batch and 512 native commands per native_commands group. Every call requires expectedRevision. Optional batchId and operationId values are generated deterministically from the project path, revision-bound payload and operation position when omitted. Reuse the same IDs and identical payload for safe retry; explicit operationId values are needed to carry operation identity across batches/revisions; changed payloads conflict, and new IDs mean an intentional repeat. Receipts are retained in the Live editor process (up to 4096); after an editor restart, re-read the project before retrying. Reports identify validated, applied and skipped operations; a refusal names the failed operation and rolls back the atomic transaction. Optional minimumFontSizePx validates every authored Text clip against active timeline height and excludes text baked into footage. Compound parent: one setCompoundStyle/setCompoundGeometry/retimeCompound/applyCompoundMotion/applyCompoundEffect/setParentTransition per native_commands group, explicit groupId or parent surface IDs, no child scope. Child: native_commands with compoundGroupId. Headless requires expectedCandidateRevision for each commit after a successful dry-run. Live expectedCandidateRevision is required for compound parent/scoped and GPU-preflight-gated commits.", read_only: false, destructive: true, idempotent: false, action: Action::Production("batch_edit") },
          Tool { name: "smart_template_library", title: "Manage portable editing templates", description: "Live and headless. Discover editing-template in preset_catalogue with includeSettings:true, then submit its recipe to recipe_plan. Save/update full native recipes, rename/delete custom templates, or set favorite. For settings-only Project Templates use style_save/style_apply with name; style_update/style_rename/style_delete/style_favorite with id (rename also name). Discover project-style family. Style apply edits only compatible destination settings. Confirm and current project revision required.", read_only: false, destructive: true, idempotent: false, action: Action::Production("smart_template_library") },
-        Tool { name: "caption_preset_library", title: "Manage custom caption presets", description: "Live or Headless. Discover custom captions with preset_catalogue family caption. Save/update from sourceClipId; rename/delete by custom ID; apply to explicit clipIds replaces style, position and normalized native animation keys while preserving speech timing and text. Requires confirm:true and expectedRevision. No GPU job or transcript request.", read_only: false, destructive: true, idempotent: false, action: Action::Production("caption_preset_library") },
-        Tool { name: "overlay_preset_library", title: "Manage custom overlay presets", description: "Live or headless. Save/update from explicit native overlay groupId, or set typography:true with an authored text clip or composition ID; rename/delete by custom:id; favorite sets or toggles a library item. Requires confirm:true and expectedRevision. Does not edit timeline; discover/replay using preset_catalogue.", read_only: false, destructive: true, idempotent: false, action: Action::Production("overlay_preset_library") },
-        Tool { name: "overlay_gradient_edit", title: "Edit an existing overlay gradient", description: "Live or headless. Replace the PNG of the exact overlay image clip with a generated two-color gradient; preserves timing, group, transforms and animation. Confirm:true and expectedRevision required; no upload.", read_only: false, destructive: true, idempotent: false, action: Action::Production("overlay_gradient_edit") },
-        Tool { name: "overlay_asset_prepare", title: "Prepare portable overlay media", description: "Live and headless. Discover overlay-asset family, confirm:true to materialize an original PNG, saved portable video, or generate a two-color gradient inside the project. Import returned path using media_import, then add its mediaId as an image or video layer in overlay_add. No timeline change or upload.", read_only: false, destructive: false, idempotent: true, action: Action::Production("overlay_asset_prepare") },
+        Tool { name: "caption_preset_library", title: "Manage custom caption presets", description: "Live or Headless. Discover custom captions with preset_catalogue family caption. Save/update from sourceClipId; rename/delete by custom ID; apply to explicit clipIds replaces style, position and normalized native animation keys while preserving speech timing and text; apply requires visible, unlocked caption tracks. Generated captions and locked/hidden targets are protected. Requires confirm:true and expectedRevision. No GPU job or transcript request.", read_only: false, destructive: true, idempotent: false, action: Action::Production("caption_preset_library") },
+        Tool { name: "overlay_preset_library", title: "Manage overlay presets, tags and collections", description: "Live or headless. Save/update from explicit native overlay groupId, or set typography:true with an authored text clip or composition ID; rename/delete by custom:id; favorite sets or toggles a library item; mode=tags sets up to 32 user tags on an exact overlay or png:<asset-id>. Create reusable named collections with collection_create; add/remove stable asset IDs with collection_add/collection_remove; rename/delete with collection_rename/collection_delete. Discover collections and filter members with preset_catalogue collection. Membership is deduplicated and persisted in the shared library. Requires confirm:true and expectedRevision. Saving/updating from a group requires visible, unlocked members; other modes only manage the shared library and do not edit the timeline.", read_only: false, destructive: true, idempotent: false, action: Action::Production("overlay_preset_library") },
+        Tool { name: "overlay_gradient_edit", title: "Edit an existing overlay gradient", description: "Live or headless. Replace the PNG of the exact overlay image clip on a visible, unlocked track with a generated two-color gradient; preserves timing, group, transforms and animation. Confirm:true and expectedRevision required; no upload.", read_only: false, destructive: true, idempotent: false, action: Action::Production("overlay_gradient_edit") },
+        Tool { name: "overlay_asset_prepare", title: "Prepare portable overlay media", description: "Live and headless. Discover overlay-asset family and pass its exact asset ID; confirm:true to materialize a bundled or content-verified shared PNG, saved portable video or animated GIF/WebP, or generate a two-color gradient inside the project. Import returned path using media_import, then add its mediaId as an image or video layer in overlay_add. No timeline change or upload.", read_only: false, destructive: false, idempotent: true, action: Action::Production("overlay_asset_prepare") },
         Tool { name: "sfx_library", title: "Prepare original local sound or favorite", description: "Live and headless. Discover family sfx in preset_catalogue, then prepare a royalty-free local WAV or set its persisted favorite flag; confirm:true. Import prepared WAV with media_import and use sfx_add in batch_edit. No upload.", read_only: false, destructive: false, idempotent: true, action: Action::Production("sfx_library") },
-        Tool { name: "bulk_animation", title: "Bulk animation", description: "Live: apply presetIndex 0–58 with durationSeconds and typed native settings, or in_out with independent slots (presetIndex, durationSeconds, settings); random, favorites, canvas_random, canvas_favorites, remove. Headless: same operation inside revision-bound batch_edit. Protect manual keys.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_animation") },
-        Tool { name: "bulk_transition", title: "Bulk transitions", description: "Live standalone or Headless inside batch_edit. Apply catalogue transition presetId and duration with optional normalized intensity (0..1) and numeric package settings from preset_catalogue; random, favorites or remove on explicit original incoming clip IDs; native cut rules apply.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_transition") },
-        Tool { name: "bulk_effects", title: "Bulk effects", description: "Live standalone or Headless inside batch_edit. Apply or remove_preset by presetId, particle, random, remove, or remove_particles. Apply/particle accept validated scalar settings. Explicit edits preserve unrelated effects and authored parameter keys. Discover IDs in preset_catalogue.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_effects") },
-        Tool { name: "bulk_adjustment", title: "Bulk adjustments", description: "Live standalone or Headless inside batch_edit: partial transform/opacity/flips, canvas viewport adjustment, fit or fill. Protect keyed fields.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_adjustment") },
-        Tool { name: "bulk_canvas", title: "Bulk Canvas presets", description: "Live standalone or Headless inside batch_edit. Apply presetNumber with typed settings or remove owned presets. Headless adaptive uses authorized original source pixels; preserve authored conflicts.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_canvas") },
-        Tool { name: "caption_configure", title: "Configure GPU captions", description: "Live or headless. Apply a native cuda-caption presetId, optional fontSizePx and wordGroup min/max, to identified captions and GPU caption configuration. Headless requires expectedRevision. Does not start GPU rendering.", read_only: false, destructive: true, idempotent: false, action: Action::Production("caption_configure") },
+        Tool { name: "bulk_animation", title: "Bulk animation", description: "Live standalone requires expectedRevision: apply presetIndex 0–58 with durationSeconds and typed native settings, or in_out with independent slots (presetIndex, durationSeconds, settings); random, favorites, canvas_random, canvas_favorites, remove. Headless: same operation inside revision-bound batch_edit using its outer expectedRevision. Only original image/video clips on visible, unlocked tracks are eligible; compound child scope is batch_edit-only. Protect manual keys.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_animation") },
+        Tool { name: "bulk_transition", title: "Bulk transitions", description: "Live standalone requires expectedRevision; Headless uses batch_edit and its outer expectedRevision. Apply catalogue transition presetId and duration with optional normalized intensity (0..1) and numeric package settings from preset_catalogue; random, favorites or remove on explicit original incoming clip IDs; only original incoming image/video clips on visible, unlocked tracks are eligible; compound child scope is batch_edit-only, and parent-boundary transitions require native_commands; native cut rules apply.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_transition") },
+        Tool { name: "bulk_effects", title: "Bulk effects", description: "Live standalone requires expectedRevision; Headless uses batch_edit and its outer expectedRevision. Apply or remove_preset by presetId, particle, random, remove, or remove_particles. Apply/particle accept validated scalar settings. Only original image/video clips on visible, unlocked tracks are eligible; compound child scope is batch_edit-only. Explicit edits preserve unrelated effects and authored parameter keys. Discover IDs in preset_catalogue.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_effects") },
+        Tool { name: "bulk_adjustment", title: "Bulk adjustments", description: "Live standalone requires expectedRevision; Headless uses batch_edit and its outer expectedRevision: partial transform/opacity/flips, canvas viewport adjustment, and aspect-preserving fit/fill across mixed portrait and landscape clips. Fit/fill accepts focalX/focalY in cropped-picture fractions and at as normalized clip progress; 0.5/0.5 resets to centre. Missing media references or missing/zero dimension metadata are refused; preview checks file availability. Fill is rejected if scale limits or the focal point would expose blank canvas. Only original image/video clips on visible, unlocked tracks are eligible; compound child scope is batch_edit-only; Canvas viewport focal framing is explicitly unsupported.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_adjustment") },
+        Tool { name: "bulk_canvas", title: "Bulk Canvas presets", description: "Live standalone requires expectedRevision; Headless uses batch_edit and its outer expectedRevision. Apply presetNumber with typed settings or remove owned presets. Only original image/video clips on visible, unlocked tracks are eligible. Headless adaptive uses authorized original source pixels; compound child scope is unsupported; preserve authored conflicts.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_canvas") },
+        Tool { name: "caption_configure", title: "Configure GPU captions", description: "Live or headless. Apply a native cuda-caption presetId, optional fontSizePx and wordGroup min/max, to identified captions and GPU caption configuration on visible, unlocked tracks. Headless requires expectedRevision. Does not start GPU rendering.", read_only: false, destructive: true, idempotent: false, action: Action::Production("caption_configure") },
         Tool { name: "project_home_list", title: "List Home projects", description: "Live read-only: list Home project cards and configured creation folder; bounded page, no disk search. Requires Home.", read_only: true, destructive: false, idempotent: true, action: Action::Production("project_home_list") },
         Tool { name: "project_home_open", title: "Open Home project", description: "Live edit grant: open an exact Home card path after user approval (confirm:true). Refuses if another project is open.", read_only: false, destructive: false, idempotent: false, action: Action::Production("project_home_open") },
         Tool { name: "project_home_create", title: "Create Home project", description: "Live edit grant: create and open a new project in the configured Home folder with user approval. Default 1080p/30 fps; never overwrite.", read_only: false, destructive: false, idempotent: false, action: Action::Production("project_home_create") },
@@ -422,7 +425,7 @@ pub fn catalogue() -> Vec<Tool> {
         method(
             "media_import",
             "Import media",
-            "Adds a file (an absolute path) to an open project's media bin, as dropping it on the window does. The new item's id is the summary's `createdId`; place it on the timeline with `clip_add`. Importing a path already in the bin changes nothing.",
+            "Adds a file (an absolute path) to an open project's media bin. copyToProject defaults to false; set it to true to copy external files into the project's media/ folder (or reuse a file already inside the project) and save a project-relative path, so the project can move with its media. For screenshots/stills, the importer records media.provenance.recorded.sourcePath, originalFilename, importedAtUnixMs and a SHA-256 of the exact file bytes. Optional provenance.sourceUri and provenance.captureTime are caller-supplied claims kept separately under media.provenance.supplied; they are not independently verified and are never fetched. Use copyToProject:true for portable project media. The desktop Media Bin search also matches original filename, recorded source path, supplied URI/capture time and SHA-256. The source is never uploaded or changed. Live mode accepts still images/screenshots up to 256 MiB; Headless accepts video, audio and images. Project copies are limited to 8 GiB. The new item's id is the summary's createdId; place it with clip_add. Reimporting the same copied file is idempotent.",
             "media.import",
             Summary,
         )
@@ -494,11 +497,38 @@ pub fn catalogue() -> Vec<Tool> {
         Tool {
             name: "clip_mask",
             title: "Mask a clip",
-            description: "Keeps part of a clip's picture with a shape, or with `mask: null` takes the mask off. `shape` is linear, mirror, circle, rectangle, heart or star; `x`/`y` move its centre as fractions of the picture's width/height (positive right/down); `width`/`height` are fractions of the picture's shorter side; `rotation` in degrees; `roundness` (rectangle corners) and `feather` (edge softness) 0-1; `expansion` moves the signed edge by -1 to 1 short-side units, `opacity` controls mask strength (0 bypass, 1 full), and `invert` keeps the outside. Fields left out take the default circle's. For an explicitly scoped compound child, supply `compoundGroupId`; parent masks use the compound style command. Animate it with `keyframe_set` on maskX, maskY, maskWidth, maskHeight, maskRotation, maskRoundness, maskFeather, maskExpansion or maskOpacity.",
+            description: "Keeps part of a clip's picture with a shape, or with `mask: null` takes the mask off. The mask is evaluated on the effective picture after crop and flips, before clip placement. `x`/`y` are centre offsets as fractions of that picture's width/height (positive right/down); `width`/`height` are fractions of its shorter side; `rotation` is clockwise degrees in picture space; `roundness` and `feather` are 0-1; `expansion` is -1 to 1 shorter-side units; `opacity` is independent of clip opacity (0 bypasses the mask completely, 1 applies it fully); `invert` keeps the outside. Use `mask_geometry` to convert canvas-pixel offsets and get a full-reveal keyframe that preserves the existing mask and PNG alpha. If the clip has an incoming transition, explicitly choose `transitionBehavior`: `preserve` keeps it and applies a static mask; `replace` removes only the incoming visual transition; `combine` keeps it and animates mask opacity to a full reveal. Combine defaults to the incoming transition's duration (or 25% of the clip when there is no incoming transition) and refuses to overwrite existing maskOpacity keys or animate a zero-opacity mask. `entranceStartAt`/`entranceEndAt` override normalized clip progress for combine. For an explicitly scoped compound child, supply `compoundGroupId`; parent masks use the compound style command.",
             read_only: false,
+            destructive: true,
+            idempotent: false,
+            action: Action::Mask,
+        },
+        Tool {
+            name: "compositing_inspect",
+            title: "Inspect compositing stack",
+            description: "Read-only inspection of one selected visual clip at a timeline instant or bounded time range, with optional output-section selection: reports clip opacity after keyframes, blend mode, crop, mask, incoming transition, overlapping visible layers below and above it, and a revision-bound reversible track-isolation plan. Layer results are capped at 32 by default (up to 128 with maxLayers). Alpha-channel availability is reported as unknown because the project model has no decoded alpha probe field; filenames and extensions are never used as proof. Use preview_frame for the actual composited pixels.",
+            read_only: true,
             destructive: false,
             idempotent: true,
-            action: Action::Mask,
+            action: Action::Production("compositing_inspect"),
+        },
+        Tool {
+            name: "framing_plan",
+            title: "Resolve fit/fill crop bounds",
+            description: "Read-only geometry plan for ordinary clips without a Canvas viewport: provide decoded source dimensions, timeline canvas dimensions, optional source crop fractions, clip rotation and focal point. Returns source-pixel crop bounds, resolved scale/offset and support range, plus the frame-corner quadrilateral and axis-aligned visible-source envelope. This is a calculation, not a media probe, mutation or composited preview; use preview_frame/preview_frames to inspect the actual render.",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            action: Action::Production("framing_plan"),
+        },
+        Tool {
+            name: "mask_geometry",
+            title: "Convert mask geometry",
+            description: "Read-only calculation: provide decoded source dimensions, timeline canvas dimensions, optional crop fractions, effective composed X/Y scale and clip rotation, plus a desired mask-centre offset in canvas pixels. Returns renderer-matched fitted dimensions and picture-relative mask x/y, and flags offsets outside the native ±2 range instead of clamping. The full-reveal helper uses keyframe_set maskOpacity=0, which bypasses the shape without changing clip opacity, existing mask geometry or PNG alpha. Works for portrait, landscape and panoramic sources; does not render or mutate.",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            action: Action::Production("mask_geometry"),
         },
         command(
             "clip_stabilize",
@@ -509,7 +539,7 @@ pub fn catalogue() -> Vec<Tool> {
         command(
             "clip_frame",
             "Fit or fill the frame",
-            "Sizes a picture to the frame in one step: `framing` \"fit\" shows all of it (bars where the shapes differ), \"fill\" covers the frame and crops the overhang. Where the clip's scale is keyframed, the key goes at `at` (a fraction of the clip, 0-1).",
+            "Sizes a picture to the frame without stretching: `framing` \"fit\" shows all of it (bars where the shapes differ), \"fill\" covers the frame and crops the overhang. Optional `focalX`/`focalY` (0-1 of the cropped picture; 0.5/0.5 is centre/reset) keeps that point aligned to the frame centre. `at` is normalized clip progress for keyed scale and position. Missing media references and missing/zero dimension metadata return actionable errors; preview checks file availability. Fill is refused if the focal point or scale limit exposes blank canvas. Focal positioning on Canvas viewport clips is currently refused.",
             "frameClip",
         ),
         command(
@@ -643,12 +673,42 @@ pub fn catalogue() -> Vec<Tool> {
         Tool {
             name: "preview_frames",
             title: "Preview sequential frames",
-            description: "Live and Headless. Return ordered composited PNG samples at explicit timeline seconds. Up to 32 frames per call, each at most 1280 pixels per side; bounded payload. Read-only, no playback or file output.",
+            description: "Live and Headless. Start a revision-pinned batch and wait for its ordered composited PNG samples. Up to 32 timestamps; 8 frames per call by default (batchLimit 1–32), concurrency 1–2. Every frame uses one immutable project snapshot. Returns partial results, stable frame IDs, retry/pending IDs, first-frame and per-frame timings, render/cache metrics and memory usage.",
+            read_only: true,
+            destructive: false,
+            idempotent: false,
+            action: Action::PreviewFrames,
+        },
+        method(
+            "preview_frames_start",
+            "Start asynchronous preview batch",
+            "Start a revision-pinned preview job and return its stable job ID immediately. Poll preview_frames_status for progress and partial images; use preview_frames_cancel to stop while retaining completed frames.",
+            "preview.frames.start",
+            Raw,
+        ).reading(),
+        Tool {
+            name: "preview_frames_status",
+            title: "Preview batch status",
+            description: "Read job state, progress, per-frame results and retained PNGs. Set includeFrames:false to poll metadata only, or afterIndex to fetch only newer frame images. Jobs and partial results are retained for 30 minutes while the project remains open; at most eight jobs are retained per manager. Status includes first-frame latency, per-frame elapsed time and bounded cache/result-memory usage.",
             read_only: true,
             destructive: false,
             idempotent: true,
-            action: Action::PreviewFrames,
+            action: Action::PreviewFramesStatus,
         },
+        method(
+            "preview_frames_cancel",
+            "Cancel preview batch",
+            "Cancel a running preview job. Frames already completed remain available through preview_frames_status and can be resumed.",
+            "preview.frames.cancel",
+            Raw,
+        ).idempotent(),
+        method(
+            "preview_frames_resume",
+            "Resume or retry preview batch",
+            "Create a new job from a retained job: mode=failed retries only failed frames, mode=pending renders unfinished frames, and mode=all reuses valid cache entries where possible. Previously successful frames are marked reused and remain available from sourceJob. Refuses stale project revisions.",
+            "preview.frames.resume",
+            Raw,
+        ),
     ]
 }
 
@@ -705,6 +765,7 @@ pub struct Toolbox {
     schemas: Schemas,
     // Immutable, per-process catalogue shared by Live and Headless.
     listed: Vec<Value>,
+    capabilities: &'static crate::capabilities::Registry,
 }
 
 impl Toolbox {
@@ -712,6 +773,11 @@ impl Toolbox {
     /// Panics on a tool whose method or command the API does not have: a
     /// test builds this, so the panic is a failed build, not a user's.
     pub fn new() -> Toolbox {
+        Self::new_for_mode("live")
+    }
+
+    /// Builds discovery for the connected backend mode.
+    pub fn new_for_mode(mode: &str) -> Toolbox {
         let schemas = Schemas::generate();
         let tools: Vec<(Tool, Value)> = catalogue()
             .into_iter()
@@ -721,8 +787,14 @@ impl Toolbox {
                 (tool, schema)
             })
             .collect();
-        let listed = Self::advertise(&tools);
-        Toolbox { tools, schemas, listed }
+        let capabilities = crate::capabilities::registry();
+        let listed = Self::advertise(&tools, capabilities, mode);
+        Toolbox {
+            tools,
+            schemas,
+            listed,
+            capabilities,
+        }
     }
 
     /// `tools/list`'s complete list, independent of transport pagination.
@@ -730,23 +802,36 @@ impl Toolbox {
         self.listed.clone()
     }
 
-    fn advertise(tools: &[(Tool, Value)]) -> Vec<Value> {
-        tools.iter()
+    fn advertise(
+        tools: &[(Tool, Value)],
+        capabilities: &crate::capabilities::Registry,
+        mode: &str,
+    ) -> Vec<Value> {
+        tools
+            .iter()
             .map(|(tool, schema)| {
                 // Keep the full internal schema for request validation.
                 // Production tools already have deliberately concise schemas;
                 // compact the generated legacy schemas only for discovery.
-                let discovery_schema = if matches!(&tool.action, Action::Production(_) | Action::Filesystem(_)) {
-                    schema.clone()
-                } else {
-                    crate::schema::compact(schema.clone())
-                };
+                let mut discovery_schema =
+                    if matches!(&tool.action, Action::Production(_) | Action::Filesystem(_)) {
+                        schema.clone()
+                    } else {
+                        crate::schema::compact(schema.clone())
+                    };
+                if let Action::Production(name) = tool.action {
+                    if let Some(capability) = capabilities.schema_extension(name, mode) {
+                        discovery_schema["x-scene-builder-capability"] = capability;
+                    }
+                }
                 // Keep small, simple schemas inline for older clients.
                 // Large schemas already use local references; sharing exact
                 // repeated nodes is lossless and never changes request handling.
                 let discovery_schema = if discovery_schema.to_string().len() >= 4096 {
                     crate::schema::share_discovery_nodes(discovery_schema)
-                } else { discovery_schema };
+                } else {
+                    discovery_schema
+                };
                 json!({
                     "name": tool.name,
                     "title": tool.title,
@@ -773,26 +858,37 @@ impl Toolbox {
             return Ok(json!({"tools": &self.listed}));
         }
         let (offset, budget) = if let Some(cursor) = cursor {
-            let cursor = cursor.as_str().ok_or("tools/list cursor must be a string")?;
-            let rest = cursor.strip_prefix("sb-tools-v1:")
+            let cursor = cursor
+                .as_str()
+                .ok_or("tools/list cursor must be a string")?;
+            let rest = cursor
+                .strip_prefix("sb-tools-v1:")
                 .ok_or("invalid tools/list cursor")?;
             let (offset, budget) = rest.split_once(':').ok_or("invalid tools/list cursor")?;
-            let offset = offset.parse::<usize>().map_err(|_| "invalid tools/list cursor offset")?;
-            let budget = budget.parse::<usize>().map_err(|_| "invalid tools/list cursor budget")?;
+            let offset = offset
+                .parse::<usize>()
+                .map_err(|_| "invalid tools/list cursor offset")?;
+            let budget = budget
+                .parse::<usize>()
+                .map_err(|_| "invalid tools/list cursor budget")?;
             if offset == 0 || !(MIN_PAGE_BYTES..=MAX_PAGE_BYTES).contains(&budget) {
                 return Err("invalid tools/list cursor".into());
             }
             if let Some(target) = target {
                 if target.as_u64() != Some(budget as u64) {
-                    return Err("tools/list page budget cannot change within a cursor sequence".into());
+                    return Err(
+                        "tools/list page budget cannot change within a cursor sequence".into(),
+                    );
                 }
             }
             (offset, budget)
         } else {
             let budget = match target {
-                Some(target) => target.as_u64()
+                Some(target) => target
+                    .as_u64()
                     .filter(|n| (MIN_PAGE_BYTES as u64..=MAX_PAGE_BYTES as u64).contains(n))
-                    .ok_or("tools/list page byte target must be an integer from 16384 to 262144")? as usize,
+                    .ok_or("tools/list page byte target must be an integer from 16384 to 262144")?
+                    as usize,
                 None => return Err("tools/list pagination requires a page byte target".into()),
             };
             (0, budget)
@@ -834,7 +930,9 @@ impl Toolbox {
         });
         let names: Vec<_> = listed.iter().map(|tool| &tool["name"]).collect();
         let schema = |name: &str| {
-            listed.iter().find(|tool| tool["name"].as_str() == Some(name))
+            listed
+                .iter()
+                .find(|tool| tool["name"].as_str() == Some(name))
                 .map(|tool| &tool["inputSchema"])
         };
         let sfx_family = schema("preset_catalogue")
@@ -842,9 +940,8 @@ impl Toolbox {
             .and_then(Value::as_array)
             .is_some_and(|values| values.contains(&json!("sfx")));
         let sfx_add = schema("batch_edit").is_some_and(|s|
-            crate::schema::check(s, &json!({"path":"/tmp/Cut","operations":[
-                {"action":"sfx_add","mediaId":"m1","trackId":"t1","start":1.25,"volume":0.26}
-            ]}), s, "batch_edit").is_ok());
+            crate::schema::check(s, &json!({"path":"/tmp/Cut","expectedRevision":"fixture-revision","batchId":"sfx-batch",
+                "operations":[{"action":"sfx_add","operationId":"sfx-op-1","mediaId":"m1","trackId":"t1","start":1.25,"volume":0.26}]}), s, "batch_edit").is_ok());
         json!({"fingerprint":format!("{fingerprint:016x}"),"toolCount":listed.len(),
             "schemaBytes":discovery_size(&listed),"toolNames":names,
             "schemaBudgetBytes":DISCOVERY_WARNING_BYTES,
@@ -873,6 +970,10 @@ impl Toolbox {
     /// Runs the tool `name`; `None` when there is no such tool.
     pub fn call(&self, name: &str, arguments: Value, context: Context<'_>) -> Option<Outcome> {
         let (tool, schema) = self.find(name)?;
+        let mode = context.backend.describe()["mode"]
+            .as_str()
+            .unwrap_or("unknown")
+            .to_owned();
         let arguments = match arguments {
             Value::Null => Value::Object(Map::new()),
             other => other,
@@ -886,6 +987,7 @@ impl Toolbox {
                 if matches!(tool.action, Action::Version) {
                     if let Some(mut value) = outcome.structured.take() {
                         value["mcp"]["discovery"] = self.discovery_report();
+                        value["mcp"]["capabilities"] = self.capabilities.summary(&mode);
                         outcome = Outcome::json(value);
                     }
                 }
@@ -909,7 +1011,9 @@ const MIN_PAGE_BYTES: usize = 16_384;
 const MAX_PAGE_BYTES: usize = 262_144;
 
 fn discovery_size(tools: &[Value]) -> usize {
-    serde_json::to_vec(&json!({"tools": tools})).expect("serializable tools").len()
+    serde_json::to_vec(&json!({"tools": tools}))
+        .expect("serializable tools")
+        .len()
 }
 
 /// The schema a tool's arguments follow.
@@ -933,26 +1037,35 @@ fn input_schema(schemas: &Schemas, tool: &Tool) -> Option<Value> {
             Some(schema)
         }
         Action::PreviewFrame => schemas.method("preview.frame"),
+        Action::PreviewFramesStatus => schemas.method("preview.frames.status"),
         Action::PreviewFrames => Some(json!({
             "type": "object", "additionalProperties": false,
             "properties": {
                 "path": schemas.method("project.get")?.pointer("/properties/path")?.clone(),
                 "times": {"type":"array","minItems":1,"maxItems":SAMPLE_MAX_FRAMES,"items":{"type":"number","minimum":0}},
-                "maxSide": {"type":"integer","minimum":64,"maximum":SAMPLE_MAX_SIDE,"default":480}
+                "maxSide": {"type":"integer","minimum":64,"maximum":SAMPLE_MAX_SIDE,"default":480},
+                "requestId": {"type":"string","minLength":1,"maxLength":128,"description":"Stable caller-supplied identifier for correlating a preview batch and its retries."},
+                "frameIds": {"type":"array","minItems":1,"maxItems":SAMPLE_MAX_FRAMES,"items":{"type":"string","minLength":1,"maxLength":128},"description":"Optional unique IDs aligned one-to-one with times; reuse the same IDs when retrying selected frames."},
+                "startIndex": {"type":"integer","minimum":0,"maximum":SAMPLE_MAX_FRAMES-1,"default":0,"description":"First timestamp index to process when resuming the original ordered times array."},
+                "batchLimit": {"type":"integer","minimum":1,"maximum":SAMPLE_MAX_BATCH,"default":SAMPLE_DEFAULT_BATCH,"description":"Maximum frames rendered in this request; keeps preview calls bounded."},
+                "concurrency": {"type":"integer","minimum":1,"maximum":2,"default":2,"description":"Maximum simultaneous frame workers for this batch. The shared manager serializes batches and caps total workers at two to protect the live editor."}
             }, "required":["path","times"]
         })),
         Action::Mask => {
-            let update = schemas.command("updateClip")?;
+            let command = schemas.command("setClipMask")?;
             let mut mask = schemas.def("ClipMask")?;
             mask["type"] = json!(["object", "null"]);
             mask["description"] = json!("The shape and its numbers, or null to take the mask off.");
             Some(json!({
                 "type": "object",
                 "properties": {
-                    "path": update.pointer("/properties/path")?.clone(),
-                    "clipId": update.pointer("/properties/clipId")?.clone(),
+                    "path": command.pointer("/properties/path")?.clone(),
+                    "clipId": command.pointer("/properties/clipId")?.clone(),
                     "mask": mask,
                     "compoundGroupId": {"type":"string","minLength":1,"description":"Explicit compound child scope; omitted for ordinary clips."},
+                    "transitionBehavior": command.pointer("/properties/transitionBehavior")?.clone(),
+                    "entranceStartAt": command.pointer("/properties/entranceStartAt")?.clone(),
+                    "entranceEndAt": command.pointer("/properties/entranceEndAt")?.clone(),
                 },
                 "required": ["path", "clipId", "mask"],
             }))
@@ -1045,15 +1158,28 @@ fn run(tool: &Tool, arguments: Value, context: Context<'_>) -> Result<Outcome, A
             let result = backend.call(request("project.get", arguments)?)?;
             Ok(Outcome::json(summary::view(&result)))
         }
-        Action::Production(name) => Ok(Outcome::json(crate::production::run(name, arguments, backend)?)),
-        Action::Filesystem(name) => Ok(Outcome::json(crate::filesystem::run(name, arguments, backend, context.cancelled)?)),
+        Action::Production(name) => Ok(Outcome::json(crate::production::run(
+            name, arguments, backend,
+        )?)),
+        Action::Filesystem(name) => Ok(Outcome::json(crate::filesystem::run(
+            name,
+            arguments,
+            backend,
+            context.cancelled,
+        )?)),
         Action::Captions => {
             let result = backend.call(captions(arguments)?)?;
             Ok(Outcome::json(summary::view(&result)))
         }
         Action::ExportWait => export_wait(arguments, backend, context.cancelled, context.progress),
         Action::PreviewFrame => preview(arguments, backend),
-        Action::PreviewFrames => preview_frames(arguments, backend, context.cancelled, context.progress),
+        Action::PreviewFrames => {
+            preview_frames(arguments, backend, context.cancelled, context.progress)
+        }
+        Action::PreviewFramesStatus => {
+            let result = backend.call(request("preview.frames.status", arguments)?)?;
+            preview_frames_status_outcome(result)
+        }
         Action::Mask => {
             let result = backend.call(mask(arguments)?)?;
             Ok(Outcome::json(summary::view(&result)))
@@ -1061,7 +1187,7 @@ fn run(tool: &Tool, arguments: Value, context: Context<'_>) -> Result<Outcome, A
     }
 }
 
-/// `clip_mask`: a clip patch with only its mask.
+/// `clip_mask`: set a mask with an explicit incoming-transition policy.
 fn mask(mut arguments: Value) -> Result<Request, ApiError> {
     let invalid = |why: &str| ApiError::invalid(format!("invalid arguments: {why}"));
     let fields = arguments
@@ -1077,18 +1203,39 @@ fn mask(mut arguments: Value) -> Result<Request, ApiError> {
         .remove("mask")
         .ok_or_else(|| invalid("missing field `mask`"))?;
     let compound = fields.remove("compoundGroupId");
+    let transition_behavior = fields.remove("transitionBehavior");
+    let entrance_start_at = fields.remove("entranceStartAt");
+    let entrance_end_at = fields.remove("entranceEndAt");
     if let Some(unknown) = fields.keys().next() {
         return Err(invalid(&format!("unknown field `{unknown}`")));
     }
+    let mut command_args = json!({"clipId":clip.clone(),"mask":mask.clone()});
+    if let Some(value) = transition_behavior.clone() {
+        command_args["transitionBehavior"] = value;
+    }
+    if let Some(value) = entrance_start_at {
+        command_args["entranceStartAt"] = value;
+    }
+    if let Some(value) = entrance_end_at {
+        command_args["entranceEndAt"] = value;
+    }
     if let Some(group) = compound {
-        let group = group.as_str().filter(|id| !id.trim().is_empty())
+        let group = group
+            .as_str()
+            .filter(|id| !id.trim().is_empty())
             .ok_or_else(|| invalid("compoundGroupId must be a nonempty string"))?;
-        edit("editCompoundChildren", json!({
-            "path": path, "groupId": group, "lockedTracks": [],
-            "command": {"op":"updateClip","clipId":clip,"patch":{"mask":mask}}
-        }))
+        let mut command = command_args;
+        command["op"] = json!("setClipMask");
+        edit(
+            "editCompoundChildren",
+            json!({
+                "path": path, "groupId": group, "lockedTracks": [],
+                "command": command
+            }),
+        )
     } else {
-        edit("updateClip", json!({ "path": path, "clipId": clip, "patch": { "mask": mask } }))
+        command_args["path"] = path;
+        edit("setClipMask", command_args)
     }
 }
 
@@ -1279,90 +1426,330 @@ fn preview(mut arguments: Value, backend: &mut dyn Backend) -> Result<Outcome, A
     })
 }
 
-
 const SAMPLE_MAX_FRAMES: usize = 32;
+const SAMPLE_DEFAULT_BATCH: usize = 8;
+const SAMPLE_MAX_BATCH: usize = 32;
 const SAMPLE_MAX_SIDE: u32 = 1280;
-const SAMPLE_MAX_BYTES: usize = 16 * 1024 * 1024;
+const SAMPLE_MAX_CONCURRENCY: usize = 2;
 
-fn preview_frame_samples(arguments: &Value) -> Result<(&str, Vec<f64>, u32), ApiError> {
-    let fields = arguments.as_object().ok_or_else(|| ApiError::invalid("arguments must be an object"))?;
-    if fields.keys().any(|key| !matches!(key.as_str(), "path" | "times" | "maxSide")) {
+struct PreviewFrameBatch<'a> {
+    path: &'a str,
+    request_id: Option<String>,
+    times: Vec<f64>,
+    frame_ids: Vec<String>,
+    side: u32,
+    start_index: usize,
+    batch_limit: usize,
+    concurrency: usize,
+}
+
+fn preview_frame_samples(arguments: &Value) -> Result<PreviewFrameBatch<'_>, ApiError> {
+    let fields = arguments
+        .as_object()
+        .ok_or_else(|| ApiError::invalid("arguments must be an object"))?;
+    if fields.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "path"
+                | "times"
+                | "maxSide"
+                | "requestId"
+                | "frameIds"
+                | "startIndex"
+                | "batchLimit"
+                | "concurrency"
+        )
+    }) {
         return Err(ApiError::invalid("unknown preview_frames argument"));
     }
-    let path = fields.get("path").and_then(Value::as_str).filter(|p| !p.is_empty())
+    let path = fields
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())
         .ok_or_else(|| ApiError::invalid("path is required"))?;
-    let input = fields.get("times").and_then(Value::as_array)
+    let input = fields
+        .get("times")
+        .and_then(Value::as_array)
         .filter(|v| (1..=SAMPLE_MAX_FRAMES).contains(&v.len()))
         .ok_or_else(|| ApiError::invalid("times must contain one to 32 timestamps"))?;
     let mut times = Vec::with_capacity(input.len());
     for entry in input {
-        let time = entry.as_f64().filter(|t| t.is_finite() && *t >= 0.0)
+        let time = entry
+            .as_f64()
+            .filter(|t| t.is_finite() && *t >= 0.0)
             .ok_or_else(|| ApiError::invalid("timestamps must be finite and nonnegative"))?;
         if times.last().is_some_and(|last| time <= *last) {
             return Err(ApiError::invalid("timestamps must be strictly increasing"));
         }
         times.push(time);
     }
+    let request_id = fields
+        .get("requestId")
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|id| !id.trim().is_empty() && id.len() <= 128)
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    ApiError::invalid("requestId must be a nonempty string of at most 128 bytes")
+                })
+        })
+        .transpose()?;
+    let frame_ids = if let Some(value) = fields.get("frameIds") {
+        let ids = value
+            .as_array()
+            .filter(|ids| ids.len() == times.len())
+            .ok_or_else(|| ApiError::invalid("frameIds must contain one ID for every timestamp"))?;
+        let mut output: Vec<String> = Vec::with_capacity(ids.len());
+        for value in ids {
+            let id = value
+                .as_str()
+                .filter(|id| !id.trim().is_empty() && id.len() <= 128)
+                .ok_or_else(|| {
+                    ApiError::invalid("frameIds must be nonempty strings of at most 128 bytes")
+                })?;
+            if output.iter().any(|existing| existing.as_str() == id) {
+                return Err(ApiError::invalid(
+                    "frameIds must be unique within the request",
+                ));
+            }
+            output.push(id.to_owned());
+        }
+        output
+    } else {
+        (0..times.len())
+            .map(|index| format!("frame-{index}"))
+            .collect()
+    };
     let side = match fields.get("maxSide") {
         None => 480,
-        Some(value) => value.as_u64().filter(|v| (64..=u64::from(SAMPLE_MAX_SIDE)).contains(v))
-            .ok_or_else(|| ApiError::invalid("maxSide must be an integer between 64 and 1280"))? as u32,
+        Some(value) => value
+            .as_u64()
+            .filter(|v| (64..=u64::from(SAMPLE_MAX_SIDE)).contains(v))
+            .ok_or_else(|| ApiError::invalid("maxSide must be an integer between 64 and 1280"))?
+            as u32,
     };
-    Ok((path, times, side))
+    let start_index = match fields.get("startIndex") {
+        None => 0,
+        Some(value) => value
+            .as_u64()
+            .filter(|index| *index < times.len() as u64)
+            .ok_or_else(|| ApiError::invalid("startIndex must identify an existing timestamp"))?
+            as usize,
+    };
+    let batch_limit = match fields.get("batchLimit") {
+        None => SAMPLE_DEFAULT_BATCH,
+        Some(value) => value
+            .as_u64()
+            .filter(|limit| (1..=SAMPLE_MAX_BATCH as u64).contains(limit))
+            .ok_or_else(|| ApiError::invalid("batchLimit must be an integer between 1 and 32"))?
+            as usize,
+    };
+    let concurrency = match fields.get("concurrency") {
+        None => 2,
+        Some(value) => value
+            .as_u64()
+            .filter(|workers| (1..=SAMPLE_MAX_CONCURRENCY as u64).contains(workers))
+            .ok_or_else(|| ApiError::invalid("concurrency must be 1 or 2"))?
+            as usize,
+    };
+    Ok(PreviewFrameBatch {
+        path,
+        request_id,
+        times,
+        frame_ids,
+        side,
+        start_index,
+        batch_limit,
+        concurrency,
+    })
 }
 
-/// Reuse the same native frame path and permissions for both backends.
+/// Synchronous compatibility wrapper over the durable asynchronous job API.
+/// Polling never returns PNG payloads until the final response, and cancel
+/// leaves every already completed frame attached to the job.
 fn preview_frames(
     arguments: Value,
     backend: &mut dyn Backend,
     cancelled: &AtomicBool,
     progress: Option<&dyn Fn(f64, f64, String)>,
 ) -> Result<Outcome, ApiError> {
-    let (path, times, side) = preview_frame_samples(&arguments)?;
-    if cancelled.load(Ordering::Relaxed) {
-        return Err(ApiError::failed("preview cancelled"));
+    let batch = preview_frame_samples(&arguments)?;
+    let PreviewFrameBatch {
+        path,
+        request_id,
+        times,
+        frame_ids,
+        side,
+        start_index,
+        batch_limit,
+        concurrency,
+    } = batch;
+    let selected_end = start_index.saturating_add(batch_limit).min(times.len());
+    if cancelled.load(Ordering::Acquire) {
+        return Ok(Outcome::json(cancelled_preview_summary(
+            request_id,
+            &times,
+            &frame_ids,
+            start_index,
+            selected_end,
+            batch_limit,
+        )));
     }
-    let view = backend.call(request("project.get", json!({"path":path}))?)?;
-    let width = view.pointer("/settings/width").and_then(Value::as_f64)
-        .filter(|v| *v > 0.0).unwrap_or(1920.0);
-    let height = view.pointer("/settings/height").and_then(Value::as_f64)
-        .filter(|v| *v > 0.0).unwrap_or(1080.0);
-    let scale = (f64::from(side) / width.max(height)).min(1.0);
-    let width = ((width * scale).round() as u32).max(1);
-    let height = ((height * scale).round() as u32).max(1);
-    let mut content = Vec::new();
-    let mut frames = Vec::new();
-    let mut bytes = 0usize;
-    for (index, time) in times.iter().enumerate() {
-        if cancelled.load(Ordering::Relaxed) {
-            return Err(ApiError::failed("preview cancelled"));
-        }
-        let result = backend.call(request("preview.frame", json!({
-            "path":path,"time":time,"width":width,"height":height
-        }))?)?;
-        if cancelled.load(Ordering::Relaxed) {
-            return Err(ApiError::failed("preview cancelled"));
-        }
-        let png = result.get("png").and_then(Value::as_str)
-            .ok_or_else(|| ApiError::failed("native preview did not return an inline PNG"))?;
-        bytes = bytes.saturating_add(png.len());
-        if bytes > SAMPLE_MAX_BYTES {
-            if frames.is_empty() {
-                return Err(ApiError::failed("preview exceeds response budget; reduce maxSide"));
-            }
+    let started = backend.call(Request::PreviewFramesStart {
+        path: path.to_owned(),
+        times,
+        request_id,
+        frame_ids: Some(frame_ids),
+        max_side: Some(side),
+        start_index: Some(start_index),
+        batch_limit: Some(batch_limit),
+        concurrency: Some(concurrency),
+    })?;
+    let job = started
+        .get("job")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::failed("preview.frames.start did not return a job identifier"))?
+        .to_owned();
+
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            let _ = backend.call(Request::PreviewFramesCancel {
+                path: path.to_owned(),
+                job: job.clone(),
+            });
             break;
         }
-        frames.push(json!({"index":index,"time":time,"width":result["width"],"height":result["height"]}));
-        content.push(json!({"type":"text","text":format!("Frame {} at {:.3} s",index,time)}));
-        content.push(json!({"type":"image","data":png,"mimeType":"image/png"}));
+        let status = backend.call(Request::PreviewFramesStatus {
+            path: path.to_owned(),
+            job: job.clone(),
+            after_index: Some(0),
+            include_frames: Some(false),
+        })?;
+        let completed = status
+            .get("selectedCompletedCount")
+            .or_else(|| status.get("completedCount"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let selected = status
+            .get("selectedCount")
+            .and_then(Value::as_f64)
+            .unwrap_or((selected_end - start_index) as f64);
         if let Some(report) = progress {
-            report(frames.len() as f64, times.len() as f64, format!("Preview frame {}",frames.len()));
+            report(
+                completed.min(selected),
+                selected,
+                format!("Preview job {job}: {completed:.0}/{selected:.0} frames"),
+            );
+        }
+        if status.get("state").and_then(Value::as_str) != Some("running") {
+            break;
+        }
+        std::thread::sleep(POLL);
+    }
+
+    let status = backend.call(Request::PreviewFramesStatus {
+        path: path.to_owned(),
+        job,
+        after_index: Some(0),
+        include_frames: Some(true),
+    })?;
+    preview_frames_status_outcome(status)
+}
+
+fn cancelled_preview_summary(
+    request_id: Option<String>,
+    times: &[f64],
+    frame_ids: &[String],
+    start_index: usize,
+    selected_end: usize,
+    batch_limit: usize,
+) -> Value {
+    let frame_results: Vec<Value> = times
+        .iter()
+        .enumerate()
+        .map(|(index, time)| {
+            json!({
+                "index":index,
+                "frameId":frame_ids[index],
+                "time":time,
+                "status":if index < start_index { "skipped" } else { "pending" }
+            })
+        })
+        .collect();
+    let pending_ids: Vec<String> = frame_ids.iter().skip(start_index).cloned().collect();
+    json!({
+        "requestId":request_id,
+        "frames":[],
+        "frameResults":frame_results,
+        "retryFrameIds":[],
+        "pendingFrameIds":pending_ids,
+        "remainingTimes":times.iter().skip(start_index).copied().collect::<Vec<_>>(),
+        "nextOffset":start_index,
+        "totalFrames":times.len(),
+        "batchStart":start_index,
+        "batchEnd":selected_end,
+        "batchLimit":batch_limit,
+        "successCount":0,
+        "failedCount":0,
+        "pendingCount":times.len().saturating_sub(start_index),
+        "cancelled":true,
+        "budgetLimited":false,
+        "batchComplete":false,
+        "complete":false
+    })
+}
+
+/// Converts retained PNGs into MCP image blocks while keeping structured
+/// metadata compact and preserving the original requested frame order.
+fn preview_frames_status_outcome(mut result: Value) -> Result<Outcome, ApiError> {
+    let mut content = Vec::new();
+    if let Some(frame_results) = result.get_mut("frameResults").and_then(Value::as_array_mut) {
+        for frame in frame_results {
+            let png = frame.get("png").and_then(Value::as_str).map(str::to_owned);
+            if let Some(png) = png {
+                let frame_id = frame
+                    .get("frameId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("frame");
+                let time = frame.get("time").and_then(Value::as_f64).unwrap_or(0.0);
+                let width = frame.get("width").and_then(Value::as_u64).unwrap_or(0);
+                let height = frame.get("height").and_then(Value::as_u64).unwrap_or(0);
+                content.push(json!({"type":"text","text":format!(
+                    "Frame {frame_id} at {time:.3} s ({width}×{height})"
+                )}));
+                content.push(json!({"type":"image","data":png,"mimeType":"image/png"}));
+                if let Some(fields) = frame.as_object_mut() {
+                    fields.remove("png");
+                }
+            }
         }
     }
-    let remaining = &times[frames.len()..];
-    let summary = json!({"frames":frames,"remainingTimes":remaining,"complete":remaining.is_empty()});
-    content.push(json!({"type":"text","text":summary.to_string()}));
-    Ok(Outcome { content, structured: Some(summary), is_error: false })
+    let job = result
+        .get("job")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let state = result
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let completed = result
+        .get("selectedCompletedCount")
+        .or_else(|| result.get("completedCount"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let total = result
+        .get("selectedCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    content.push(json!({"type":"text","text":format!(
+        "Preview job {job}: {state}; {completed}/{total} selected frames completed."
+    )}));
+    Ok(Outcome {
+        content,
+        structured: Some(result),
+        is_error: false,
+    })
 }
 
 #[cfg(test)]
@@ -1377,20 +1764,53 @@ mod tests {
             ("filesystem_roots", json!({})),
             ("filesystem_list", json!({"path":"scenebuilder"})),
             ("filesystem_inspect", json!({"path":"scenebuilder"})),
-            ("filesystem_search", json!({"path":"scenebuilder","extension":"mp4"})),
-            ("filesystem_read", json!({"path":"scenebuilder/example.txt"})),
+            (
+                "filesystem_search",
+                json!({"path":"scenebuilder","extension":"mp4"}),
+            ),
+            (
+                "filesystem_read",
+                json!({"path":"scenebuilder/example.txt"}),
+            ),
             ("filesystem_metadata", json!({"path":"scenebuilder"})),
-            ("filesystem_hash", json!({"path":"scenebuilder/example.txt"})),
-            ("filesystem_mkdir", json!({"path":"scenebuilder/example.txt","confirm":true})),
-            ("filesystem_copy", json!({"path":"scenebuilder/example.txt","destination":"scenebuilder/example2.txt","confirm":true})),
-            ("filesystem_write", json!({"path":"scenebuilder/example.txt","content":"hello","confirm":true})),
-            ("filesystem_move", json!({"path":"scenebuilder/example.txt","destination":"scenebuilder/example2.txt","confirm":true})),
-            ("filesystem_rename", json!({"path":"scenebuilder/example.txt","destination":"scenebuilder/example2.txt","confirm":true})),
-            ("filesystem_delete", json!({"path":"scenebuilder/example.txt","confirm":true})),
+            (
+                "filesystem_hash",
+                json!({"path":"scenebuilder/example.txt"}),
+            ),
+            (
+                "filesystem_mkdir",
+                json!({"path":"scenebuilder/example.txt","confirm":true}),
+            ),
+            (
+                "filesystem_copy",
+                json!({"path":"scenebuilder/example.txt","destination":"scenebuilder/example2.txt","confirm":true}),
+            ),
+            (
+                "filesystem_write",
+                json!({"path":"scenebuilder/example.txt","content":"hello","confirm":true}),
+            ),
+            (
+                "filesystem_move",
+                json!({"path":"scenebuilder/example.txt","destination":"scenebuilder/example2.txt","confirm":true}),
+            ),
+            (
+                "filesystem_rename",
+                json!({"path":"scenebuilder/example.txt","destination":"scenebuilder/example2.txt","confirm":true}),
+            ),
+            (
+                "filesystem_delete",
+                json!({"path":"scenebuilder/example.txt","confirm":true}),
+            ),
             ("project_list", json!({})),
             ("project_recent_list", json!({})),
-            ("project_delete", json!({"path":"/tmp/Disposable","expectedName":"Disposable","confirm":true})),
-            ("project_remove_from_recent", json!({"path":"/tmp/Missing","confirm":true})),
+            (
+                "project_delete",
+                json!({"path":"/tmp/Disposable","expectedName":"Disposable","confirm":true}),
+            ),
+            (
+                "project_remove_from_recent",
+                json!({"path":"/tmp/Missing","confirm":true}),
+            ),
             (
                 "project_create",
                 json!({ "location": "/tmp", "name": "Cut", "video": { "width": 1080, "height": 1920, "rateNum": 30, "rateDen": 1 } }),
@@ -1399,51 +1819,152 @@ mod tests {
             ("project_save", json!({ "path": "/tmp/Cut" })),
             ("project_close", json!({ "path": "/tmp/Cut", "save": true })),
             ("timeline_read", json!({ "path": "/tmp/Cut" })),
-            ("preset_catalogue", json!({"path":"/tmp/Cut","family":"animation","limit":10})),
-            ("narration_sections", json!({"path":"/tmp/Cut","confirmUpload":true,"mode":"generate"})),
-            ("narration_transcribe", json!({"path":"/tmp/Cut","sourceClipId":"voice","confirmUpload":true})),
+            (
+                "preset_catalogue",
+                json!({"path":"/tmp/Cut","family":"animation","limit":10}),
+            ),
+            (
+                "narration_sections",
+                json!({"path":"/tmp/Cut","confirmUpload":true,"mode":"generate"}),
+            ),
+            (
+                "narration_transcribe",
+                json!({"path":"/tmp/Cut","sourceClipId":"voice","confirmUpload":true}),
+            ),
             ("narration_status", json!({"path":"/tmp/Cut"})),
-            ("narration_read", json!({"path":"/tmp/Cut","sourceClipId":"voice","limit":10})),
-            ("narration_normalization_preview", json!({"path":"/tmp/Cut","sourceClipId":"voice"})),
+            (
+                "narration_read",
+                json!({"path":"/tmp/Cut","sourceClipId":"voice","limit":10}),
+            ),
+            (
+                "narration_normalization_preview",
+                json!({"path":"/tmp/Cut","sourceClipId":"voice"}),
+            ),
             ("narration_cancel", json!({"path":"/tmp/Cut"})),
-            ("gpu_zip_prepare", json!({"path":"/tmp/Cut","confirm":true,"expectedRevision":"r"})),
+            (
+                "gpu_zip_prepare",
+                json!({"path":"/tmp/Cut","confirm":true,"expectedRevision":"r"}),
+            ),
             ("gpu_zip_status", json!({"path":"/tmp/Cut"})),
             ("gpu_zip_cancel", json!({"path":"/tmp/Cut"})),
-            ("narration_export", json!({"path":"/tmp/Cut","sourceClipId":"voice","confirmExport":true})),
-            ("narration_import", json!({"path":"/tmp/Cut","sourceClipId":"voice","confirmImport":true})),
+            (
+                "narration_export",
+                json!({"path":"/tmp/Cut","sourceClipId":"voice","confirmExport":true}),
+            ),
+            (
+                "narration_import",
+                json!({"path":"/tmp/Cut","sourceClipId":"voice","confirmImport":true}),
+            ),
             ("project_summary", json!({"path":"/tmp/Cut"})),
             ("clips_select", json!({"path":"/tmp/Cut"})),
             ("timeline_validate", json!({"path":"/tmp/Cut"})),
             ("editing_capabilities", json!({"path":"/tmp/Cut"})),
+            ("editor_readiness", json!({"path":"/tmp/Cut"})),
             ("editing_quality", json!({"path":"/tmp/Cut"})),
-            ("smart_template_library", json!({"path":"/tmp/Cut","mode":"favorite","id":"Documentary","favorite":true,"confirm":true,"expectedRevision":"abc"})),
-            ("caption_preset_library", json!({"path":"/tmp/Cut","mode":"save","sourceClipId":"c1","name":"Editorial","confirm":true,"expectedRevision":"abc"})),
-            ("overlay_preset_library", json!({"path":"/tmp/Cut","mode":"save","groupId":"g1","name":"Editorial overlay","confirm":true,"expectedRevision":"abc"})),
-            ("overlay_gradient_edit", json!({"path":"/tmp/Cut","clipId":"c1","gradient":{"from":"#112233","to":"#445566","angle":45},"confirm":true,"expectedRevision":"abc"})),
-            ("overlay_asset_prepare", json!({"path":"/tmp/Cut","gradient":{"from":"#112233","to":"#445566","angle":45},"confirm":true})),
-            ("text_placement_plan", json!({"path":"/tmp/Cut","width":0.3,"height":0.2,"protectedFrames":[{"time":0,"regions":[]}]})),
-            ("narration_sync_plan", json!({"path":"/tmp/Cut","sourceClipId":"voice","visualTrackId":"T1","moments":[{"cueIndex":0,"intent":"opening"}]})),
-            ("sfx_library", json!({"path":"/tmp/Cut","mode":"prepare","id":"sfx.whoosh","confirm":true})),
-            ("recipe_plan", json!({"path":"/tmp/Cut","recipe":{"version":1,"name":"Test","seed":"fixed","operations":[{"action":"bulk_adjustment","clipIds":["c1"],"mode":"set","settings":{"scale":1.2}}]}})),
-            ("batch_edit", json!({"path":"/tmp/Cut","operations":[{"action":"bulk_animation","clipIds":["c1"],"mode":"remove"},{"action":"bulk_effects","target":{"kind":"video"},"mode":"random"}]})),
-            ("bulk_animation", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
-            ("bulk_transition", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
-            ("bulk_effects", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
-            ("bulk_canvas", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
-            ("bulk_adjustment", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"set","settings":{"scale":1.2}})),
-            ("caption_configure", json!({"path":"/tmp/Cut","presetId":"cuda-caption.classic-subtitle"})),
+            (
+                "smart_template_library",
+                json!({"path":"/tmp/Cut","mode":"favorite","id":"Documentary","favorite":true,"confirm":true,"expectedRevision":"abc"}),
+            ),
+            (
+                "caption_preset_library",
+                json!({"path":"/tmp/Cut","mode":"save","sourceClipId":"c1","name":"Editorial","confirm":true,"expectedRevision":"abc"}),
+            ),
+            (
+                "overlay_preset_library",
+                json!({"path":"/tmp/Cut","mode":"save","groupId":"g1","name":"Editorial overlay","confirm":true,"expectedRevision":"abc"}),
+            ),
+            (
+                "overlay_gradient_edit",
+                json!({"path":"/tmp/Cut","clipId":"c1","gradient":{"from":"#112233","to":"#445566","angle":45},"confirm":true,"expectedRevision":"abc"}),
+            ),
+            (
+                "overlay_asset_prepare",
+                json!({"path":"/tmp/Cut","gradient":{"from":"#112233","to":"#445566","angle":45},"confirm":true}),
+            ),
+            (
+                "text_placement_plan",
+                json!({"path":"/tmp/Cut","width":0.3,"height":0.2,"protectedFrames":[{"time":0,"regions":[]}]}),
+            ),
+            (
+                "narration_sync_plan",
+                json!({"path":"/tmp/Cut","sourceClipId":"voice","visualTrackId":"T1","moments":[{"cueIndex":0,"intent":"opening"}]}),
+            ),
+            (
+                "sfx_library",
+                json!({"path":"/tmp/Cut","mode":"prepare","id":"sfx.whoosh","confirm":true}),
+            ),
+            (
+                "recipe_plan",
+                json!({"path":"/tmp/Cut","recipe":{"version":1,"name":"Test","seed":"fixed","operations":[{"action":"bulk_adjustment","clipIds":["c1"],"mode":"set","settings":{"scale":1.2}}]}}),
+            ),
+            (
+                "batch_edit",
+                json!({"path":"/tmp/Cut","expectedRevision":"fixture-revision","batchId":"fixture-batch","minimumFontSizePx":70,
+                "operations":[{"action":"bulk_animation","operationId":"remove-motion","clipIds":["c1"],"mode":"remove"},
+                    {"action":"bulk_effects","operationId":"apply-effects","target":{"kind":"video"},"mode":"random"},
+                    {"action":"text_add","operationId":"add-title","trackId":"t1","start":0.0,"duration":1.0,
+                        "style":{"content":"Documentary title","fontSizePx":70}}]}),
+            ),
+            (
+                "bulk_animation",
+                json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"}),
+            ),
+            (
+                "bulk_transition",
+                json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"}),
+            ),
+            (
+                "bulk_effects",
+                json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"}),
+            ),
+            (
+                "bulk_canvas",
+                json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"}),
+            ),
+            (
+                "bulk_adjustment",
+                json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"fill","focalX":0.32,"focalY":0.58,"at":0.5}),
+            ),
+            (
+                "caption_configure",
+                json!({"path":"/tmp/Cut","presetId":"cuda-caption.classic-subtitle"}),
+            ),
             ("project_home_list", json!({})),
-            ("project_home_open", json!({"path":"/tmp/Cut","confirm":true})),
-            ("project_home_create", json!({"location":"/tmp","name":"Cut","confirm":true})),
+            (
+                "project_home_open",
+                json!({"path":"/tmp/Cut","confirm":true}),
+            ),
+            (
+                "project_home_create",
+                json!({"location":"/tmp","name":"Cut","confirm":true}),
+            ),
             ("c_builder_headless_inspect", json!({})),
-            ("c_builder_headless_generate", json!({"expectedRevision":"r","introSeconds":5,"introVideoIds":[0],"confirm":true})),
+            (
+                "c_builder_headless_generate",
+                json!({"expectedRevision":"r","introSeconds":5,"introVideoIds":[0],"confirm":true}),
+            ),
             ("c_builder_status", json!({})),
-            ("c_builder_execute", json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":true})),
+            (
+                "c_builder_execute",
+                json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":true}),
+            ),
             ("c_builder_cancel", json!({"expectedRevision":"r"})),
-            ("c_builder_preview", json!({"expectedRevision":"r","profile":{},"mode":"preview"})),
-            ("c_builder_retry_used", json!({"expectedRevision":"r","confirmArchiveUsed":true})),
-            ("c_builder_open_generated", json!({"expectedRevision":"r","confirm":true})),
-            ("c_builder_plan", json!({"expectedRevision":"r","profile":{}})),
+            (
+                "c_builder_preview",
+                json!({"expectedRevision":"r","profile":{},"mode":"preview"}),
+            ),
+            (
+                "c_builder_retry_used",
+                json!({"expectedRevision":"r","confirmArchiveUsed":true}),
+            ),
+            (
+                "c_builder_open_generated",
+                json!({"expectedRevision":"r","confirm":true}),
+            ),
+            (
+                "c_builder_plan",
+                json!({"expectedRevision":"r","profile":{}}),
+            ),
             ("project_get", json!({ "path": "/tmp/Cut" })),
             (
                 "project_set_video",
@@ -1452,7 +1973,7 @@ mod tests {
             ("media_probe", json!({ "path": "/tmp/a.mp4" })),
             (
                 "media_import",
-                json!({ "path": "/tmp/Cut", "file": "/tmp/a.mp4" }),
+                json!({ "path": "/tmp/Cut", "file": "/tmp/a.mp4", "copyToProject": true }),
             ),
             (
                 "edit_apply",
@@ -1525,7 +2046,26 @@ mod tests {
             ),
             (
                 "clip_mask",
-                json!({ "path": "/tmp/Cut", "clipId": "c1", "mask": { "shape": "heart", "width": 0.5, "feather": 0.1, "invert": true } }),
+                json!({ "path": "/tmp/Cut", "clipId": "c1", "mask": { "shape": "heart", "width": 0.5, "feather": 0.1, "invert": true },
+                    "transitionBehavior":"combine","entranceStartAt":0.0,"entranceEndAt":0.25 }),
+            ),
+            (
+                "compositing_inspect",
+                json!({"path":"/tmp/Cut","clipId":"c1","startTime":1.0,"endTime":2.0,
+                "fields":["opacity","blend","underlyingLayers"]}),
+            ),
+            (
+                "framing_plan",
+                json!({"sourceWidth":1920,"sourceHeight":1080,
+                "canvasWidth":1080,"canvasHeight":1920,"cropLeft":0.05,"cropRight":0.05,
+                "framing":"fill","rotationDegrees":0.0,"focalX":0.7,"focalY":0.45}),
+            ),
+            (
+                "mask_geometry",
+                json!({"sourceWidth":4000,"sourceHeight":1000,
+                "canvasWidth":1920,"canvasHeight":1080,"cropLeft":0.1,"cropRight":0.1,
+                "effectiveScaleX":1.2,"effectiveScaleY":0.9,"clipRotationDegrees":15.0,
+                "canvasOffsetXPx":120.0,"canvasOffsetYPx":-40.0}),
             ),
             (
                 "clip_stabilize",
@@ -1533,7 +2073,7 @@ mod tests {
             ),
             (
                 "clip_frame",
-                json!({ "path": "/tmp/Cut", "clipId": "c1", "framing": "fill" }),
+                json!({ "path": "/tmp/Cut", "clipId": "c1", "framing": "fill", "focalX": 0.32, "focalY": 0.58, "at": 0.5 }),
             ),
             (
                 "timeline_background",
@@ -1556,8 +2096,61 @@ mod tests {
                 "preview_frame",
                 json!({ "path": "/tmp/Cut", "time": 1.5, "width": 320, "height": 180 }),
             ),
-            ("preview_frames", json!({"path":"/tmp/Cut","times":[0.0,0.5,1.0],"maxSide":320})),
+            (
+                "preview_frames",
+                json!({"path":"/tmp/Cut","times":[0.0,0.5,1.0],"maxSide":320}),
+            ),
+            (
+                "preview_frames_start",
+                json!({"path":"/tmp/Cut","times":[0.0,0.5],"maxSide":320}),
+            ),
+            (
+                "preview_frames_status",
+                json!({"path":"/tmp/Cut","job":"preview-00000001","includeFrames":false}),
+            ),
+            (
+                "preview_frames_cancel",
+                json!({"path":"/tmp/Cut","job":"preview-00000001"}),
+            ),
+            (
+                "preview_frames_resume",
+                json!({"path":"/tmp/Cut","job":"preview-00000001","mode":"failed"}),
+            ),
         ]
+    }
+
+    #[test]
+    fn discovery_capability_extensions_follow_backend_mode() {
+        let live = Toolbox::new_for_mode("live")
+            .list()
+            .into_iter()
+            .find(|tool| tool["name"] == "batch_edit")
+            .expect("live batch_edit tool");
+        let headless = Toolbox::new_for_mode("headless")
+            .list()
+            .into_iter()
+            .find(|tool| tool["name"] == "batch_edit")
+            .expect("headless batch_edit tool");
+        let live_capability = &live["inputSchema"]["x-scene-builder-capability"];
+        let headless_capability = &headless["inputSchema"]["x-scene-builder-capability"];
+        let has_live_audio = |capability: &Value| {
+            capability["batchActions"]
+                .as_array()
+                .is_some_and(|actions| actions.contains(&json!("bulk_audio")))
+        };
+
+        assert!(has_live_audio(live_capability));
+        assert!(!has_live_audio(headless_capability));
+        assert!(
+            live_capability["batchOperationCapabilities"]
+                .get("bulk_audio")
+                .is_some()
+        );
+        assert!(
+            headless_capability["batchOperationCapabilities"]
+                .get("bulk_audio")
+                .is_none()
+        );
     }
 
     #[test]
@@ -1594,25 +2187,39 @@ mod tests {
         let toolbox = Toolbox::new();
         let listed = toolbox.list();
         let size = discovery_size(&listed);
-        eprintln!("Combined MCP tools/list: {} tools, {} bytes", listed.len(), size);
+        eprintln!(
+            "Combined MCP tools/list: {} tools, {} bytes",
+            listed.len(),
+            size
+        );
         if size > DISCOVERY_WARNING_BYTES {
-            eprintln!("MCP discovery size warning: {size} bytes exceeds advisory {DISCOVERY_WARNING_BYTES}");
+            eprintln!(
+                "MCP discovery size warning: {size} bytes exceeds advisory {DISCOVERY_WARNING_BYTES}"
+            );
         }
-        let advertised: std::collections::BTreeSet<_> =
-            listed.iter().map(|tool| tool["name"].as_str().expect("named")).collect();
+        let advertised: std::collections::BTreeSet<_> = listed
+            .iter()
+            .map(|tool| tool["name"].as_str().expect("named"))
+            .collect();
         let samples = samples();
         let sampled: std::collections::BTreeSet<_> =
             samples.iter().map(|(name, _)| *name).collect();
         assert_eq!(sampled.len(), samples.len(), "duplicate sample name");
         assert_eq!(advertised, sampled, "exact discovery/sample coverage");
         for (name, sample) in samples {
-            let advertised_tool = listed.iter().find(|tool| tool["name"].as_str() == Some(name)).unwrap();
+            let advertised_tool = listed
+                .iter()
+                .find(|tool| tool["name"].as_str() == Some(name))
+                .unwrap();
             let schema = &advertised_tool["inputSchema"];
             check(schema, &sample, schema, name).unwrap_or_else(|why| panic!("{why}"));
             let (tool, internal) = toolbox.find(name).unwrap();
-            let expected = if matches!(&tool.action, Action::Production(_) | Action::Filesystem(_)) {
+            let expected = if matches!(&tool.action, Action::Production(_) | Action::Filesystem(_))
+            {
                 internal.clone()
-            } else { crate::schema::compact(internal.clone()) };
+            } else {
+                crate::schema::compact(internal.clone())
+            };
             assert_eq!(
                 crate::schema::expand_discovery_nodes(&expected, schema.clone()),
                 expected,
@@ -1631,9 +2238,19 @@ mod tests {
             assert_eq!(report["sfx"][feature], true, "{feature}");
         }
         for (name, sample) in [
-            ("preset_catalogue", json!({"path":"/tmp/Cut","family":"sfx"})),
-            ("sfx_library", json!({"path":"/tmp/Cut","mode":"favorite","id":"sfx.whoosh","favorite":true,"confirm":true})),
-            ("batch_edit", json!({"path":"/tmp/Cut","operations":[{"action":"sfx_add","mediaId":"m1","trackId":"t1","start":1.25,"volume":0.26}]})),
+            (
+                "preset_catalogue",
+                json!({"path":"/tmp/Cut","family":"sfx"}),
+            ),
+            (
+                "sfx_library",
+                json!({"path":"/tmp/Cut","mode":"favorite","id":"sfx.whoosh","favorite":true,"confirm":true}),
+            ),
+            (
+                "batch_edit",
+                json!({"path":"/tmp/Cut","expectedRevision":"fixture-revision","batchId":"sfx-batch",
+                "operations":[{"action":"sfx_add","operationId":"sfx-op-1","mediaId":"m1","trackId":"t1","start":1.25,"volume":0.26}]}),
+            ),
         ] {
             let listed = toolbox.list();
             let tool = listed.iter().find(|tool| tool["name"] == name).unwrap();
@@ -1646,14 +2263,34 @@ mod tests {
     fn paginated_discovery_preserves_full_legacy_catalogue() {
         let toolbox = Toolbox::new();
         let full = toolbox.list();
-        for name in ["filesystem_roots","filesystem_list","filesystem_inspect","filesystem_search",
-                     "filesystem_read","filesystem_metadata","narration_normalization_preview"] {
-            assert_eq!(full.iter().filter(|tool|tool["name"] == name).count(),1,"missing or duplicate {name}");
+        for name in [
+            "filesystem_roots",
+            "filesystem_list",
+            "filesystem_inspect",
+            "filesystem_search",
+            "filesystem_read",
+            "filesystem_metadata",
+            "narration_normalization_preview",
+        ] {
+            assert_eq!(
+                full.iter().filter(|tool| tool["name"] == name).count(),
+                1,
+                "missing or duplicate {name}"
+            );
         }
-        assert_eq!(toolbox.list_page(&json!({})).unwrap(), json!({"tools": &full}));
+        assert_eq!(
+            toolbox.list_page(&json!({})).unwrap(),
+            json!({"tools": &full})
+        );
         for (mut params, budget) in [
-            (json!({"_meta":{"scenebuilder.toolsPageBytes":16384}}), MIN_PAGE_BYTES),
-            (json!({"_meta":{"scenebuilder.toolsPageBytes":262144}}), MAX_PAGE_BYTES),
+            (
+                json!({"_meta":{"scenebuilder.toolsPageBytes":16384}}),
+                MIN_PAGE_BYTES,
+            ),
+            (
+                json!({"_meta":{"scenebuilder.toolsPageBytes":262144}}),
+                MAX_PAGE_BYTES,
+            ),
         ] {
             let mut gathered = Vec::new();
             let mut seen = std::collections::BTreeSet::new();
@@ -1667,7 +2304,9 @@ mod tests {
                 if let Some(cursor) = result["nextCursor"].as_str() {
                     assert!(seen.insert(cursor.to_owned()), "repeated cursor");
                     params = json!({"cursor":cursor});
-                } else { break; }
+                } else {
+                    break;
+                }
             }
             assert_eq!(gathered, full);
         }
@@ -1691,6 +2330,23 @@ mod tests {
         for (name, sample) in samples() {
             let (tool, schema) = toolbox.find(name).unwrap_or_else(|| panic!("no {name}"));
             check(schema, &sample, schema, name).unwrap_or_else(|why| panic!("{why}"));
+            if matches!(tool.action, Action::Production("mask_geometry")) {
+                assert!(
+                    crate::production::mask_geometry(&sample).is_ok(),
+                    "mask_geometry calculation"
+                );
+                continue;
+            }
+            if matches!(tool.action, Action::Production("framing_plan")) {
+                assert!(
+                    crate::production::framing_plan(&sample).is_ok(),
+                    "framing_plan calculation"
+                );
+                continue;
+            }
+            if matches!(tool.action, Action::Production("compositing_inspect")) {
+                continue; // Requires a real project snapshot; covered by its fixture test.
+            }
             let built = match tool.action {
                 Action::Method { method, .. } => request(method, sample.clone()),
                 Action::Command { op } => edit(op, sample.clone()),
@@ -1708,9 +2364,19 @@ mod tests {
                     request("export.status", sample)
                 }
                 Action::PreviewFrame => request("preview.frame", sample.clone()),
+                Action::PreviewFramesStatus => request("preview.frames.status", sample.clone()),
                 Action::PreviewFrames => {
-                    let (path, times, _) = preview_frame_samples(&sample).expect("valid frame sample");
-                    request("preview.frame", json!({"path":path,"time":times[0],"width":320,"height":180}))
+                    let batch = preview_frame_samples(&sample).expect("valid frame sample");
+                    Ok(Request::PreviewFramesStart {
+                        path: batch.path.to_owned(),
+                        times: batch.times,
+                        request_id: batch.request_id,
+                        frame_ids: Some(batch.frame_ids),
+                        max_side: Some(batch.side),
+                        start_index: Some(batch.start_index),
+                        batch_limit: Some(batch.batch_limit),
+                        concurrency: Some(batch.concurrency),
+                    })
                 }
                 Action::Mask => mask(sample.clone()),
             };
@@ -1727,29 +2393,47 @@ mod tests {
     fn mask_compound_scope_preserves_the_native_command_envelope() {
         let plain = mask(json!({"path":"/p","clipId":"c1","mask":null})).unwrap();
         let plain = serde_json::to_value(plain).unwrap();
-        assert_eq!(plain["command"]["op"], "updateClip");
-        assert!(plain["command"]["patch"]["mask"].is_null());
+        assert_eq!(plain["command"]["op"], "setClipMask");
+        assert!(plain["command"]["mask"].is_null());
         let scoped = mask(json!({"path":"/p","clipId":"c1","compoundGroupId":"g1",
-            "mask":{"shape":"rectangle","roundness":0.4}})).unwrap();
+            "mask":{"shape":"rectangle","roundness":0.4}}))
+        .unwrap();
         let scoped = serde_json::to_value(scoped).unwrap();
         assert_eq!(scoped["command"]["op"], "editCompoundChildren");
         assert_eq!(scoped["command"]["groupId"], "g1");
+        assert_eq!(scoped["command"]["command"]["op"], "setClipMask");
         assert_eq!(scoped["command"]["command"]["clipId"], "c1");
-        assert_eq!(scoped["command"]["command"]["patch"]["mask"]["shape"], "rectangle");
+        assert_eq!(scoped["command"]["command"]["mask"]["shape"], "rectangle");
+        let combined = mask(json!({"path":"/p","clipId":"c2","mask":{"shape":"circle"},
+            "transitionBehavior":"combine","entranceStartAt":0.0,"entranceEndAt":0.3}))
+        .unwrap();
+        let combined = serde_json::to_value(combined).unwrap();
+        assert_eq!(combined["command"]["transitionBehavior"], "combine");
+        assert_eq!(combined["command"]["entranceEndAt"], 0.3);
         assert!(mask(json!({"path":"/p","clipId":"c1","mask":null,"compoundGroupId":""})).is_err());
         assert!(mask(json!({"path":"/p","clipId":"c1","mask":null,"compoundGroupId":12})).is_err());
     }
 
     #[test]
-    fn sequential_preview_validates_bounds_and_order() {
+    fn sequential_preview_validates_bounds_order_and_retry_identifiers() {
         let valid = json!({"path":"/p","times":[0.0,0.5,1.0]});
-        let (_, times, side) = preview_frame_samples(&valid).unwrap();
-        assert_eq!(times, vec![0.0,0.5,1.0]);
-        assert_eq!(side, 480);
+        let batch = preview_frame_samples(&valid).unwrap();
+        assert_eq!(batch.times, vec![0.0, 0.5, 1.0]);
+        assert_eq!(batch.side, 480);
+        assert_eq!(batch.batch_limit, SAMPLE_DEFAULT_BATCH);
+        assert_eq!(batch.frame_ids, vec!["frame-0", "frame-1", "frame-2"]);
         let full = json!({"path":"/p","times":(0..32).collect::<Vec<_>>(),"maxSide":1280});
-        let (_, times, side) = preview_frame_samples(&full).unwrap();
-        assert_eq!(times.len(),32);
-        assert_eq!(side,1280);
+        let batch = preview_frame_samples(&full).unwrap();
+        assert_eq!(batch.times.len(), 32);
+        assert_eq!(batch.side, 1280);
+        assert_eq!(batch.batch_limit, SAMPLE_DEFAULT_BATCH);
+        let resumed = json!({"path":"/p","times":[0.0,0.5,1.0],"requestId":"r1",
+            "frameIds":["a","b","c"],"startIndex":1,"batchLimit":2});
+        let batch = preview_frame_samples(&resumed).unwrap();
+        assert_eq!(batch.request_id.as_deref(), Some("r1"));
+        assert_eq!(batch.start_index, 1);
+        assert_eq!(batch.batch_limit, 2);
+        assert_eq!(batch.frame_ids, vec!["a", "b", "c"]);
         for invalid in [
             json!({"path":"/p","times":[]}),
             json!({"path":"/p","times":[1,0]}),
@@ -1758,9 +2442,146 @@ mod tests {
             json!({"path":"/p","times":[0],"maxSide":1281}),
             json!({"path":"/p","times":[0],"output":"/tmp/file"}),
             json!({"path":"/p","times":(0..33).collect::<Vec<_>>()}),
+            json!({"path":"/p","times":[0,1],"frameIds":["same","same"]}),
+            json!({"path":"/p","times":[0,1],"frameIds":["only-one"]}),
+            json!({"path":"/p","times":[0,1],"startIndex":2}),
+            json!({"path":"/p","times":[0,1],"batchLimit":0}),
+            json!({"path":"/p","times":[0,1],"batchLimit":33}),
+            json!({"path":"/p","times":[0,1],"concurrency":0}),
+            json!({"path":"/p","times":[0,1],"concurrency":3}),
         ] {
             assert!(preview_frame_samples(&invalid).is_err(), "{invalid}");
         }
+    }
+
+    struct PreviewFixtureBackend {
+        fail_at: Option<f64>,
+        calls: usize,
+        batch: Option<(Vec<f64>, Vec<String>, Option<String>)>,
+    }
+
+    impl Backend for PreviewFixtureBackend {
+        fn call(&mut self, request: Request) -> Result<Value, ApiError> {
+            self.calls += 1;
+            match request {
+                Request::PreviewFramesStart {
+                    times,
+                    frame_ids,
+                    request_id,
+                    ..
+                } => {
+                    let ids = frame_ids.unwrap_or_else(|| {
+                        (0..times.len())
+                            .map(|index| format!("frame-{index}"))
+                            .collect()
+                    });
+                    self.batch = Some((times.clone(), ids, request_id));
+                    Ok(json!({"job":"preview-1","selectedCount":times.len(),"state":"running"}))
+                }
+                Request::PreviewFramesStatus { .. } => {
+                    let (times, ids, request_id) = self
+                        .batch
+                        .clone()
+                        .ok_or_else(|| ApiError::invalid("preview job was not started"))?;
+                    let mut frame_results = Vec::new();
+                    let mut frames = Vec::new();
+                    let mut retry_ids = Vec::new();
+                    for (index, time) in times.iter().enumerate() {
+                        if self
+                            .fail_at
+                            .is_some_and(|failed| (failed - *time).abs() < 0.0001)
+                        {
+                            retry_ids.push(ids[index].clone());
+                            frame_results.push(json!({
+                                "index":index,"frameId":ids[index],"time":time,
+                                "status":"failed","error":"simulated preview timeout"
+                            }));
+                        } else {
+                            frames.push(json!({
+                                "index":index,"frameId":ids[index],"time":time,
+                                "width":320,"height":180
+                            }));
+                            frame_results.push(json!({
+                                "index":index,"frameId":ids[index],"time":time,
+                                "status":"succeeded","width":320,"height":180,"png":"AQID"
+                            }));
+                        }
+                    }
+                    let failed = retry_ids.len();
+                    Ok(json!({
+                        "job":"preview-1","requestId":request_id,"state":"completed",
+                        "selectedCount":times.len(),"completedCount":times.len(),"progress":1.0,
+                        "totalFrames":times.len(),"batchStart":0,"batchEnd":times.len(),"batchLimit":times.len(),
+                        "frames":frames,"frameResults":frame_results,"retryFrameIds":retry_ids,
+                        "pendingFrameIds":[],"remainingTimes":[],"nextOffset":null,
+                        "successCount":times.len()-failed,"failedCount":failed,"pendingCount":0,
+                        "cancelled":false,"budgetLimited":false,"batchComplete":true,"complete":failed==0
+                    }))
+                }
+                Request::PreviewFramesCancel { .. } => Ok(json!({})),
+                _ => Err(ApiError::invalid("unexpected preview fixture request")),
+            }
+        }
+
+        fn describe(&self) -> Value {
+            json!({"mode":"headless"})
+        }
+    }
+
+    #[test]
+    fn preview_batch_preserves_successes_and_exposes_targeted_retries() {
+        let mut backend = PreviewFixtureBackend {
+            fail_at: Some(0.5),
+            calls: 0,
+            batch: None,
+        };
+        let cancelled = AtomicBool::new(false);
+        let outcome = preview_frames(
+            json!({
+                "path":"/p","times":[0.0,0.5,1.0],"requestId":"doc-30s",
+                "frameIds":["opening","middle","ending"],"batchLimit":3
+            }),
+            &mut backend,
+            &cancelled,
+            None,
+        )
+        .unwrap();
+        let result = outcome.structured.unwrap();
+        assert_eq!(result["requestId"], "doc-30s");
+        assert_eq!(result["frames"].as_array().unwrap().len(), 2);
+        assert_eq!(result["frameResults"][0]["status"], "succeeded");
+        assert_eq!(result["frameResults"][1]["status"], "failed");
+        assert_eq!(result["frameResults"][2]["status"], "succeeded");
+        assert_eq!(result["retryFrameIds"], json!(["middle"]));
+        assert_eq!(result["complete"], false);
+        assert_eq!(result["pendingCount"], 0);
+        assert!(!outcome.is_error);
+    }
+
+    #[test]
+    fn cancelled_preview_returns_completed_state_without_losing_retry_context() {
+        let mut backend = PreviewFixtureBackend {
+            fail_at: None,
+            calls: 0,
+            batch: None,
+        };
+        let cancelled = AtomicBool::new(true);
+        let outcome = preview_frames(
+            json!({
+                "path":"/p","times":[0.0,0.5],"requestId":"cancelled-batch",
+                "frameIds":["a","b"]
+            }),
+            &mut backend,
+            &cancelled,
+            None,
+        )
+        .unwrap();
+        let result = outcome.structured.unwrap();
+        assert_eq!(result["cancelled"], true);
+        assert_eq!(result["frames"], json!([]));
+        assert_eq!(result["pendingFrameIds"], json!(["a", "b"]));
+        assert_eq!(result["nextOffset"], 0);
+        assert_eq!(backend.calls, 0);
     }
 
     #[test]
@@ -1779,5 +2600,3 @@ mod tests {
         );
     }
 }
-
-

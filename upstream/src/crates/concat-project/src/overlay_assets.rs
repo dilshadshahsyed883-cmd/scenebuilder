@@ -11,6 +11,8 @@ pub struct OverlayAssetInfo {
     pub height: u32,
     pub license: String,
     pub origin: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 pub fn builtin_catalog() -> Result<Vec<OverlayAssetInfo>, serde_json::Error> {
     serde_json::from_str(include_str!("../overlay-assets/catalog.json"))

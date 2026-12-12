@@ -75,6 +75,9 @@ pub struct Preferences {
     /// like library favourites; older settings.json files default to none.
     #[serde(default)]
     pub physics_motion_favourites: Vec<String>,
+    /// One-time migration marker for the default image camera-move favourites.
+    #[serde(default)]
+    pub image_motion_favourites_seeded: bool,
     /// Configured parameters keyed by stable animation preset ID.
     pub animation_preset_settings: BTreeMap<String,serde_json::Value>,
     /// Explicit Save as Default snapshots; unlike last-edited settings,
@@ -92,6 +95,12 @@ pub struct Preferences {
     /// Portable overlay recipes and starred stable library IDs.
     pub overlay_presets: BTreeMap<String,serde_json::Value>,
     pub overlay_favourites: Vec<String>,
+    /// Shared overlay-library metadata; persisted by overlay-library-v1.json, not settings.json.
+    #[serde(skip)]
+    pub overlay_asset_tags: BTreeMap<String,Vec<String>>,
+    /// Reusable shared asset collections, loaded from overlay-library-v1.json.
+    #[serde(skip)]
+    pub overlay_asset_collections: BTreeMap<String,Vec<String>>,
     pub smart_templates: BTreeMap<String,serde_json::Value>,
     pub smart_template_favourites: Vec<String>,
     /// Optional defaults for NEW transition applications only; existing cuts
@@ -197,6 +206,27 @@ impl Default for VoiceoverPrefs {
             prompt_speed: 1,
         }
     }
+}
+
+const DEFAULT_IMAGE_MOTION_FAVOURITES: [&str; 3] = [
+    "canvas-motion.slow-push-in",
+    "canvas-motion.gentle-pan",
+    "canvas-motion.pull-out",
+];
+
+/// Add the new image camera moves once. The marker prevents an explicit
+/// user unfavourite from being silently undone on the next launch.
+fn seed_default_image_motion_favourites(prefs: &mut Preferences) -> bool {
+    if prefs.image_motion_favourites_seeded {
+        return false;
+    }
+    for id in DEFAULT_IMAGE_MOTION_FAVOURITES {
+        if !prefs.physics_motion_favourites.iter().any(|saved| saved == id) {
+            prefs.physics_motion_favourites.push(id.to_owned());
+        }
+    }
+    prefs.image_motion_favourites_seeded = true;
+    true
 }
 
 impl Preferences {
@@ -306,7 +336,13 @@ impl Preferences {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         if let Ok(lib)=concat_mcp::production::overlay_library::load(&dirs.config){
-            prefs.overlay_presets=lib.templates;prefs.overlay_favourites=lib.favourites;
+            prefs.overlay_presets=lib.templates;
+            prefs.overlay_favourites=lib.favourites;
+            prefs.overlay_asset_tags=lib.asset_tags;
+            prefs.overlay_asset_collections=lib.collections;
+        }
+        if seed_default_image_motion_favourites(&mut prefs) {
+            prefs.save(dirs);
         }
         prefs
     }
@@ -657,6 +693,32 @@ mod tests {
         assert_ne!(back.animation_preset_settings, back.animation_preset_defaults);
         let legacy: Preferences = serde_json::from_str(r#"{"dark":true}"#).unwrap();
         assert!(legacy.animation_preset_defaults.is_empty());
+    }
+
+    #[test]
+    fn image_motion_favourites_seed_once_and_preserve_explicit_unfavourites() {
+        let mut prefs=Preferences {
+            physics_motion_favourites:vec!["physics.spring-zoom".into()],
+            ..Preferences::default()
+        };
+        assert!(seed_default_image_motion_favourites(&mut prefs));
+        for id in DEFAULT_IMAGE_MOTION_FAVOURITES {
+            assert!(prefs.physics_motion_favourites.iter().any(|saved|saved==id));
+        }
+        assert!(prefs.physics_motion_favourites.iter().any(|saved|saved=="physics.spring-zoom"));
+        prefs.physics_motion_favourites.retain(|saved|saved!="canvas-motion.gentle-pan");
+        assert!(!seed_default_image_motion_favourites(&mut prefs));
+        assert!(!prefs.physics_motion_favourites.iter().any(|saved|saved=="canvas-motion.gentle-pan"));
+    }
+
+    #[test]
+    fn image_motion_favourite_seed_does_not_duplicate_an_existing_star() {
+        let mut prefs=Preferences {
+            physics_motion_favourites:vec!["canvas-motion.slow-push-in".into()],
+            ..Preferences::default()
+        };
+        assert!(seed_default_image_motion_favourites(&mut prefs));
+        assert_eq!(prefs.physics_motion_favourites.iter().filter(|id|id.as_str()=="canvas-motion.slow-push-in").count(),1);
     }
 
     #[test]
