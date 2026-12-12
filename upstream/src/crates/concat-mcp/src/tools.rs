@@ -502,6 +502,15 @@ pub fn catalogue() -> Vec<Tool> {
             action: Action::Mask,
         },
         Tool {
+            name: "framing_plan",
+            title: "Resolve fit/fill crop bounds",
+            description: "Read-only geometry plan for fit/fill: provide decoded source dimensions, timeline canvas dimensions, optional source crop fractions, clip rotation and focal point. Returns source-pixel crop bounds, resolved scale/offset, and the exact frame-corner quadrilateral plus its axis-aligned visible-source envelope. This is a calculation, not a media probe, mutation or composited preview; use preview_frame/preview_frames to inspect the actual render.",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            action: Action::Production("framing_plan"),
+        },
+        Tool {
             name: "mask_geometry",
             title: "Convert mask geometry",
             description: "Read-only calculation: provide decoded source dimensions, timeline canvas dimensions, optional crop fractions, effective composed X/Y scale and clip rotation, plus a desired mask-centre offset in canvas pixels. Returns renderer-matched fitted dimensions and picture-relative mask x/y, and flags offsets outside the native ±2 range instead of clamping. The full-reveal helper uses keyframe_set maskOpacity=0, which bypasses the shape without changing clip opacity, existing mask geometry or PNG alpha. Works for portrait, landscape and panoramic sources; does not render or mutate.",
@@ -1696,6 +1705,9 @@ mod tests {
                 "clip_mask",
                 json!({ "path": "/tmp/Cut", "clipId": "c1", "mask": { "shape": "heart", "width": 0.5, "feather": 0.1, "invert": true } }),
             ),
+            ("framing_plan", json!({"sourceWidth":1920,"sourceHeight":1080,
+                "canvasWidth":1080,"canvasHeight":1920,"cropLeft":0.05,"cropRight":0.05,
+                "framing":"fill","rotationDegrees":0.0,"focalX":0.7,"focalY":0.45})),
             ("mask_geometry", json!({"sourceWidth":4000,"sourceHeight":1000,
                 "canvasWidth":1920,"canvasHeight":1080,"cropLeft":0.1,"cropRight":0.1,
                 "effectiveScaleX":1.2,"effectiveScaleY":0.9,"clipRotationDegrees":15.0,
@@ -1866,6 +1878,10 @@ mod tests {
             check(schema, &sample, schema, name).unwrap_or_else(|why| panic!("{why}"));
             if matches!(tool.action, Action::Production("mask_geometry")) {
                 assert!(crate::production::mask_geometry(&sample).is_ok(), "mask_geometry calculation");
+                continue;
+            }
+            if matches!(tool.action, Action::Production("framing_plan")) {
+                assert!(crate::production::framing_plan(&sample).is_ok(), "framing_plan calculation");
                 continue;
             }
             let built = match tool.action {
