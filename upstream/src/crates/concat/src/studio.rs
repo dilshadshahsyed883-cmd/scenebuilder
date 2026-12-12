@@ -1084,6 +1084,10 @@ pub struct Studio {
     ducking_epoch: Option<u64>,
     /// Stage live bulk edits without autosave, preview or other change side effects.
     production_transaction: bool,
+    /// In-memory receipts for this running editor session; revision checks
+    /// remain the fail-closed guard after process restart.
+    batch_receipts: HashMap<String, (String, String, serde_json::Value)>,
+    operation_receipts: HashMap<String, (String, String, serde_json::Value)>,
     /// The last flattening of the document for the monitor - titles
     /// included - and the revision and output size it was made at. Shared
     /// with the monitor by pointer, so it can keep its plan for as long as
@@ -2619,6 +2623,8 @@ impl Studio {
             revision: 0,
             ducking_epoch: None,
             production_transaction: false,
+            batch_receipts: HashMap::new(),
+            operation_receipts: HashMap::new(),
             flat: None,
             flat_window: -1,
             flat_pending: None,

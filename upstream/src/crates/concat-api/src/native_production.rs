@@ -5164,3 +5164,38 @@ mod project_overlay_catalogue_tests{
     }
 }
 
+
+
+#[cfg(test)]
+mod scoped_target_filter_tests {
+    use super::*;
+
+    #[test]
+    fn shared_target_filters_resolve_audio_text_selection_and_refusals() {
+        let mut project=Project::new();
+        let timeline=project.active_mut();
+        let track_id=timeline.tracks.iter().find(|track|track.visible).expect("default visible track").id.clone();
+        timeline.clips.push(std::sync::Arc::new(Clip::blank(
+            "audio-1",&track_id,ClipKind::Audio,"audio-source",0.0,4.0)));
+        timeline.clips.push(std::sync::Arc::new(Clip::blank(
+            "text-1",&track_id,ClipKind::Text,"title-source",1.0,3.0)));
+        let editable=timeline.tracks.iter().filter(|track|track.visible)
+            .map(|track|track.id.as_str()).collect::<std::collections::HashSet<_>>();
+        let selection=vec!["audio-1".to_owned()];
+        let audio=resolve_scoped_targets(timeline,&selection,&editable,
+            &json!({"target":{"kind":"audio","start":0.5,"end":2.0,"selectedOnly":true}}),
+            &[ClipKind::Audio],|_|true,"audio").unwrap();
+        assert_eq!(audio,vec!["audio-1"]);
+        let text=resolve_scoped_targets(timeline,&[],&editable,
+            &json!({"target":{"kind":"text","start":2.0,"end":3.0}}),
+            &[ClipKind::Text],|_|true,"text").unwrap();
+        assert_eq!(text,vec!["text-1"]);
+        assert!(resolve_scoped_targets(timeline,&[],&editable,
+            &json!({"clipIds":["missing"]}),&[ClipKind::Audio],|_|true,"audio").is_err());
+        assert!(resolve_scoped_targets(timeline,&[],&editable,
+            &json!({"clipIds":["audio-1"]}),&[ClipKind::Text],|_|true,"text").is_err());
+        let locked=std::collections::HashSet::new();
+        assert!(resolve_scoped_targets(timeline,&[],&locked,
+            &json!({"clipIds":["audio-1"]}),&[ClipKind::Audio],|_|true,"audio").is_err());
+    }
+}
