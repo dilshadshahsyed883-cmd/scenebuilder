@@ -2,7 +2,7 @@ name: Issue 259 Rust verification
 
 on:
   push:
-    branches: [11dec-improvements]
+    branches: [11dec-improvements, issue-264-code-gaps]
     paths:
       - "upstream/src/**"
       - "upstream/scripts/ci/**"
@@ -126,6 +126,7 @@ jobs:
             crates/concat/src/studio/live_production.rs
             crates/concat-api/src/native_production.rs
             crates/concat-api/src/preview_jobs.rs
+            crates/concat-host/src/media.rs
             crates/concat-mcp/src/production.rs
             crates/concat-mcp/src/capabilities.rs
             crates/concat-mcp/src/tools.rs
@@ -148,7 +149,7 @@ jobs:
           BRANCH: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          test "$BRANCH" = "11dec-improvements"
+          test "$BRANCH" = "11dec-improvements" || test "$BRANCH" = "issue-264-code-gaps"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -- \
@@ -156,6 +157,7 @@ jobs:
             crates/concat-api/src/lib.rs \
             crates/concat-api/src/native_production.rs \
             crates/concat-api/src/preview_jobs.rs \
+            crates/concat-host/src/media.rs \
             crates/concat-mcp/src/production.rs \
             crates/concat-mcp/src/capabilities.rs \
             crates/concat-mcp/src/tools.rs \
@@ -194,19 +196,19 @@ jobs:
       - name: Check targeted Rust packages and all targets
         working-directory: upstream/src
         timeout-minutes: 45
-        run: cargo check --locked -p concat -p concat-api -p concat-mcp --all-targets
+        run: cargo check --locked -p concat-host -p concat -p concat-api -p concat-mcp --all-targets
 
       - name: Run Clippy on targeted Rust packages and all targets
         working-directory: upstream/src
         timeout-minutes: 35
-        run: cargo clippy --locked -p concat-api -p concat-mcp -p concat --all-targets -- -D warnings
+        run: cargo clippy --locked -p concat-host -p concat-api -p concat-mcp -p concat --all-targets -- -D warnings
 
       - name: Run targeted Rust tests with software Vulkan available
         working-directory: upstream/src
         timeout-minutes: 45
         env:
           CONCAT_REQUIRE_GPU: "1"
-        run: cargo test --locked -p concat-api -p concat-mcp -p concat --all-targets -- --test-threads=1
+        run: cargo test --locked -p concat-host -p concat-api -p concat-mcp -p concat --all-targets -- --test-threads=1
 
   windows:
     name: Windows Rust checks and targeted tests
@@ -321,16 +323,16 @@ jobs:
         working-directory: upstream/src
         timeout-minutes: 55
         shell: bash
-        run: cargo check --locked -p concat-api -p concat-mcp --all-targets
+        run: cargo check --locked -p concat-host -p concat-api -p concat-mcp --all-targets
 
       - name: Run Clippy on targeted Rust packages and all targets
         working-directory: upstream/src
         timeout-minutes: 40
         shell: bash
-        run: cargo clippy --locked -p concat-api -p concat-mcp --all-targets -- -D warnings
+        run: cargo clippy --locked -p concat-host -p concat-api -p concat-mcp --all-targets -- -D warnings
 
       - name: Run targeted Rust tests
         working-directory: upstream/src
         timeout-minutes: 55
         shell: bash
-        run: cargo test --locked -p concat-api -p concat-mcp --all-targets -- --test-threads=1
+        run: cargo test --locked -p concat-host -p concat-api -p concat-mcp --all-targets -- --test-threads=1
