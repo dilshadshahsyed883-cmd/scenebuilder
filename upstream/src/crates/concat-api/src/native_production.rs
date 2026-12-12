@@ -1459,7 +1459,7 @@ pub fn overlay_asset_catalogue()->Result<Value,ApiError>{
                 "license":asset.license,"source":asset.origin,"origin":asset.origin,"tags":asset.tags,
                 "availability":"bundled","availableLocally":true,"localAvailability":"bundled",
                 "livePreviewCompatibility":"supported","gpuExportCompatibility":"not-verified",
-                "thumbnailSource":"source-png",
+                "thumbnailSource":"decoded-source-png","thumbnailCache":"content-addressed-v2",
                 "prepareTool":"overlay_asset_prepare","placementAction":"overlay_add","layerKind":"image"
             }));
         }
@@ -1508,7 +1508,7 @@ pub fn shared_overlay_asset_catalogue(config:&std::path::Path)->Result<Value,Api
             "tags":["custom","user-supplied"],
             "availability":"shared-library","availableLocally":true,"localAvailability":"shared-library",
             "livePreviewCompatibility":"supported","gpuExportCompatibility":"not-verified",
-            "thumbnailSource":"source-png",
+            "thumbnailSource":"decoded-source-png","thumbnailCache":"content-addressed-v2",
             "prepareTool":"overlay_asset_prepare","placementAction":"overlay_add","layerKind":"image"
         }));
     }
@@ -1554,7 +1554,8 @@ pub fn shared_overlay_asset_catalogue(config:&std::path::Path)->Result<Value,Api
             "tags":["custom","user-supplied","animated","video",ext],
             "availability":"shared-library","availableLocally":true,"localAvailability":"shared-library",
             "livePreviewCompatibility":if duration.is_some(){"supported"}else{"unsupported"},
-            "gpuExportCompatibility":"not-verified","prepareTool":"overlay_asset_prepare",
+            "gpuExportCompatibility":"not-verified","thumbnailSource":"decoded-video-frame",
+            "thumbnailCache":"content-addressed-v2","prepareTool":"overlay_asset_prepare",
             "placementAction":"overlay_add","layerKind":"video"
         }));
     }
