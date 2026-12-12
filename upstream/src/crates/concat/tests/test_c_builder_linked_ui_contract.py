@@ -90,7 +90,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
             "Generate Native Concat Timeline",
             "Opening video %", "Ending video %", "Image min", "Image max",
             "Video min", "Video max", "Max video run", "Max image run",
-            "Repeat cooldown", "Random seed",
+            "Repeat limit", "Random seed",
         ):
             self.assertIn(label, self.pane)
         self.assertNotIn("Planning settings save automatically", self.pane)
@@ -117,6 +117,11 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn("callback tune-profile(", self.pane)
         self.assertIn("Editor.cb-tune-profile(", self.home)
         self.assertIn("callback cb-tune-profile(", self.editor)
+        self.assertIn('caption: "Repeat limit"; value <=> root.tune-repeat-limit;', self.pane)
+        self.assertIn("plan-repeat-limit: Editor.cb-plan-repeat-limit", self.home)
+        self.assertIn("cb-plan-repeat-limit", self.editor)
+        self.assertIn("repeat-limit:string, seed:string", self.editor)
+        self.assertIn('profile.repeat_limit=parse_usize("Repeat limit",&repeat_limit)?;', self.lib)
         self.assertIn("editor.on_cb_tune_profile(", self.lib)
         self.assertIn("profile.validate()", self.lib)
 
