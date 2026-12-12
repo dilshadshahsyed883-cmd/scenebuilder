@@ -32,11 +32,11 @@ impl State{
             let family=args["family"].as_str().ok_or_else(||invalid("Missing family"))?;
             if !crate::capabilities::supports_catalogue_family("headless",family){return Err(invalid("Unsupported Headless preset family"));}
             let mut entries=if family=="project-style"{json!(concat_host::templates::styles::catalogue(&api.dirs().config,args["includeSettings"]==true).map_err(ApiError::failed)?)}else if family=="editing-template"{json!(production::smart_templates::catalogue(&api.dirs().config,args["includeSettings"]==true)?)}else if family=="overlay-asset"{
-                let mut rows=native_production::shared_overlay_asset_catalogue(&api.dirs().config)?;
+                let mut rows=native_production::project_overlay_asset_catalogue(&api.dirs().config,std::path::Path::new(path))?;
                 let lib=production::overlay_library::load(&api.dirs().config)?;
                 if let Some(items)=rows.as_array_mut(){
                     for row in items{
-                        let favorite_id=row["id"].as_str().map(|id|format!("png:{id}"));
+                        let favorite_id=row["id"].as_str().map(|id|if row["mediaKind"]=="video"{format!("video:{id}")}else{format!("png:{id}")});
                         row["favorite"]=json!(favorite_id.as_ref().is_some_and(|id|lib.favourites.iter().any(|saved|saved==id)));
                     }
                 }
@@ -57,6 +57,7 @@ impl State{
             }
             if let Some(rows)=entries.as_array_mut().filter(|_|family!="sfx"&&family!="editing-template"&&family!="project-style"&&family!="overlay-asset"){for row in rows{let key=match args["family"].as_str(){Some("animation")=>"physicsMotionFavourites",Some("canvas")=>"canvasPresetFavourites",Some("overlay")=>"overlayFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
             let mut collections=Vec::new();
+            if args.get("availability").is_some()&&family!="overlay-asset"{return Err(invalid("Availability filtering applies only to overlay-asset catalogues"));}
             if matches!(family,"overlay"|"overlay-asset"){
                 let lib=production::overlay_library::load(&api.dirs().config)?;
                 if let Some(rows)=entries.as_array_mut(){
@@ -68,6 +69,7 @@ impl State{
                     let rows=entries.as_array_mut().ok_or_else(||invalid("Missing overlay catalogue"))?;
                     production::overlay_library::filter_collection(rows,&lib,family,selected)?;
                 }
+                if let Some(selected)=args["availability"].as_str(){let rows=entries.as_array_mut().ok_or_else(||invalid("Missing overlay catalogue"))?;production::overlay_library::filter_availability(rows,selected)?;}
             }else if args.get("collection").is_some(){
                 return Err(invalid("Collections apply only to overlay and overlay-asset catalogues"));
             }
