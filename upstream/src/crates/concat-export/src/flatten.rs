@@ -123,6 +123,12 @@ pub fn flatten_timeline_in(
             }
 
             let media = project.media.iter().find(|item| item.id == clip.media_id)?;
+            // Template media slots are real editable clips but have no source
+            // file until filled. Keep them in the project/timeline; omit them
+            // from preview and export flattening rather than opening a fake path.
+            if media.placeholder || media.path.is_empty() {
+                return None;
+            }
 
             let kind = match clip.kind {
                 ModelClipKind::Video => ClipKind::Video,
@@ -487,6 +493,15 @@ mod tests {
             .expect("adds title");
         let flat = flatten_timeline(editor.project(), None);
         assert_eq!(flat.len(), 1, "the text clip does not flatten");
+    }
+
+    #[test]
+    fn an_unfilled_template_media_slot_is_skipped_by_export_flattening() {
+        let (mut editor, media_id, _) = project_with_clip();
+        editor.apply(Command::SetMediaPlaceholder { media_id, placeholder: true })
+            .expect("marks the media as a template slot");
+        assert!(flatten_timeline(editor.project(), None).is_empty(),
+            "an unfilled slot must not reach the renderer as a missing source path");
     }
 
     #[test]
