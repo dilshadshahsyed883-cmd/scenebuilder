@@ -95,6 +95,9 @@ impl AudioStreamInfo {
 pub struct MediaSummary {
     /// The file, as given.
     pub path: String,
+    /// File size in bytes, when the file can be inspected after probing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub byte_size: Option<u64>,
     /// Container duration in seconds, when the container states one.
     pub duration: Option<f64>,
     /// What the file is.
@@ -192,6 +195,13 @@ fn classify(info: &concat_media::MediaInfo) -> concat_project::model::MediaKind 
 impl From<concat_media::MediaInfo> for MediaSummary {
     fn from(info: concat_media::MediaInfo) -> Self {
         Self {
+            // The probe has already opened the file. Keep its exact byte size
+            // alongside the other reported metadata, but do not fail an
+            // otherwise successful probe if the file disappears before stat.
+            byte_size: fs::metadata(&info.path)
+                .ok()
+                .filter(|metadata| metadata.is_file())
+                .map(|metadata| metadata.len()),
             kind: classify(&info),
             path: info.path.to_string_lossy().into_owned(),
             // Exact rational time stops at this boundary: the document is
