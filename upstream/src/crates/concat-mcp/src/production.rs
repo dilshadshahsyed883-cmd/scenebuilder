@@ -259,9 +259,172 @@ fn animation_settings_schema()->Value {
         "anyOf":[controls,{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"in":slot.clone(),"out":slot.clone(),"combo":slot}},{"type":"object","required":["phase"],"additionalProperties":false,"properties":{"phase":{"enum":["in","out","combo"]}}}]})
 }
 
+
+fn set_schema_unit(schema: &mut Value, pointer: &str, unit: &str) {
+    if let Some(parameter) = schema.pointer_mut(pointer) {
+        parameter["unit"] = json!(unit);
+    }
+}
+
+fn annotate_native_command_units(schema: &mut Value) {
+    fn walk(node: &mut Value) {
+        let operation = node.pointer("/properties/op/const")
+            .and_then(Value::as_str).map(str::to_owned);
+        if let Some(operation) = operation {
+            match operation.as_str() {
+                "setClipKey" | "setEffectKey" | "setParentKey" => {
+                    set_schema_unit(node, "/properties/at", "normalized_progress_0_to_1");
+                }
+                "setClipTransform" => {
+                    set_schema_unit(node, "/properties/scale", "scale_multiplier");
+                    set_schema_unit(node, "/properties/offsetX", "normalized_frame_offset");
+                    set_schema_unit(node, "/properties/offsetY", "normalized_frame_offset");
+                    set_schema_unit(node, "/properties/rotation", "degrees");
+                    set_schema_unit(node, "/properties/stretchX", "stretch_multiplier");
+                    set_schema_unit(node, "/properties/stretchY", "stretch_multiplier");
+                }
+                "setClipSpeed" => set_schema_unit(node, "/properties/speed", "speed_multiplier"),
+                "moveClips" => set_schema_unit(node, "/properties/moves/items/properties/start", "timeline_seconds"),
+                "trimClip" => set_schema_unit(node, "/properties/delta", "seconds"),
+                "splitClips" => set_schema_unit(node, "/properties/time", "timeline_seconds"),
+                "insertMedia" => set_schema_unit(node, "/properties/start", "timeline_seconds"),
+                "setCompoundGeometry" => {
+                    set_schema_unit(node, "/properties/geometry/properties/start", "timeline_seconds");
+                    set_schema_unit(node, "/properties/geometry/properties/duration", "seconds");
+                }
+                "retimeCompound" => set_schema_unit(node, "/properties/factor", "speed_multiplier"),
+                "setParentTransition" => {
+                    set_schema_unit(node, "/properties/transition/properties/duration", "seconds");
+                    set_schema_unit(node, "/properties/transition/properties/intensity", "normalized_strength_0_to_1");
+                }
+                "applyCompoundMotion" => set_schema_unit(node, "/properties/settings/properties/speed", "speed_multiplier"),
+                _ => {}
+            }
+        }
+        if let Some(fields) = node.as_object_mut() {
+            for value in fields.values_mut() {
+                walk(value);
+            }
+        } else if let Some(items) = node.as_array_mut() {
+            for value in items {
+                walk(value);
+            }
+        }
+    }
+    walk(schema);
+}
+
+fn annotate_parameter_units(name: &str, schema: &mut Value) {
+    match name {
+        "compositing_inspect" => {
+            for field in ["time", "startTime", "endTime"] {
+                set_schema_unit(schema, &format!("/properties/{field}"), "timeline_seconds");
+            }
+        }
+        "framing_plan" => {
+            for field in ["sourceWidth", "sourceHeight", "canvasWidth", "canvasHeight"] {
+                set_schema_unit(schema, &format!("/properties/{field}"), "pixels");
+            }
+            set_schema_unit(schema, "/properties/rotationDegrees", "degrees");
+            set_schema_unit(schema, "/properties/focalX", "normalized_cropped_picture_fraction_0_to_1");
+            set_schema_unit(schema, "/properties/focalY", "normalized_cropped_picture_fraction_0_to_1");
+        }
+        "mask_geometry" => {
+            for field in ["sourceWidth", "sourceHeight", "canvasWidth", "canvasHeight", "canvasOffsetXPx", "canvasOffsetYPx"] {
+                set_schema_unit(schema, &format!("/properties/{field}"), "pixels");
+            }
+            set_schema_unit(schema, "/properties/clipRotationDegrees", "degrees");
+        }
+        "text_placement_plan" => {
+            for field in ["width", "height", "margin"] {
+                set_schema_unit(schema, &format!("/properties/{field}"), "normalized_frame_fraction_0_to_1");
+            }
+            set_schema_unit(schema, "/properties/protectedFrames/items/properties/time", "timeline_seconds");
+            for field in ["x", "y", "width", "height"] {
+                set_schema_unit(schema, &format!("/properties/protectedFrames/items/properties/regions/items/properties/{field}"), "normalized_frame_fraction_0_to_1");
+            }
+        }
+        "batch_edit" => set_schema_unit(schema, "/properties/minimumFontSizePx", "pixels"),
+        "bulk_animation" => set_schema_unit(schema, "/properties/durationSeconds", "seconds"),
+        "bulk_transition" => {
+            set_schema_unit(schema, "/properties/duration", "seconds");
+            set_schema_unit(schema, "/properties/intensity", "normalized_strength_0_to_1");
+            set_schema_unit(schema, "/properties/settings", "preset_catalogue_parameter_units");
+        }
+        "bulk_effects" => set_schema_unit(schema, "/properties/settings", "preset_catalogue_parameter_units"),
+        "bulk_color" => set_schema_unit(schema, "/properties/settings", "native_adjustment_catalogue_parameter_units"),
+        "bulk_adjustment" => {
+            set_schema_unit(schema, "/properties/at", "normalized_clip_progress_0_to_1");
+            set_schema_unit(schema, "/properties/focalX", "normalized_cropped_picture_fraction_0_to_1");
+            set_schema_unit(schema, "/properties/focalY", "normalized_cropped_picture_fraction_0_to_1");
+            set_schema_unit(schema, "/properties/settings", "native_adjustment_parameter_units");
+        }
+        "bulk_canvas" => {
+            set_schema_unit(schema, "/properties/presetNumber", "catalogue_index");
+            set_schema_unit(schema, "/properties/settings", "native_canvas_parameter_units");
+            set_schema_unit(schema, "/properties/settings/properties/pictureSize", "percent");
+            for field in ["x", "y", "width", "height"] {
+                set_schema_unit(schema, &format!("/properties/settings/properties/foreground/properties/{field}"), "normalized_frame_fraction_0_to_1");
+            }
+        }
+        "text_add" | "text_edit" => {
+            set_schema_unit(schema, "/properties/start", "timeline_seconds");
+            set_schema_unit(schema, "/properties/duration", "seconds");
+            set_schema_unit(schema, "/properties/style/properties/fontSizePx", "pixels");
+            set_schema_unit(schema, "/properties/style/properties/fontSize", "normalized_frame_height_fraction");
+            set_schema_unit(schema, "/properties/keys/items/properties/at", "normalized_clip_progress_0_to_1");
+        }
+        "caption_configure" => {
+            set_schema_unit(schema, "/properties/fontSizePx", "pixels");
+            set_schema_unit(schema, "/properties/wordSpacingPx", "pixels");
+            set_schema_unit(schema, "/properties/lineSpacing", "line_height_multiplier");
+            set_schema_unit(schema, "/properties/maxLines", "line_count");
+            set_schema_unit(schema, "/properties/wordGroup/properties/min", "word_count");
+            set_schema_unit(schema, "/properties/wordGroup/properties/max", "word_count");
+        }
+        "sfx_add" => {
+            set_schema_unit(schema, "/properties/start", "timeline_seconds");
+            set_schema_unit(schema, "/properties/volume", "linear_gain");
+        }
+        "visual_pacing" => {
+            set_schema_unit(schema, "/properties/spans/items/properties/start", "timeline_seconds");
+            set_schema_unit(schema, "/properties/spans/items/properties/end", "timeline_seconds");
+            set_schema_unit(schema, "/properties/spans/items/properties/duration", "seconds");
+        }
+        "overlay_add" => {
+            for field in ["start", "duration", "fadeIn", "fadeOut", "motionInSeconds", "motionOutSeconds"] {
+                set_schema_unit(schema, &format!("/properties/{field}"), "seconds");
+            }
+            set_schema_unit(schema, "/properties/motionStrength", "normalized_strength_0_to_1");
+        }
+        "overlay_group" => {
+            set_schema_unit(schema, "/properties/offsetX", "normalized_frame_offset");
+            set_schema_unit(schema, "/properties/offsetY", "normalized_frame_offset");
+            set_schema_unit(schema, "/properties/scaleFactor", "scale_multiplier");
+            set_schema_unit(schema, "/properties/rotation", "degrees");
+            set_schema_unit(schema, "/properties/opacityFactor", "opacity_multiplier");
+        }
+        "adjustment_layer_add" => {
+            set_schema_unit(schema, "/properties/start", "timeline_seconds");
+            set_schema_unit(schema, "/properties/duration", "seconds");
+        }
+        "native_commands" => {
+            if let Some(commands) = schema.pointer_mut("/properties/commands") {
+                annotate_native_command_units(commands);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn schema_with_units(name: &str, mut schema: Value) -> Value {
+    annotate_parameter_units(name, &mut schema);
+    schema
+}
+
 pub fn schema(name:&str)->Value{
     if name=="compositing_inspect" {
-        return json!({
+        return schema_with_units(name, json!({
             "type":"object","additionalProperties":false,
             "properties":{
                 "path":{"type":"string","minLength":1,"maxLength":4096},
@@ -275,10 +438,10 @@ pub fn schema(name:&str)->Value{
                     "description":"Optional output sections; omitted returns all compact sections."}
             },
             "required":["path","clipId"]
-        });
+        }));
     }
     if name=="framing_plan" {
-        return json!({
+        return schema_with_units(name, json!({
             "type":"object","additionalProperties":false,
             "properties":{
                 "sourceWidth":{"type":"integer","minimum":1,"maximum":32768},
@@ -295,10 +458,10 @@ pub fn schema(name:&str)->Value{
                 "focalY":{"type":"number","minimum":0,"maximum":1,"default":0.5}
             },
             "required":["sourceWidth","sourceHeight","canvasWidth","canvasHeight","framing"]
-        });
+        }));
     }
     if name=="mask_geometry" {
-        return json!({
+        return schema_with_units(name, json!({
             "type":"object","additionalProperties":false,
             "properties":{
                 "sourceWidth":{"type":"integer","minimum":1,"maximum":32768,"description":"Decoded source width in pixels before crop."},
@@ -316,13 +479,13 @@ pub fn schema(name:&str)->Value{
                 "canvasOffsetYPx":{"type":"number","minimum":-1000000,"maximum":1000000,"default":0,"description":"Desired mask-centre offset from the transformed picture centre, in output canvas pixels; positive down."}
             },
             "required":["sourceWidth","sourceHeight","canvasWidth","canvasHeight"]
-        });
+        }));
     }
     if name=="editor_readiness" {
         return json!({"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":4096}},
             "required":["path"],"additionalProperties":false});
     }
-    if name=="narration_sync_plan"{return narration_sync::schema();}
+    if name=="narration_sync_plan"{return schema_with_units(name,narration_sync::schema());}
     if zip_action(name){
         let mut props=json!({"path":{"type":"string","minLength":1,"maxLength":4096}});
         let mut required=vec!["path"];
@@ -530,14 +693,14 @@ pub fn schema(name:&str)->Value{
             }
             props["batchId"]=json!({"type":"string","minLength":1,"maxLength":128,
                 "description":"Stable caller-supplied batch identifier for correlating dry-run, commit and recovery reports."});
-            props["minimumFontSizePx"]=json!({"type":"number","minimum":6,"maximum":16384,
+            props["minimumFontSizePx"]=json!({"type":"number","minimum":6,"maximum":16384,"unit":"pixels",
                 "description":"Optional batch-wide guard for authored Text clips, resolved using active timeline height; baked footage text is excluded."});
             props["operations"]=json!({"type":"array","minItems":1,"maxItems":MAX_BATCH_OPERATIONS,"items":{"oneOf":choices}});
             props["requireAll"]=json!({"type":"boolean","description":"Require every resolved target to change."});
-            props["dryRun"]=json!({"type":"boolean","description":"Stage and validate native operations, then restore the project and undo history without committing."});
+            props["dryRun"]=json!({"type":"boolean","description":"Stage and validate native operations, then restore the project and undo history without committing. Headless commits require a successful dry-run and its candidate revision; Live parent/scoped and GPU-preflight commits also require candidate binding."});
             props["includeCandidate"]=json!({"type":"boolean","description":"Dry-run only, explicitly return staged project manifest (up to 64 MiB; contains project data) for worker preflight."});
             props["requireGpuPreflight"]=json!({"type":"boolean","description":"Commit only after local pinned worker manifest validation. Requires both revisions."});
-            props["expectedCandidateRevision"]=json!({"type":"string","description":"Reject if staged project does not match the candidate revision from dry-run."});
+            props["expectedCandidateRevision"]=json!({"type":"string","description":"Headless commits require the candidate revision from a successful dry-run. Live compound parent/scoped and GPU-preflight-gated commits also require it."});
             required.push("operations");
         }
         "caption_configure"=>{props["presetId"]=json!({"type":"string"});required.push("presetId");
@@ -568,9 +731,26 @@ pub fn schema(name:&str)->Value{
         }
         _=>{}
     }
-    if !read_only(name){props["expectedRevision"]=json!({"type":"string","description":"Reject stale revision."});}
+    if !read_only(name){
+        let description = match name {
+            "batch_edit" => "Headless: required for every dry-run and commit. Live: required for stable batch/operation IDs, minimumFontSizePx, compound parent/scoped commits and GPU-preflight-gated commits.",
+            "caption_configure" => "Required for every Headless caption configuration mutation; optional in Live, where a supplied value must match the current project revision.",
+            _ => "Reject stale revision."
+        };
+        props["expectedRevision"]=json!({"type":"string","description":description});
+    }
     let mut result=json!({"type":"object","properties":props,"required":required,"additionalProperties":false});
     if result["properties"].get("target").is_some(){result["oneOf"]=json!([{"required":["clipIds"]},{"required":["target"]}]);}
+    if name=="batch_edit" {
+        if let Some(choices)=result.pointer_mut("/properties/operations/items/oneOf").and_then(Value::as_array_mut) {
+            for choice in choices {
+                if let Some(action)=choice.pointer("/properties/action/const").and_then(Value::as_str).map(str::to_owned) {
+                    annotate_parameter_units(&action,choice);
+                }
+            }
+        }
+    }
+    annotate_parameter_units(name,&mut result);
     if name=="batch_edit" { crate::schema::share_repeated_batch_nodes(result) } else { result }
 }
 pub fn build_request(name:&str,mut args:Value)->Result<Request,ApiError>{
