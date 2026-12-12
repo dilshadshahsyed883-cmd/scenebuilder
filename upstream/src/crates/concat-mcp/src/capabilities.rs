@@ -708,7 +708,7 @@ impl Entry {
             "caption_preset_library" => json!({
                 "visibleTracksRequired": true,
                 "unlockedTracksRequired": true,
-                "condition": "Visible/unlocked track checks apply to mode=apply; save/update reads an explicit source clip and does not edit the timeline."
+                "condition": "Visible/unlocked track checks apply only to mode=apply; save/update reads an explicit source clip and does not edit the timeline."
             }),
             "overlay_gradient_edit" => json!({
                 "visibleTracksRequired": true,
