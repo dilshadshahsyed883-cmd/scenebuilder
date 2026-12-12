@@ -2108,9 +2108,9 @@ fn render_picture(
         // The plan is kept for a second drawing: a frame drawn on a device
         // that died under it is black, and is drawn again on the device
         // that takes over. The copy is cheap - the pictures are shared.
-        let (root_transitions,scoped_transitions)=partition_compound_transitions(&frame_plan,&compound_paths,&surface_ids,&transitions)?;
-        let final_treatments=root_treatments_after_boundaries(&treatments,&scoped_transitions);
-        let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,&surface_ids,&treatments,&scoped_transitions,effect_offset,rate.frame_duration())?;
+        let (resolved_plan,final_treatments,root_transitions,scoped_transitions)=resolve_compound_frame(
+            &mut compositor,&frame_plan,&compound_paths,&surface_ids,&treatments,&transitions,
+            effect_offset,rate.frame_duration())?;
         let mut composed = composite_treated(
             &mut EffectClock {
                 inner: &mut compositor,
@@ -2408,6 +2408,27 @@ fn partition_compound_transitions(
     }
     Ok((root,scoped))
 }
+
+/// One preparation path for both the paused monitor and the exporter.
+/// Keep transition partitioning, boundary-scoped treatments and isolated
+/// parent composition in one place; the caller only supplies its clock
+/// offset (zero for preview, the export effect offset for a render).
+fn resolve_compound_frame(
+    compositor:&mut dyn Compositor,
+    plan:&FramePlan,
+    paths:&CompoundPaths,
+    surface_ids:&HashMap<ClipId,String>,
+    treatments:&[Treatment],
+    transitions:&[TransitionSpan],
+    offset:Rational,
+    frame:Rational,
+)->Result<(FramePlan,Vec<Treatment>,Vec<TransitionSpan>,Vec<ScopedCompoundTransition>),String>{
+    let (root,scoped)=partition_compound_transitions(plan,paths,surface_ids,transitions)?;
+    let final_treatments=root_treatments_after_boundaries(treatments,&scoped);
+    let resolved=resolve_compound_at(compositor,plan,paths,surface_ids,treatments,&scoped,offset,frame)?;
+    Ok((resolved,final_treatments,root,scoped))
+}
+
 fn compound_window_active(spec:&concat_project::compound::CompoundRenderSpec,time:Rational)->bool{
     let Some(start)=Rational::approximate(spec.origin)else{return false;};
     let Some(duration)=Rational::approximate(spec.duration).filter(|duration|*duration>Rational::ZERO)else{return false;};
@@ -2797,9 +2818,9 @@ impl PreviewSources {
     /// Draw the actual preview, reporting unsupported compound combinations
     /// instead of silently exporting flat children.
     pub fn try_composite(&self,compositor:&mut dyn Compositor)->Result<Frame,String>{
-        let (root,scoped)=partition_compound_transitions(&self.plan,&self.compound_paths,&self.surface_ids,&self.transitions)?;
-        let plan=resolve_compound_plan(compositor,&self.plan,&self.compound_paths,&self.surface_ids,&self.treatments,&scoped,self.plan.time,self.frame_duration)?;
-        let final_treatments=root_treatments_after_boundaries(&self.treatments,&scoped);
+        let (plan,final_treatments,root,_scoped)=resolve_compound_frame(
+            compositor,&self.plan,&self.compound_paths,&self.surface_ids,&self.treatments,&self.transitions,
+            Rational::ZERO,self.frame_duration)?;
         Ok(composite_treated(compositor,plan,&final_treatments,&root))
     }
 
@@ -4621,3 +4642,6 @@ mod tests {
         assert!(clips[1].transition_shapes.is_empty());
     }
 }
+
+#[cfg(test)]
+mod compound_render_tests;
