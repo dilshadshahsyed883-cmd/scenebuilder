@@ -5500,9 +5500,8 @@ pub fn materialize_portable_overlay_video(
         let source_text = source
             .to_str()
             .ok_or_else(|| invalid("Invalid overlay video path"))?;
-        let copied =
-            concat_host::media::copy_to_project(&project_root, source_text)
-                .map_err(ApiError::failed)?;
+        let copied = concat_host::media::copy_to_project(&project_root, source_text)
+            .map_err(ApiError::failed)?;
         (copied.path, source, copied.created_file, false)
     };
     let destination_text = match destination.to_str() {
