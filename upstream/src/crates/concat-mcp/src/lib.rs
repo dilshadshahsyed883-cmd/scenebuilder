@@ -21,6 +21,7 @@
 #![recursion_limit = "256"]
 
 pub mod backend;
+pub mod capabilities;
 mod headless_production;
 mod filesystem;
 pub mod protocol;

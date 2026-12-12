@@ -16,7 +16,7 @@ pub fn revision(project: &Value) -> String {
 }
 fn zip_action(name:&str)->bool{matches!(name,"gpu_zip_prepare"|"gpu_zip_status"|"gpu_zip_cancel")}
 fn narration_action(name:&str)->bool {matches!(name,"narration_sections"|"narration_transcribe"|"narration_status"|"narration_read"|"narration_cancel"|"narration_export"|"narration_import"|"narration_normalization_preview")}
-fn read_only(name:&str)->bool{matches!(name,"editor_readiness"|"compositing_inspect"|"framing_plan"|"mask_geometry"|"text_placement_plan"|"narration_sync_plan"|"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"editing_quality"|"recipe_plan"|"editing_capabilities"|"narration_status"|"narration_read"|"narration_normalization_preview"|"gpu_zip_status")}
+fn read_only(name:&str)->bool{crate::capabilities::is_read_only(name)}
 #[path="narration_page.rs"]
 mod narration_page;
 pub use narration_page::page as narration_page;
@@ -444,7 +444,7 @@ pub fn schema(name:&str)->Value{
     let mut props=json!({"path":{"type":"string"}});
     let mut required=vec!["path"];
     match name{
-        "preset_catalogue"=>{props["family"]=json!({"type":"string","enum":["animation","canvas","transition","effect","particle","caption","adjustment","typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop","sfx","overlay","overlay-asset","editing-template","project-style"]});required.push("family");props["query"]=json!({"type":"string","maxLength":128});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});props["includeSettings"]=json!({"type":"boolean"});}
+        "preset_catalogue"=>{props["family"]=json!({"type":"string","enum":crate::capabilities::CATALOGUE_FAMILIES});required.push("family");props["query"]=json!({"type":"string","maxLength":128});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});props["includeSettings"]=json!({"type":"boolean"});}
         "smart_template_library"=>{
             props["mode"]=json!({"type":"string","enum":["save","update","rename","delete","favorite","style_save","style_apply","style_update","style_rename","style_delete","style_favorite"]});
             props["id"]=json!({"type":"string","minLength":1,"maxLength":128});
@@ -505,7 +505,7 @@ pub fn schema(name:&str)->Value{
             required.push("recipe");
         }
         "batch_edit"=>{
-            let mut choices:Vec<_>=["bulk_animation","bulk_transition","bulk_effects","bulk_canvas","bulk_adjustment","bulk_color"].into_iter().map(|action|{
+            let mut choices:Vec<_>=crate::capabilities::BATCH_PRESET_ACTIONS.iter().copied().map(|action|{
                 let mut item=schema(action);
                 if let Some(fields)=item["properties"].as_object_mut(){fields.remove("path");fields.remove("expectedRevision");fields.insert("action".into(),json!({"type":"string","const":action}));}
                 if action!="bulk_canvas" {item["properties"]["compoundGroupId"]=json!({"type":"string","minLength":1,"maxLength":128,"description":"Explicit compound child scope; preserves parent appearance and excludes outside clips."});}
@@ -1598,6 +1598,10 @@ pub fn compact_edit(view:&Value)->Result<Value,ApiError>{
 }
 
 pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
+    let mode=backend.describe()["mode"].as_str().unwrap_or("unknown").to_owned();
+    if let Some(reason)=crate::capabilities::mode_refusal(name,&mode){
+        return Err(ApiError::new(ErrorCode::Refused,reason));
+    }
     if name=="compositing_inspect" {
         let contract=schema(name);
         crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
@@ -1616,7 +1620,7 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
         return mask_geometry(&args);
     }
     let request=build_request(name,args.clone())?;
-    if name=="editor_readiness" && matches!(backend.describe()["mode"].as_str(),Some("live"|"window")) {
+    if name=="editor_readiness" && mode=="live" {
         if let Request::ProjectGet{path}=request {
             return backend.call(Request::LiveInspect{path,action:name.to_owned(),args});
         }
@@ -1710,7 +1714,9 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
             return Err(ApiError::invalid("Invalid inspection request"));
         }
         let view=backend.call(request)?;
-        return inspect(name,&view,&args);
+        let mut result=inspect(name,&view,&args)?;
+        if name=="editing_capabilities" { crate::capabilities::decorate_editing_capabilities(&mut result,&mode); }
+        return Ok(result);
     }
     let view=backend.call(request)?;
     if let Some(out)=view.get("productionCompact"){

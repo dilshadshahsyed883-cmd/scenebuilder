@@ -30,6 +30,7 @@ impl State{
         view["headless"]=json!(true);
         if action=="preset_catalogue"{
             let family=args["family"].as_str().ok_or_else(||invalid("Missing family"))?;
+            if !crate::capabilities::supports_catalogue_family("headless",family){return Err(invalid("Unsupported Headless preset family"));}
             let mut entries=if family=="project-style"{json!(concat_host::templates::styles::catalogue(&api.dirs().config,args["includeSettings"]==true).map_err(ApiError::failed)?)}else if family=="editing-template"{json!(production::smart_templates::catalogue(&api.dirs().config,args["includeSettings"]==true)?)}else if family=="overlay-asset"{
                 let mut rows=native_production::shared_overlay_asset_catalogue(&api.dirs().config)?;
                 let lib=production::overlay_library::load(&api.dirs().config)?;
@@ -76,11 +77,15 @@ impl State{
             let rows:Vec<_>=entries.as_array().into_iter().flatten().filter(|e|e.to_string().to_lowercase().contains(&query)).cloned().collect();
             let offset=args["offset"].as_u64().unwrap_or(0) as usize;let limit=args["limit"].as_u64().unwrap_or(50) as usize;
             let page:Vec<_>=rows.iter().skip(offset).take(limit).cloned().collect();let next=offset.saturating_add(page.len());
-            return Ok(json!({"family":args["family"],"entries":page,"total":rows.len(),"offset":offset,"nextOffset":(next<rows.len()).then_some(next),"revision":production::revision(&view["project"])}));
+            return Ok(json!({"family":args["family"],"entries":page,"total":rows.len(),"offset":offset,"nextOffset":(next<rows.len()).then_some(next),"revision":production::revision(&view["project"]),"capability":crate::capabilities::catalogue_family_report("headless",family)}));
         }
         if args["selectedOnly"]==true{return Err(refused("Headless has no GUI selection; specify clip IDs or track/time scope"));}
         let mut out=production::inspect(action,&view,args)?;
-        if action=="editing_capabilities"{out["backend"]=json!("headless");out["headless"]=json!(true);out["supportedBatchActions"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","text_group","overlay_add","overlay_group","clip_group","adjustment_layer_add","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["supportedBatchOperations"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","text_group","overlay_add","overlay_group","clip_group","adjustment_layer_add","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["guiSelection"]=json!(false);out["note"]=json!("Use deterministic native presets, including replay-stable random modes and persisted starred presets. Headless has no GUI selection; adaptive Canvas uses original source pixels within authorized roots; built-in caption configuration is revision-bound. Local GPU preflight is not deployed render verification.");}
+        if action=="editing_capabilities"{
+            crate::capabilities::decorate_editing_capabilities(&mut out,"headless");
+            out["guiSelection"]=json!(false);
+            out["note"]=json!("Use deterministic native presets, including replay-stable random modes and persisted starred presets. Headless has no GUI selection; adaptive Canvas uses original source pixels within authorized roots; built-in caption configuration is revision-bound. Local GPU preflight is not deployed render verification.");
+        }
         Ok(out)
     }
 
@@ -288,6 +293,8 @@ impl State{
         let ops=&resolved_ops;
         let mut work=0usize;
         for op in ops{
+            let action=op["action"].as_str().unwrap_or("");
+            if !crate::capabilities::supports_batch_action(action,"headless"){return Err(refused(&format!("Unsupported Headless batch operation: {action}")));}
             let cost=match op["action"].as_str(){
                 Some("native_commands")=>{production::native_command_targets(&op["commands"])?;
                     op["commands"].as_array().into_iter().flatten().map(|c|c["moves"].as_array().or_else(||c["request"]["moves"].as_array()).or_else(||c["clipIds"].as_array()).map_or_else(||if c["op"]=="insertMedia"{512}else{1},Vec::len)).sum()},

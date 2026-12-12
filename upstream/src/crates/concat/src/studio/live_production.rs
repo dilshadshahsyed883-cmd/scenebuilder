@@ -211,6 +211,7 @@ impl Studio {
             Some(v) => v.as_bool().ok_or_else(|| invalid("includeSettings must be boolean"))?,
         };
         let family = args["family"].as_str().ok_or_else(|| invalid("Missing preset family"))?;
+        if !concat_mcp::capabilities::supports_catalogue_family("live",family) { return Err(invalid("Unsupported Live preset family")); }
         let mut entries = Vec::new();
         match family {
             "editing-template" => {entries=concat_mcp::production::smart_templates::catalogue(&self.host.dirs.config,settings)?;},
@@ -324,6 +325,7 @@ impl Studio {
             }
         }
         let mut page = catalogue_page(entries,args)?;
+        page["capability"] = concat_mcp::capabilities::catalogue_family_report("live",family);
         page["gpuBulkFormatReady"] = json!(self.timeline().video == model::VideoSettings::default());
         page["note"] = json!("Native catalogue discovery only. Individual target eligibility and authored protections still apply. Parameter metadata does not imply MCP override support.");
         Ok(Reply::Document(page))
@@ -412,7 +414,11 @@ impl Studio {
         view["guiSelection"] = serde_json::json!(&self.selection);
         let editable: Vec<_> = self.timeline().tracks.iter().filter(|t| t.visible && !self.locked(&t.id)).map(|t| &t.id).collect();
         view["editableTrackIds"] = serde_json::json!(editable);
-        concat_mcp::production::inspect(action, &view, args).map(Reply::Document)
+        let mut result = concat_mcp::production::inspect(action, &view, args)?;
+        if action == "editing_capabilities" {
+            concat_mcp::capabilities::decorate_editing_capabilities(&mut result,"live");
+        }
+        Ok(Reply::Document(result))
     }
 
     /// Execute only explicitly allowlisted legacy native commands inside the
@@ -530,7 +536,7 @@ impl Studio {
             if candidate_bound && !candidate_replay_mode(op) && !native_replay_random(op) {
                 return Err(invalid("Candidate-bound batches require explicit deterministic preset modes"));
             }
-            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment" | "native_commands" | "bulk_color" | "text_add" | "text_edit" | "text_remove" | "text_group" | "visual_pacing" | "sfx_add" | "overlay_add" | "overlay_group" | "clip_group" | "adjustment_layer_add"))
+            if !concat_mcp::capabilities::supports_batch_action(op["action"].as_str().unwrap_or(""),"live")
                 || op.get("expectedRevision").is_some() {
                 return Err(invalid("Only supported scoped operations are allowed; put expectedRevision on the batch"));
             }
