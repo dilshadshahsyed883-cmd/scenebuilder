@@ -1874,6 +1874,34 @@ mod batch_retry_receipt_tests {
     }
 
     #[test]
+    fn rollback_report_marks_only_uncommitted_operations_safe_to_resume() {
+        let error = ApiError::new(ErrorCode::Refused, "operation refused");
+        let ids = vec!["op-1".to_owned(), "op-2".to_owned(), "op-3".to_owned()];
+        let operations = vec![
+            serde_json::json!({"action":"text_edit"}),
+            serde_json::json!({"action":"bulk_audio"}),
+            serde_json::json!({"action":"native_commands"})
+        ];
+        let progress = vec![
+            Some(serde_json::json!({"operationId":"op-1","action":"text_edit","status":"applied"})),
+            None,
+            None
+        ];
+        let report_error = rollback_batch_error(
+            Some("batch-1"), &error, Some(1), &ids, &operations,
+            &[None, None, None], &progress, "revision-before"
+        );
+        let serialized = serde_json::to_value(report_error).unwrap();
+        let report = &serialized["data"]["batchReport"];
+        assert_eq!(report["status"], "rolled_back");
+        assert_eq!(report["operations"][0]["status"], "rolled_back");
+        assert_eq!(report["operations"][1]["status"], "refused");
+        assert_eq!(report["operations"][2]["status"], "not_attempted");
+        assert_eq!(report["safeToRetryOperationIds"], serde_json::json!(["op-1", "op-3"]));
+        assert_eq!(report["safeToRetry"], true);
+    }
+
+    #[test]
     fn aggregate_counts_distinguish_applied_and_replayed_operations() {
         let reports = vec![
             serde_json::json!({"status":"applied"}),
