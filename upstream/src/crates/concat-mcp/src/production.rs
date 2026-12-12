@@ -266,7 +266,12 @@ pub fn schema(name:&str)->Value{
             "properties":{
                 "path":{"type":"string","minLength":1,"maxLength":4096},
                 "clipId":{"type":"string","minLength":1,"maxLength":128},
-                "time":{"type":"number","minimum":0,"description":"Optional timeline seconds; defaults to the selected clip's midpoint."}
+                "time":{"type":"number","minimum":0,"description":"One timeline instant; mutually exclusive with startTime/endTime."},
+                "startTime":{"type":"number","minimum":0,"description":"Start of a bounded inspection range within the selected clip."},
+                "endTime":{"type":"number","minimum":0,"description":"End of a bounded inspection range within the selected clip."},
+                "fields":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,
+                    "items":{"type":"string","enum":["opacity","blend","alpha","mask","crop","transitions","underlyingLayers","isolationPlan"]},
+                    "description":"Optional output sections; omitted returns all compact sections."}
             },
             "required":["path","clipId"]
         });
