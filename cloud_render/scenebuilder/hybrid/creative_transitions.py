@@ -21,14 +21,18 @@ CREATIVE_PRESETS = (
 CREATIVE_KINDS = {slug: index for index, (slug, _) in enumerate(CREATIVE_PRESETS)}
 # Reuse the existing clock catalogue package, preserving its original identifier.
 CREATIVE_KINDS['clock-wipe'] = len(CREATIVE_KINDS)
+# Keep every existing numeric style stable; append new IDs after the clock wipe.
+CREATIVE_KINDS['ripple'] = len(CREATIVE_KINDS)
 CREATIVE_IDS = {'concat.' + slug: slug for slug in CREATIVE_KINDS}
 
 
 CONTROL_DEFAULTS = {"direction":0.,"reverse":0.,"speed":1.,"easing":0.,"seed":0.,
-    "softness":1.,"roughness":1.,"fiber":0.,"shadow":1.,"paper_red":1.,"paper_green":1.,"paper_blue":1.}
+    "softness":1.,"roughness":1.,"fiber":0.,"shadow":1.,"paper_red":1.,"paper_green":1.,"paper_blue":1.,
+    "amplitude":36.,"frequency":6.,"decay":1.6}
 CONTROL_BOUNDS = {"direction":(0.,3.),"reverse":(0.,1.),"speed":(.25,4.),"easing":(0.,1.),"seed":(0.,65535.),
     "softness":(.1,4.),"roughness":(0.,2.),"fiber":(0.,1.),"shadow":(0.,2.),
-    "paper_red":(0.,1.),"paper_green":(0.,1.),"paper_blue":(0.,1.)}
+    "paper_red":(0.,1.),"paper_green":(0.,1.),"paper_blue":(0.,1.),
+    "amplitude":(0.,64.),"frequency":(1.,12.),"decay":(.1,4.)}
 def controls(value=None):
     if value is None: return dict(CONTROL_DEFAULTS)
     if not isinstance(value,dict) or set(value)-set(CONTROL_DEFAULTS): raise ValueError("Unknown creative transition controls")
@@ -44,6 +48,30 @@ def _sat(v): return min(1., max(0., v))
 def _hash(x, y):
     value = sin(x * 127.1 + y * 311.7) * 43758.5453
     return value-floor(value)
+
+
+def ripple_offset(u, v, progress, width, height, intensity=.7, params=None):
+    """Return the deterministic radial source-sample offset for one pixel."""
+    _validate("ripple", progress, intensity)
+    if (not all(type(x) in (int, float) and isfinite(x) and 0 <= x <= 1 for x in (u, v))
+            or type(width) is not int or type(height) is not int or min(width, height) < 1):
+        raise ValueError("Invalid ripple sample coordinates or dimensions")
+    cfg = controls(params)
+    p = progress ** (1.0 / cfg["speed"])
+    if cfg["easing"]:
+        p = p * p * (3.0 - 2.0 * p)
+    if p <= 0.0 or p >= 1.0:
+        return 0.0, 0.0
+    aspect = width / height
+    rx, ry = (u - .5) * aspect, v - .5
+    radius = hypot(rx, ry)
+    if radius <= 1e-8:
+        return 0.0, 0.0
+    phase = (radius - p * .55) * cfg["frequency"] * 2.0 * pi
+    envelope = (1.0 - p) * exp(-radius * cfg["decay"] * 2.0)
+    displacement = sin(phase) * cfg["amplitude"] * _sat(intensity) * envelope
+    return (rx / radius * displacement / (height * aspect),
+            ry / radius * displacement / height)
 
 
 def mask_at(kind, u, v, progress, intensity=.7, width=1920, height=1080, params=None):
@@ -85,6 +113,8 @@ def mask_at(kind, u, v, progress, intensity=.7, width=1920, height=1080, params=
         radius=hypot(x,y)
         eased=p*p*(3-2*p)
         return _sat((eased*2*pi-angle)*radius+.5)*_sat(angle*radius+.5)
+    elif kind=='ripple':
+        return _sat(p*p*(3-2*p))
     else: raise ValueError('Unknown creative transition')
     edge += cfg["fiber"]*sin(v*512+cfg["seed"])*.01
     return _sat((p*(1.0+.22*k)-edge)/soft+.5)
@@ -99,10 +129,24 @@ def _validate(kind, progress, intensity):
 _CUDA_SOURCE = r'''
 __device__ float cr_sat(float x) { return fminf(1.f,fmaxf(0.f,x)); }
 __device__ float cr_hash(float x,float y) { float r=sinf(x*127.1f+y*311.7f)*43758.5453f;return r-floorf(r); }
+__device__ float4 cr_lerp_rgba(float4 a,float4 b,float t) {
+    float aw=a.w*(1.f-t),bw=b.w*t,alpha=aw+bw;
+    if(alpha<=0.f)return make_float4(0.f,0.f,0.f,0.f);
+    return make_float4((a.x*aw+b.x*bw)/alpha,(a.y*aw+b.y*bw)/alpha,
+                       (a.z*aw+b.z*bw)/alpha,alpha);
+}
+__device__ float4 cr_sample(const float4* src,float u,float v,int width,int height) {
+    float x=cr_sat(u)*(width-1),y=cr_sat(v)*(height-1);
+    int x0=(int)floorf(x),y0=(int)floorf(y);
+    int x1=min(x0+1,width-1),y1=min(y0+1,height-1);
+    float4 top=cr_lerp_rgba(src[(long long)y0*width+x0],src[(long long)y0*width+x1],x-x0);
+    float4 bottom=cr_lerp_rgba(src[(long long)y1*width+x0],src[(long long)y1*width+x1],x-x0);
+    return cr_lerp_rgba(top,bottom,y-y0);
+}
 extern "C" __global__ void creative_transition(const float4* a,const float4* b,float4* out,
     int width,int height,int style,float p,float k,
     float direction,float reverse,float speed,float easing,float seed,float softness,float roughness,float fiber,float shadow,
-    float paper_red,float paper_green,float paper_blue) {
+    float paper_red,float paper_green,float paper_blue,float amplitude,float frequency,float decay) {
     long long i=(long long)blockIdx.x*blockDim.x+threadIdx.x;
     if(i>=(long long)width*height)return;
     float u=((i%width)+.5f)/width,v=((i/width)+.5f)/height;
@@ -119,7 +163,21 @@ extern "C" __global__ void creative_transition(const float4* a,const float4* b,f
     else if(style==5) {float folds=fabsf(sinf(u*25.132741f))*fabsf(sinf(v*18.849556f));edge=fmaxf(fabsf(u-.5f),fabsf(v-.5f))*2.f+(folds-.5f)*.22f*k;}
     else if(style==6) {float bristle=(cr_hash(floorf(v*140.f),17.f)-.5f)*.14f*k;edge=u+sinf(v*16.f)*.085f*k+bristle;}
     else if(style==7) {edge=u+.2f*sinf(v*3.14159265359f)*k;}
-    else {float x=(u-.5f)*width,y=(v-.5f)*height;float angle=atan2f(x,-y);if(angle<0.f)angle+=6.28318530718f;float radius=sqrtf(x*x+y*y);float eased=p*p*(3.f-2.f*p);mask=cr_sat((eased*6.28318530718f-angle)*radius+.5f)*cr_sat(angle*radius+.5f);}
+    else if(style==8) {float x=(u-.5f)*width,y=(v-.5f)*height;float angle=atan2f(x,-y);if(angle<0.f)angle+=6.28318530718f;float radius=sqrtf(x*x+y*y);float eased=p*p*(3.f-2.f*p);mask=cr_sat((eased*6.28318530718f-angle)*radius+.5f)*cr_sat(angle*radius+.5f);}
+    else {mask=p*p*(3.f-2.f*p);}
+    float sample_u=u,sample_v=v;
+    if(style==9) {
+        float aspect=(float)width/(float)height;
+        float rx=(u-.5f)*aspect,ry=v-.5f;
+        float radius=sqrtf(rx*rx+ry*ry);
+        if(radius>1e-6f) {
+            float phase=(radius-p*.55f)*frequency*6.28318530718f;
+            float envelope=(1.f-p)*expf(-radius*decay*2.f);
+            float displacement=sinf(phase)*amplitude*k*envelope;
+            sample_u+=(rx/radius)*displacement/(height*aspect);
+            sample_v+=(ry/radius)*displacement/height;
+        }
+    }
     if(style>=2&&style<=7) {
         edge+=fiber*sinf(v*512.f+seed)*.01f;
         float distance=p*(1.f+.22f*k)-edge;
@@ -127,7 +185,7 @@ extern "C" __global__ void creative_transition(const float4* a,const float4* b,f
         if(style<=5) {glow=expf(-fabsf(distance)*100.f)*.13f*k;shade=expf(-fabsf(distance-.018f)*75.f)*.09f*k;}
         if(style==7) {glow=expf(-fabsf(distance)*30.f)*.5f*k;shade=expf(-fabsf(distance+.04f)*18.f)*.3f*k;}
     }
-    float4 aa=a[i],bb=b[i];float aw=aa.w*(1.f-mask),bw=bb.w*mask,alpha=aw+bw;
+    float4 aa=style==9?cr_sample(a,sample_u,sample_v,width,height):a[i],bb=b[i];float aw=aa.w*(1.f-mask),bw=bb.w*mask,alpha=aw+bw;
     float3 rgb=alpha>0.f?make_float3((aa.x*aw+bb.x*bw)/alpha,(aa.y*aw+bb.y*bw)/alpha,(aa.z*aw+bb.z*bw)/alpha):make_float3(0.f,0.f,0.f);
     out[i]=make_float4(cr_sat(rgb.x+paper_red*glow-shadow*shade),cr_sat(rgb.y+paper_green*glow-shadow*shade),cr_sat(rgb.z+paper_blue*glow-shadow*shade),alpha);
 }
