@@ -1308,13 +1308,14 @@ fn overlay_document_media_slot(id:&str,label:&str,kind:&str,scale:f64,x:f64,y:f6
 }
 fn overlay_template_parameters(layers:&[Value])->Vec<Value>{
     layers.iter().enumerate().filter_map(|(index,layer)|{
-        let fields:Vec<&str>=match layer["kind"].as_str()?{
+        let mut fields:Vec<&str>=match layer["kind"].as_str()?{
             "text"=>vec!["content","textStyle","motionStyle"],
             "shape"=>vec!["fill","stroke","motionStyle"],
-            "image"|"video"=>vec!["mediaId","scale","offsetX","offsetY"],
+            "image"|"video"=>vec!["mediaId"],
             "blur"=>vec!["blurRadius"],
             _=>return None,
         };
+        fields.extend(["scale","offsetX","offsetY"]);
         let mut row=json!({"layerIndex":index,"kind":layer["kind"],"fields":fields});
         if let Some(name)=layer.get("slot").and_then(|slot|slot.get("label"))
             .or_else(||layer.get("name")).or_else(||layer.get("content")){
