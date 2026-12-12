@@ -1221,9 +1221,10 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
         .map(|track|json!({"trackId":track.id,"visible":track.visible})).collect();
     let temporary_visibility:Vec<Value>=timeline.tracks.iter()
         .map(|track|json!({"trackId":track.id,"visible":track.id==target.track_id})).collect();
+    let project_revision=view.get("revision").cloned().unwrap_or(Value::Null);
 
     let mut result=json!({
-        "clipId":clip_id,"sampleTime":sample_time,
+        "clipId":clip_id,"sampleTime":sample_time,"projectRevision":project_revision,
         "inspectionRange":if is_range {json!({"start":range_start,"end":range_end})} else {Value::Null},
         "clipProgress":(sample_time-target.start)/target.duration.max(1.0/60.0),
         "target":target_layer,"targetVisible":target_visible,
@@ -1251,9 +1252,10 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
     }
     if wants("isolationPlan"){
         result["isolationPlan"]=json!({
+            "expectedRevision":project_revision,
             "temporaryTrackVisibility":temporary_visibility,
             "restoreTrackVisibility":restore_visibility,
-            "note":"Plan only; no project changes were made. This isolates by track, not by individual clip; same-track overlaps are listed separately."
+            "note":"Plan only; no project changes were made. Use expectedRevision for the temporary visibility edit, then re-read the new revision before restoring these exact booleans. This isolates by track, not by individual clip; same-track overlaps are listed separately."
         });
     }
     Ok(result)
