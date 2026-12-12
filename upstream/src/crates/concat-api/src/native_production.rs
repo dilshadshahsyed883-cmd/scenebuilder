@@ -4332,10 +4332,13 @@ mod tests{
             let parameters=row["templateParameters"].as_array().unwrap();
             assert!(parameters.iter().any(|parameter|parameter.get("slot").is_some()
                 &&parameter["fields"].as_array().is_some_and(|fields|fields.iter().any(|field|field=="mediaId"))));
-            for parameter in parameters.iter().filter(|parameter|parameter.get("slot").is_some()){
+            for parameter in parameters{
                 let fields=parameter["fields"].as_array().unwrap();
-                for field in ["mediaId","scale","offsetX","offsetY"]{
-                    assert!(fields.iter().any(|value|value==field),"{id} slot is missing {field}");
+                for field in ["scale","offsetX","offsetY"]{
+                    assert!(fields.iter().any(|value|value==field),"{id} layer is missing {field}");
+                }
+                if parameter.get("slot").is_some(){
+                    assert!(fields.iter().any(|value|value=="mediaId"),"{id} media slot is missing mediaId");
                 }
             }
         }
