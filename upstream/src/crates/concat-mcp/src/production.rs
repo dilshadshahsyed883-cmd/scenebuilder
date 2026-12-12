@@ -1179,13 +1179,13 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
             layer["overlapEnd"]=json!(overlap_end);
         }
         stack.push((track_index,clip.start,layer));
+        if wants("underlyingLayers")&&stack.len()>max_layers{
+            return Err(invalid(&format!("More than maxLayers={max_layers} visible layers overlap this query; narrow the time range, raise maxLayers up to 128, or omit underlyingLayers")));
+        }
     }
     // The render plan's contract is bottom-most first. Track order is the
     // timeline's stored order; clips on one track are ordered by start.
     stack.sort_by(|left,right|left.0.cmp(&right.0).then_with(||left.1.total_cmp(&right.1)));
-    if wants("underlyingLayers")&&stack.len()>max_layers{
-        return Err(invalid(&format!("{} visible layers overlap this query, exceeding maxLayers={max_layers}; narrow the time range, raise maxLayers up to 128, or omit underlyingLayers",stack.len())));
-    }
     let layer_count=stack.len();
     let mut stack_values:Vec<Value>=stack.iter().map(|(_,_,value)|value.clone()).collect();
     let target_position=stack.iter().position(|(_,_,value)|value["clipId"].as_str()==Some(clip_id));
