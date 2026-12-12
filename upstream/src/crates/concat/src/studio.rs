@@ -5201,8 +5201,7 @@ impl Studio {
             }else if clip.kind==model::ClipKind::Layer&&clip.video_effects.len()==1&&clip.video_effects[0].id=="concat.gaussian-blur"&&clip.video_effects[0].keys.is_empty(){
                 vec![("blurRadius",clip.video_effects[0].params.get("radius").copied().unwrap_or(10.0).to_string())]
             }else if matches!(clip.kind,model::ClipKind::Image|model::ClipKind::Video)&&!clip.extra.contains_key("concatOverlayGradient"){
-                vec![("mediaId",clip.name.clone()),("scale",clip.scale.to_string()),
-                    ("offsetX",clip.offset_x.to_string()),("offsetY",clip.offset_y.to_string())]
+                vec![("mediaId",clip.name.clone())]
             }else{Vec::new()};
             fields.extend([("scale",clip.scale.to_string()),("offsetX",clip.offset_x.to_string()),
                 ("offsetY",clip.offset_y.to_string()),("rotation",clip.rotation.to_string())]);
