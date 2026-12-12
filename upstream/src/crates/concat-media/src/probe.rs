@@ -27,6 +27,8 @@ pub struct VideoStream {
     pub height: u32,
     /// Average frame rate, exact.
     pub frame_rate: FrameRate,
+    /// Container-reported frame count, absent when the demuxer does not know it.
+    pub frame_count: Option<u64>,
     /// The levels the stream says its numbers span, or `None` where it
     /// says nothing - which a player then takes for video range. What a
     /// person compares the picture against when it looks washed out.
@@ -199,6 +201,7 @@ fn video_stream(stream: &ffmpeg::format::stream::Stream<'_>, path: &Path) -> Res
         width,
         height,
         frame_rate: FrameRate::new(frame_rate),
+        frame_count: u64::try_from(stream.frames()).ok().filter(|count|*count>0),
         color_range: ColorRange::from_ffmpeg(ffmpeg::color::Range::from(range)),
         signal,
     })

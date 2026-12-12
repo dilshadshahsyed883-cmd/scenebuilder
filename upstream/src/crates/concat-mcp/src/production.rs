@@ -637,7 +637,7 @@ pub fn schema(name:&str)->Value{
             props["typography"]=json!({"type":"boolean","description":"Save or update authored Typography through the shared portable recipe engine."});
             props["favorite"]=json!({"type":"boolean"});
             props["tags"]=json!({"type":"array","maxItems":32,"items":{"type":"string","minLength":1,"maxLength":32}});
-            props["assetId"]=json!({"type":"string","minLength":1,"maxLength":128,"description":"Stable asset ID to add to or remove from a collection, e.g. png:torn-paper."});
+            props["assetId"]=json!({"type":"string","minLength":1,"maxLength":128,"description":"Stable asset ID to add to or remove from a collection, e.g. png:torn-paper or video:<video-asset-id>."});
             props["confirm"]=json!({"const":true});
             required.extend(["mode","confirm","expectedRevision"]);
         },

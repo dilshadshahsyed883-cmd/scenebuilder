@@ -5849,6 +5849,8 @@ impl Studio {
             .or_else(|_|concat_api::native_production::overlay_asset_catalogue());
         if let Ok(assets)=assets{
             for asset in assets.as_array().into_iter().flatten(){
+                // Keep the PNG-only card renderer from decoding video bytes as PNG.
+                if asset["mediaKind"]=="video"{continue;}
                 if let (Some(id),Some(name),Some(category))=(asset["id"].as_str(),asset["name"].as_str(),asset["category"].as_str()){
                     let tags=asset["tags"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).map(str::to_owned).collect();
                     push(format!("png:{id}"),name.to_owned(),category.to_owned(),1,tags);
