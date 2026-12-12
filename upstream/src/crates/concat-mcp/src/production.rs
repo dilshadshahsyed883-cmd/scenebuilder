@@ -1070,15 +1070,50 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
     }
     let target_track_index=timeline.tracks.iter().position(|track|track.id==target.track_id)
         .ok_or_else(||invalid("selected clip refers to a missing track"))?;
-    let time=match args.get("time"){
-        None=>target.start+target.duration*0.5,
-        Some(value)=>value.as_f64().filter(|time|time.is_finite())
-            .ok_or_else(||invalid("time must be finite timeline seconds"))?,
-    };
     let target_end=target.start+target.duration;
-    if time<target.start||time>=target_end{
-        return Err(invalid("time must fall inside the selected clip's [start, end) interval"));
-    }
+    let time_value=args.get("time");
+    let start_value=args.get("startTime");
+    let end_value=args.get("endTime");
+    let (range_start,range_end,sample_time,is_range)=if let Some(value)=time_value{
+        if start_value.is_some()||end_value.is_some(){
+            return Err(invalid("supply time or the startTime/endTime pair, not both"));
+        }
+        let time=value.as_f64().filter(|time|time.is_finite())
+            .ok_or_else(||invalid("time must be finite timeline seconds"))?;
+        if time<target.start||time>=target_end{
+            return Err(invalid("time must fall inside the selected clip's [start, end) interval"));
+        }
+        (time,time,time,false)
+    }else if start_value.is_some()||end_value.is_some(){
+        let start=start_value.and_then(Value::as_f64).filter(|value|value.is_finite())
+            .ok_or_else(||invalid("startTime and endTime must both be finite timeline seconds"))?;
+        let end=end_value.and_then(Value::as_f64).filter(|value|value.is_finite())
+            .ok_or_else(||invalid("startTime and endTime must both be finite timeline seconds"))?;
+        if start<target.start||end>target_end||start>=end{
+            return Err(invalid("the requested range must satisfy clip.start <= startTime < endTime <= clip.end"));
+        }
+        (start,end,(start+end)*0.5,true)
+    }else{
+        let time=target.start+target.duration*0.5;
+        (time,time,time,false)
+    };
+    let requested_fields:Option<Vec<String>>=args.get("fields").map(|value|{
+        let values=value.as_array().filter(|values|(1..=8).contains(&values.len()))
+            .ok_or_else(||invalid("fields must contain one to eight section names"))?;
+        let allowed=["opacity","blend","alpha","mask","crop","transitions","underlyingLayers","isolationPlan"];
+        let mut output=Vec::with_capacity(values.len());
+        for value in values{
+            let field=value.as_str().filter(|field|allowed.contains(field))
+                .ok_or_else(||invalid("fields contains an unsupported section name"))?;
+            if output.iter().any(|existing|existing==field){
+                return Err(invalid("fields values must be unique"));
+            }
+            output.push(field.to_owned());
+        }
+        Ok(output)
+    }).transpose()?;
+    let wants=|field:&str|requested_fields.as_ref()
+        .is_none_or(|fields|fields.iter().any(|value|value==field));
 
     let alpha_status=|clip:&concat_project::model::Clip|->Value{
         if clip.media_id.is_empty(){
@@ -1086,11 +1121,12 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
         }else if project.media_by_id(&clip.media_id).is_none(){
             json!({"status":"missing_media_reference","reason":"The clip's mediaId is not present in the project media bin."})
         }else{
-            json!({"status":"not_recorded","reason":"The current media model does not persist decoded alpha-channel availability. No filename or extension inference was used."})
+            json!({"status":"not_recorded","fileAvailability":"not_checked",
+                "reason":"The current media model does not persist decoded alpha-channel availability. No filename or extension inference was used."})
         }
     };
-    let layer_of=|clip:&concat_project::model::Clip,track_index:usize|->Value{
-        let progress=((time-clip.start)/clip.duration.max(1.0/60.0)).clamp(0.0,1.0);
+    let layer_of=|clip:&concat_project::model::Clip,track_index:usize,at:f64|->Value{
+        let progress=((at-clip.start)/clip.duration.max(1.0/60.0)).clamp(0.0,1.0);
         let opacity=clip.value_at(concat_project::model::KeyProperty::Opacity,progress);
         let mask_opacity=clip.mask.as_ref().map(|_|clip.value_at(concat_project::model::KeyProperty::MaskOpacity,progress));
         let mask=clip.mask.as_ref().map(|mask|{
@@ -1105,63 +1141,115 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
             "clipId":clip.id,"trackId":clip.track_id,"trackOrderIndex":track_index,
             "kind":clip.kind,"mediaId":if clip.media_id.is_empty(){Value::Null}else{json!(clip.media_id)},
             "name":clip.name,"start":clip.start,"end":clip.start+clip.duration,
-            "effectiveOpacityAtTime":opacity,"opacityScope":"clip-level opacity after keyframes; per-pixel alpha also depends on source alpha, mask coverage and transition shading",
+            "effectiveOpacityAtTime":opacity,
+            "opacityScope":"clip-level opacity after keyframes; per-pixel alpha also depends on source alpha, mask coverage and transition shading",
             "blendMode":blend,"mask":mask,"maskOpacityAtTime":mask_opacity,
             "alphaAvailability":alpha_status(clip)
         })
     };
-
-    // The render plan's contract is bottom-most first. Track order is the
-    // timeline's stored order; clips on one track are ordered by start.
     let mut stack:Vec<(usize,f64,Value)>=Vec::new();
     for clip in &timeline.clips{
         let track_index=match timeline.tracks.iter().position(|track|track.id==clip.track_id){
             Some(index)=>index,None=>continue,
         };
-        if !timeline.tracks[track_index].visible||!clip.kind.is_visual()
-            ||clip.start>time||clip.start+clip.duration<=time {
+        if !timeline.tracks[track_index].visible||!clip.kind.is_visual(){
             continue;
         }
-        stack.push((track_index,clip.start,layer_of(clip,track_index)));
+        let clip_end=clip.start+clip.duration;
+        let overlaps=if is_range {
+            clip.start<range_end&&clip_end>range_start
+        }else{
+            clip.start<=sample_time&&clip_end>sample_time
+        };
+        if !overlaps{continue;}
+        let overlap_start=if is_range{clip.start.max(range_start)}else{sample_time};
+        let overlap_end=if is_range{clip_end.min(range_end)}else{sample_time};
+        let layer_time=if is_range{(overlap_start+overlap_end)*0.5}else{sample_time};
+        let mut layer=layer_of(clip,track_index,layer_time);
+        if is_range{
+            layer["overlapStart"]=json!(overlap_start);
+            layer["overlapEnd"]=json!(overlap_end);
+        }
+        stack.push((track_index,clip.start,layer));
     }
+    // The render plan's contract is bottom-most first. Track order is the
+    // timeline's stored order; clips on one track are ordered by start.
     stack.sort_by(|left,right|left.0.cmp(&right.0).then_with(||left.1.total_cmp(&right.1)));
-    let stack_values:Vec<Value>=stack.iter().map(|(_,_,value)|value.clone()).collect();
+    let mut stack_values:Vec<Value>=stack.iter().map(|(_,_,value)|value.clone()).collect();
     let target_position=stack.iter().position(|(_,_,value)|value["clipId"].as_str()==Some(clip_id));
-    let underlying:Vec<Value>=target_position.map(|position|stack_values[..position].to_vec()).unwrap_or_default();
-    let above:Vec<Value>=target_position.map(|position|stack_values[position+1..].to_vec()).unwrap_or_default();
     let target_visible=target_position.is_some();
-    let underlying_count=underlying.len();
-    let multiple_visible_contributors=stack_values.len()>1;
-    let same_track_overlaps:Vec<Value>=stack_values.iter()
+    let mut target_layer=layer_of(target,target_track_index,sample_time);
+    let mut underlying:Vec<Value>=target_position.map(|position|stack_values[..position].to_vec()).unwrap_or_default();
+    let mut above:Vec<Value>=target_position.map(|position|stack_values[position+1..].to_vec()).unwrap_or_default();
+    let mut same_track_overlaps:Vec<Value>=stack_values.iter()
         .filter(|layer|layer["trackId"].as_str()==Some(target.track_id.as_str())
             &&layer["clipId"].as_str()!=Some(clip_id)).cloned().collect();
-    let stack_confidence=if same_track_overlaps.is_empty() {"unambiguous"} else {"same_track_overlap_requires_preview"};
-    let target_layer=layer_of(target,target_track_index);
-    let crop=target.crop.map(|crop|serde_json::to_value(crop).unwrap_or(Value::Null)).unwrap_or(Value::Null);
-    let transition=serde_json::to_value(&target.transition_in).unwrap_or(Value::Null);
+    let stack_confidence=if same_track_overlaps.is_empty(){"unambiguous"}else{"same_track_overlap_requires_preview"};
+    let underlying_count=underlying.len();
+    let multiple_visible_contributors=stack_values.len()>1;
+
+    let filter_layer=|layer:&mut Value|{
+        if !wants("opacity"){
+            if let Some(object)=layer.as_object_mut(){object.remove("effectiveOpacityAtTime");object.remove("opacityScope");}
+        }
+        if !wants("blend"){if let Some(object)=layer.as_object_mut(){object.remove("blendMode");}}
+        if !wants("mask"){
+            if let Some(object)=layer.as_object_mut(){object.remove("mask");object.remove("maskOpacityAtTime");}
+        }
+        if !wants("alpha"){if let Some(object)=layer.as_object_mut(){object.remove("alphaAvailability");}}
+    };
+    filter_layer(&mut target_layer);
+    for layer in &mut stack_values{filter_layer(layer);}
+    for layer in &mut underlying{filter_layer(layer);}
+    for layer in &mut above{filter_layer(layer);}
+    for layer in &mut same_track_overlaps{filter_layer(layer);}
+
+    let crop=if wants("crop"){
+        target.crop.map(|crop|serde_json::to_value(crop).unwrap_or(Value::Null)).unwrap_or(Value::Null)
+    }else{Value::Null};
+    let transition=if wants("transitions"){
+        serde_json::to_value(&target.transition_in).unwrap_or(Value::Null)
+    }else{Value::Null};
     let restore_visibility:Vec<Value>=timeline.tracks.iter()
         .map(|track|json!({"trackId":track.id,"visible":track.visible})).collect();
     let temporary_visibility:Vec<Value>=timeline.tracks.iter()
         .map(|track|json!({"trackId":track.id,"visible":track.id==target.track_id})).collect();
 
-    Ok(json!({
-        "clipId":clip_id,"time":time,"clipProgress":(time-target.start)/target.duration.max(1.0/60.0),
-        "target":target_layer,"targetVisible":target_visible,"crop":crop,"transitionIn":transition,
-        "visibleLayerStackBottomToTop":stack_values,
-        "underlyingVisibleLayers":underlying,
-        "upperVisibleLayers":above,
-        "sameTrackOverlaps":same_track_overlaps,"stackConfidence":stack_confidence,
-        "underlyingVisibleLayerCount":underlying_count,
-        "multipleVisibleContributors":multiple_visible_contributors,
-        "isolationPlan":{
+    let mut result=json!({
+        "clipId":clip_id,"sampleTime":sample_time,
+        "inspectionRange":if is_range {json!({"start":range_start,"end":range_end})} else {Value::Null},
+        "clipProgress":(sample_time-target.start)/target.duration.max(1.0/60.0),
+        "target":target_layer,"targetVisible":target_visible,
+        "recommendedPreview":{"tool":"preview_frame","time":sample_time,
+            "note":"Use this timestamp to inspect actual composited pixels; this report is structural and does not prove perceptual correctness."},
+        "fieldsApplied":requested_fields.clone().unwrap_or_else(||vec![
+            "opacity".into(),"blend".into(),"alpha".into(),"mask".into(),"crop".into(),
+            "transitions".into(),"underlyingLayers".into(),"isolationPlan".into()
+        ])
+    });
+    if wants("crop"){result["crop"]=crop;}
+    if wants("transitions"){result["transitionIn"]=transition;}
+    if wants("alpha"){
+        result["alphaEvidence"]=json!("MediaItem has no persisted decoded alpha-channel flag. Alpha availability is reported as unknown and never inferred from filenames.");
+    }
+    if wants("underlyingLayers"){
+        if is_range{result["layersOverlappingRangeBottomToTop"]=json!(stack_values);}
+        else{result["visibleLayerStackBottomToTop"]=json!(stack_values);}
+        result["underlyingVisibleLayers"]=json!(underlying);
+        result["upperVisibleLayers"]=json!(above);
+        result["sameTrackOverlaps"]=json!(same_track_overlaps);
+        result["stackConfidence"]=json!(stack_confidence);
+        result["underlyingVisibleLayerCount"]=json!(underlying_count);
+        result["multipleVisibleContributors"]=json!(multiple_visible_contributors);
+    }
+    if wants("isolationPlan"){
+        result["isolationPlan"]=json!({
             "temporaryTrackVisibility":temporary_visibility,
             "restoreTrackVisibility":restore_visibility,
             "note":"Plan only; no project changes were made. This isolates by track, not by individual clip; same-track overlaps are listed separately."
-        },
-        "recommendedPreview":{"tool":"preview_frame","time":time,
-            "note":"Use this timestamp to inspect the actual composited frame; this report is structural and does not prove visual alpha or perceptual correctness."},
-        "alphaEvidence":"MediaItem has no persisted decoded alpha-channel flag. Alpha availability is reported as unknown unless the media reference itself is missing or not applicable."
-    }))
+        });
+    }
+    Ok(result)
 }
 
 /// Resolve source crop bounds and the source-space quadrilateral visible
