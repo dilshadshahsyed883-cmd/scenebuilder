@@ -1883,6 +1883,42 @@ fn headless<T>(draw: impl FnOnce(&mut WgpuCompositor) -> T) -> Result<T, String>
     Ok(draw(gpu))
 }
 
+/// Compose one fully populated export frame, including compound surfaces and
+/// the same effect clock used by the ordinary WGPU export path.
+fn compose_export_frame(
+    compositor: &mut WgpuCompositor,
+    frame_plan: &FramePlan,
+    treatments: &[Treatment],
+    transitions: &[TransitionSpan],
+    compound_paths: &CompoundPaths,
+    surface_ids: &HashMap<ClipId, String>,
+    effect_offset: Rational,
+    frame_duration: Rational,
+) -> Result<Frame, String> {
+    let (root_transitions, scoped_transitions) =
+        partition_compound_transitions(frame_plan, compound_paths, surface_ids, transitions)?;
+    let final_treatments = root_treatments_after_boundaries(treatments, &scoped_transitions);
+    let resolved_plan = resolve_compound_at(
+        compositor,
+        frame_plan,
+        compound_paths,
+        surface_ids,
+        treatments,
+        &scoped_transitions,
+        effect_offset,
+        frame_duration,
+    )?;
+    Ok(composite_treated(
+        &mut EffectClock {
+            inner: compositor,
+            offset: effect_offset,
+        },
+        resolved_plan,
+        &final_treatments,
+        &root_transitions,
+    ))
+}
+
 /// Composites every frame of the timeline into a soundless video file.
 fn render_picture(
     request: &ExportRequest,
@@ -2115,42 +2151,107 @@ fn render_picture(
             treatments: Vec::new(),
             output: output_of(request.color_space),
         };
-        // The plan is kept for a second drawing: a frame drawn on a device
-        // that died under it is black, and is drawn again on the device
-        // that takes over. The copy is cheap - the pictures are shared.
-        let (root_transitions,scoped_transitions)=partition_compound_transitions(&frame_plan,&compound_paths,&surface_ids,&transitions)?;
-        let final_treatments=root_treatments_after_boundaries(&treatments,&scoped_transitions);
-        let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,&surface_ids,&treatments,&scoped_transitions,effect_offset,rate.frame_duration())?;
-        let mut composed = composite_treated(
-            &mut EffectClock {
-                inner: &mut compositor,
-                offset: effect_offset,
-            },
-            resolved_plan,
-            &final_treatments,
-            &root_transitions,
-        );
+        // Neighboring sample plans are sought only when an active transition
+        // opts into shutter blur. The normal paced decoder path remains unchanged.
+        let shutter_weights = active_temporal_shutter(&transitions, time)?
+            .map(|(angle, samples)| temporal_sample_weights(index, angle, samples, total_frames))
+            .transpose()?;
+        let fill_sample_plan = |sample_index: i64| -> Result<FramePlan, String> {
+            let sample_time = rate.time_of_frame(sample_index);
+            let sample_plan = plan_frame(&timeline, sample_time);
+            let mut sample_layers = Vec::with_capacity(sample_plan.layers.len());
+            for layer in &sample_plan.layers {
+                let (decode_width, decode_height) = decode_sizes
+                    .get(&layer.clip)
+                    .copied()
+                    .unwrap_or((request.width, request.height));
+                let frame = sought
+                    .frame_at(
+                        &layer.media,
+                        layer.source_time,
+                        decode_width,
+                        decode_height,
+                        stills.contains(&layer.clip),
+                        None,
+                        None,
+                        ranges.get(&layer.clip).copied(),
+                        !cutouts.contains_key(&layer.clip),
+                    )
+                    .map_err(|error| error.to_string())?;
+                let frame = cutouts
+                    .get(&layer.clip)
+                    .and_then(|job| job.cut(&frame, layer.source_time))
+                    .map_or(frame, std::sync::Arc::new);
+                sample_layers.push(filled(
+                    layer,
+                    frame,
+                    tracks.get(&layer.clip).copied().unwrap_or(0),
+                    passes_at(&chains, &reveal_maps, &timeline, layer.clip, sample_time),
+                    geometry.get(&layer.clip),
+                    shapes_at(&shapes, layer, sample_time, rate),
+                    stabilized.get(&layer.clip),
+                ));
+            }
+            Ok(FramePlan {
+                time: sample_time,
+                width: request.width,
+                height: request.height,
+                layers: with_backdrops(
+                    sample_layers,
+                    &backdrops,
+                    |clip| !stills.contains(&clip) && !cutouts.contains_key(&clip),
+                    &sought,
+                    (request.width, request.height),
+                ),
+                treatments: Vec::new(),
+                output: output_of(request.color_space),
+            })
+        };
+        let render_with_shutter = |device: &mut WgpuCompositor| -> Result<Frame, String> {
+            let Some(weights) = shutter_weights.as_ref() else {
+                return compose_export_frame(
+                    device, &frame_plan, &treatments, &transitions,
+                    &compound_paths, &surface_ids, effect_offset, rate.frame_duration(),
+                );
+            };
+            let mut rendered = Vec::with_capacity(weights.len());
+            for (sample_index, weight) in weights {
+                let sample_plan = if *sample_index == index {
+                    frame_plan.clone()
+                } else {
+                    fill_sample_plan(*sample_index)?
+                };
+                let sample = compose_export_frame(
+                    device, &sample_plan, &treatments, &transitions,
+                    &compound_paths, &surface_ids, effect_offset, rate.frame_duration(),
+                )?;
+                if device.lost() {
+                    return Ok(sample);
+                }
+                rendered.push((sample, *weight));
+            }
+            let fallback = rendered.last().map(|(frame, _)| frame.clone())
+                .ok_or_else(|| "temporal shutter produced no sample frames".to_owned())?;
+            match blend_temporal_frames(device, rendered, time) {
+                Ok(frame) => Ok(frame),
+                Err(_) if device.lost() => Ok(fallback),
+                Err(error) => Err(error),
+            }
+        };
+        let mut composed = render_with_shutter(&mut compositor)?;
         while compositor.lost() {
             losses += 1;
             let adapter = compositor.adapter_info();
             log::error!(
-                "export: the GPU device on {} was lost drawing frame {index} of {total_frames} \
+                "export: the GPU device on {} was lost drawing frame {index} of {total_frames} \\
                  ({:.3}s into the cut); the frame is drawn again on the next device",
                 adapter.name,
                 time.as_f64(),
             );
             compositor = recovered(losses, hdr)?;
-            let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,&surface_ids,&treatments,&scoped_transitions,effect_offset,rate.frame_duration())?;
-            composed = composite_treated(
-                &mut EffectClock {
-                    inner: &mut compositor,
-                    offset: effect_offset,
-                },
-                resolved_plan,
-                &final_treatments,
-                &root_transitions,
-            );
+            composed = render_with_shutter(&mut compositor)?;
         }
+
         encoder
             .write_frame(&composed)
             .map_err(|error| error.to_string())?;
