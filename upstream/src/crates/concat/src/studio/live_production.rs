@@ -58,6 +58,10 @@ fn resolved_operation_id(
     Ok(format!("auto-op-{}", payload_fingerprint(&identity, &[])?))
 }
 
+fn requires_live_revision(action: &str) -> bool {
+    matches!(action, "bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment")
+}
+
 fn required_expected_revision(spec: &Value) -> Result<&str, ApiError> {
     spec.get("expectedRevision").and_then(Value::as_str)
         .filter(|revision| !revision.trim().is_empty() && revision.len() <= 128)
@@ -1480,7 +1484,7 @@ impl Studio {
         };
         if fields.keys().any(|key| key != "expectedRevision" && !allowed.contains(&key.as_str())) { return Err(invalid("Unknown operation field")); }
         let before = serde_json::to_value(self.project()).map_err(|e| ApiError::failed(e.to_string()))?;
-        let revision_required=matches!(action,"bulk_animation"|"bulk_transition"|"bulk_effects"|"bulk_canvas"|"bulk_adjustment");
+        let revision_required=requires_live_revision(action);
         let expected=spec.get("expectedRevision").and_then(Value::as_str);
         if revision_required && expected.is_none() {
             return Err(refused("expectedRevision is required for every Live bulk commit; inspect the current project before editing"));
@@ -1821,6 +1825,15 @@ impl concat_api::native_production::NativeEditor for Studio {
 #[cfg(test)]
 mod batch_retry_receipt_tests {
     use super::*;
+
+    #[test]
+    fn every_direct_live_bulk_edit_family_requires_a_revision_guard() {
+        for action in ["bulk_animation", "bulk_transition", "bulk_effects", "bulk_canvas", "bulk_adjustment"] {
+            assert!(requires_live_revision(action), "{action} must be revision-bound");
+        }
+        assert!(!requires_live_revision("editing_capabilities"));
+        assert!(!requires_live_revision("preview_frames_start"));
+    }
 
     #[test]
     fn omitted_batch_and_operation_ids_are_deterministic_and_revision_bound() {
