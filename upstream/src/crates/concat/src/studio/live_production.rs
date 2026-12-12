@@ -1104,6 +1104,10 @@ mod production_report_tests {
         assert_eq!(page["entries"][0]["id"],"motion.push-out");
         assert!(page["nextOffset"].is_null());
         assert!(catalogue_page(entries,&serde_json::json!({"limit":101})).is_err());
+        let tagged=vec![serde_json::json!({"id":"png:torn-paper","name":"Torn paper","family":"overlay-asset","category":"Paper","tags":["documentary","paper"]})];
+        let page=catalogue_page(tagged,&serde_json::json!({"family":"overlay-asset","query":"documentary"})).unwrap();
+        assert_eq!(page["total"],1);
+        assert_eq!(page["entries"][0]["id"],"png:torn-paper");
     }
     #[test]
     fn native_scope_matches_timeline_order_and_protects_nonoriginals() {

@@ -44,8 +44,17 @@ impl State{
                 {let settings=args["includeSettings"]==true;let mut rows=concat_api::caption_presets::builtin_caption_catalogue(settings)?;rows.extend(concat_api::caption_presets::list(&api.dirs().config)?.iter().map(|p|p.catalogue(settings)));json!(rows)}
             }else{native_production::saved_catalogue(family,args["includeSettings"]==true)?};
             let mut prefs=favorite_preferences(api);
-            if family=="overlay"{let lib=production::overlay_library::load(&api.dirs().config)?;prefs["overlayFavourites"]=json!(lib.favourites);if let Some(rows)=entries.as_array_mut(){let custom=serde_json::to_value(&lib.templates).map_err(|e|ApiError::failed(e.to_string()))?;rows.extend(native_production::custom_overlay_catalogue(&custom,args["includeSettings"]==true));}}
-            if let Some(rows)=entries.as_array_mut().filter(|_|family!="sfx"&&family!="editing-template"&&family!="project-style"){for row in rows{let key=match args["family"].as_str(){Some("animation")=>"physicsMotionFavourites",Some("canvas")=>"canvasPresetFavourites",Some("overlay")=>"overlayFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
+            if family=="overlay"||family=="overlay-asset"{
+                let lib=production::overlay_library::load(&api.dirs().config)?;
+                prefs["overlayFavourites"]=json!(lib.favourites);
+                if family=="overlay"{
+                    if let Some(rows)=entries.as_array_mut(){
+                        let custom=serde_json::to_value(&lib.templates).map_err(|e|ApiError::failed(e.to_string()))?;
+                        rows.extend(native_production::custom_overlay_catalogue(&custom,args["includeSettings"]==true));
+                    }
+                }
+            }
+            if let Some(rows)=entries.as_array_mut().filter(|_|family!="sfx"&&family!="editing-template"&&family!="project-style"){for row in rows{let key=match args["family"].as_str(){Some("animation")=>"physicsMotionFavourites",Some("canvas")=>"canvasPresetFavourites",Some("overlay"|"overlay-asset")=>"overlayFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
             if matches!(family,"overlay"|"overlay-asset"){
                 let lib=production::overlay_library::load(&api.dirs().config)?;
                 if let Some(rows)=entries.as_array_mut(){
