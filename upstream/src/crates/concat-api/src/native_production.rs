@@ -2043,7 +2043,7 @@ pub fn portable_overlay_png_bytes(config:&std::path::Path,project:&std::path::Pa
         let path=folder.join(format!("{id}.png"));
         match std::fs::symlink_metadata(&path){
             Ok(meta) if !meta.is_file()||meta.file_type().is_symlink()=>return Err(refused("Unsafe project overlay asset file")),
-            Ok(_)=>{let bytes=overlay_png_bytes(&path)?;let matches=builtin_png(id).map_or_else(||overlay_hash(&bytes)==id,|expected|expected==bytes.as_slice());if matches{return Ok(bytes);}},
+            Ok(_)=>{if let Ok(bytes)=overlay_png_bytes(&path){let matches=builtin_png(id).map_or_else(||overlay_hash(&bytes)==id,|expected|expected==bytes.as_slice());if matches{return Ok(bytes);}}},
             Err(error) if error.kind()==std::io::ErrorKind::NotFound=>{},
             Err(error)=>return Err(ApiError::failed(error.to_string())),
         }
@@ -4895,6 +4895,9 @@ mod project_overlay_catalogue_tests{
         assert!(bundled["availableIn"].as_array().unwrap().iter().any(|v|v=="project-local"));
         let custom=rows.as_array().unwrap().iter().find(|row|row["id"]==custom_id).unwrap();
         assert_eq!(custom["availability"],"project-local");assert_eq!(custom["integrityStatus"],"verified");
+        std::fs::write(folder.join("torn-paper.png"),b"corrupt local copy").unwrap();
+        let fallback=portable_overlay_png_bytes(config.path(),project.path(),"torn-paper").unwrap();
+        assert_eq!(fallback,builtin);
     }
 }
 
