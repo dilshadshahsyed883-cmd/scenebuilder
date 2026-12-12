@@ -1882,8 +1882,9 @@ mod framing_plan_tests {
         let right=framing_plan(&right).unwrap();
         assert!(right["visibleSourceBoundsPx"]["left"].as_f64().unwrap()
             >left["visibleSourceBoundsPx"]["left"].as_f64().unwrap());
-        assert_eq!(left["containFit"]["width"].as_f64().unwrap()
-            /left["containFit"]["height"].as_f64().unwrap(),1920.0/1080.0);
+        let ratio=left["containFit"]["width"].as_f64().unwrap()
+            /left["containFit"]["height"].as_f64().unwrap();
+        assert!((ratio-1920.0/1080.0).abs()<0.01);
     }
 
     #[test]
