@@ -1180,7 +1180,7 @@ impl Studio {
         let (reports, candidate_revision, _, gpu_receipt, minimum_font_size_audit) =
             staged.expect("committed only on success");
         let counts = operation_counts(&reports);
-        let batch_report = serde_json::json!({
+        let mut batch_report = serde_json::json!({
             "batchId":batch_id,
             "status":"committed",
             "operationCount":reports.len(),
@@ -1198,6 +1198,10 @@ impl Studio {
             "gpuVerified":false,
             "gpuPreflightRequired":require_gpu
         });
+
+        if let Some(receipt) = gpu_receipt.as_ref() {
+            batch_report["gpuPreflight"] = receipt.clone();
+        }
 
         // Record receipts immediately after the native transaction commits,
         // before publishing or serializing a response that the caller may miss.
@@ -1234,9 +1238,6 @@ impl Studio {
         let view = self.session.as_ref().expect("live batch retains the session").view();
         let mut result = serde_json::to_value(view).map_err(|error| ApiError::failed(error.to_string()))?;
         result["batchReport"] = batch_report;
-        if let Some(receipt) = gpu_receipt {
-            result["batchReport"]["gpuPreflight"] = receipt;
-        }
         compact_reply(&result)
     }
 
