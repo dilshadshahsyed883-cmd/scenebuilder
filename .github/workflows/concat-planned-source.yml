@@ -350,6 +350,16 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install deterministic caption fixture dependencies
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          workspaces: upstream/src
+          key: caption-title-rasterizer-v1
+      - name: Build the shared title rasterizer required by static caption fixtures
+        working-directory: upstream/src
+        run: cargo build --locked -p concat-text --bin concat-title-raster
+      - name: Expose the shared title rasterizer to Python caption tests
+        run: echo "$GITHUB_WORKSPACE/upstream/src/target/debug" >> "$GITHUB_PATH"
+      - name: Install deterministic caption fixture dependencies
         run: python -m pip install -r cloud_render/scenebuilder/hybrid/requirements-captions.txt numpy==2.2.6
       - name: Python source and nine-caption UI contracts
         run: |
