@@ -266,6 +266,55 @@ fn set_schema_unit(schema: &mut Value, pointer: &str, unit: &str) {
     }
 }
 
+fn annotate_overlay_layer_units(schema: &mut Value) {
+    fn walk(node: &mut Value) {
+        for (field, unit) in [
+            ("offsetX", "normalized_frame_offset"),
+            ("offsetY", "normalized_frame_offset"),
+            ("scale", "scale_multiplier"),
+            ("stretchX", "stretch_multiplier"),
+            ("stretchY", "stretch_multiplier"),
+            ("rotation", "degrees"),
+            ("opacity", "normalized_opacity_0_to_1"),
+            ("textOpacity", "normalized_opacity_0_to_1"),
+            ("startFraction", "normalized_layer_progress_0_to_1"),
+            ("endFraction", "normalized_layer_progress_0_to_1"),
+            ("fontSize", "normalized_frame_height_fraction"),
+            ("lineHeight", "line_height_multiplier"),
+            ("maxWidth", "normalized_frame_fraction_0_to_1"),
+            ("maxHeight", "normalized_frame_fraction_0_to_1"),
+            ("width", "normalized_frame_fraction_0_to_1"),
+            ("height", "normalized_frame_fraction_0_to_1"),
+            ("size", "normalized_frame_fraction_0_to_1"),
+            ("strokeWidth", "normalized_frame_fraction_0_to_1"),
+            ("cornerRadius", "normalized_frame_fraction_0_to_1"),
+            ("feather", "normalized_fraction_0_to_1"),
+            ("expansion", "normalized_fraction_minus_1_to_1"),
+            ("roundness", "normalized_fraction_0_to_1"),
+            ("spacing", "normalized_frame_fraction"),
+        ] {
+            set_schema_unit(node, &format!("/properties/{field}"), unit);
+        }
+        for field in ["left", "top", "right", "bottom"] {
+            set_schema_unit(node, &format!("/properties/crop/properties/{field}"), "normalized_crop_fraction_0_to_1");
+        }
+        for field in ["x", "y", "width", "height"] {
+            set_schema_unit(node, &format!("/properties/mask/properties/{field}"), "mask_relative_picture_fraction");
+        }
+        set_schema_unit(node, "/properties/mask/properties/rotation", "degrees");
+        set_schema_unit(node, "/properties/mask/properties/opacity", "normalized_opacity_0_to_1");
+        set_schema_unit(node, "/properties/mask/properties/feather", "normalized_fraction_0_to_1");
+        set_schema_unit(node, "/properties/keys/items/properties/at", "normalized_layer_progress_0_to_1");
+        set_schema_unit(node, "/properties/videoEffects/items/properties/params", "effect_catalogue_parameter_units");
+        if let Some(fields) = node.as_object_mut() {
+            for value in fields.values_mut() { walk(value); }
+        } else if let Some(items) = node.as_array_mut() {
+            for value in items { walk(value); }
+        }
+    }
+    walk(schema);
+}
+
 fn annotate_native_command_units(schema: &mut Value) {
     fn walk(node: &mut Value) {
         let operation = node.pointer("/properties/op/const")
@@ -285,9 +334,10 @@ fn annotate_native_command_units(schema: &mut Value) {
                 }
                 "setClipSpeed" => set_schema_unit(node, "/properties/speed", "speed_multiplier"),
                 "moveClips" => set_schema_unit(node, "/properties/moves/items/properties/start", "timeline_seconds"),
+                "dragClips" => set_schema_unit(node, "/properties/request/properties/moves/items/properties/start", "timeline_seconds"),
                 "trimClip" => set_schema_unit(node, "/properties/delta", "seconds"),
                 "splitClips" => set_schema_unit(node, "/properties/time", "timeline_seconds"),
-                "insertMedia" => set_schema_unit(node, "/properties/start", "timeline_seconds"),
+                "insertMedia" => set_schema_unit(node, "/properties/time", "timeline_seconds"),
                 "setCompoundGeometry" => {
                     set_schema_unit(node, "/properties/geometry/properties/start", "timeline_seconds");
                     set_schema_unit(node, "/properties/geometry/properties/duration", "seconds");
@@ -297,18 +347,23 @@ fn annotate_native_command_units(schema: &mut Value) {
                     set_schema_unit(node, "/properties/transition/properties/duration", "seconds");
                     set_schema_unit(node, "/properties/transition/properties/intensity", "normalized_strength_0_to_1");
                 }
-                "applyCompoundMotion" => set_schema_unit(node, "/properties/settings/properties/speed", "speed_multiplier"),
+                "applyCompoundMotion" => set_schema_unit(node, "/properties/settings", "native_animation_parameter_units"),
+                "applyCompoundEffect" => set_schema_unit(node, "/properties/settings", "native_effect_catalogue_parameter_units"),
+                "setCompoundStyle" => {
+                    set_schema_unit(node, "/properties/style/properties/scale", "scale_multiplier");
+                    set_schema_unit(node, "/properties/style/properties/offsetX", "normalized_frame_offset");
+                    set_schema_unit(node, "/properties/style/properties/offsetY", "normalized_frame_offset");
+                    set_schema_unit(node, "/properties/style/properties/rotation", "degrees");
+                    set_schema_unit(node, "/properties/style/properties/stretchX", "stretch_multiplier");
+                    set_schema_unit(node, "/properties/style/properties/stretchY", "stretch_multiplier");
+                }
                 _ => {}
             }
         }
         if let Some(fields) = node.as_object_mut() {
-            for value in fields.values_mut() {
-                walk(value);
-            }
+            for value in fields.values_mut() { walk(value); }
         } else if let Some(items) = node.as_array_mut() {
-            for value in items {
-                walk(value);
-            }
+            for value in items { walk(value); }
         }
     }
     walk(schema);
@@ -320,10 +375,14 @@ fn annotate_parameter_units(name: &str, schema: &mut Value) {
             for field in ["time", "startTime", "endTime"] {
                 set_schema_unit(schema, &format!("/properties/{field}"), "timeline_seconds");
             }
+            set_schema_unit(schema, "/properties/maxLayers", "layer_count");
         }
         "framing_plan" => {
             for field in ["sourceWidth", "sourceHeight", "canvasWidth", "canvasHeight"] {
                 set_schema_unit(schema, &format!("/properties/{field}"), "pixels");
+            }
+            for field in ["cropLeft", "cropTop", "cropRight", "cropBottom"] {
+                set_schema_unit(schema, &format!("/properties/{field}"), "normalized_source_crop_fraction_0_to_1");
             }
             set_schema_unit(schema, "/properties/rotationDegrees", "degrees");
             set_schema_unit(schema, "/properties/focalX", "normalized_cropped_picture_fraction_0_to_1");
@@ -333,6 +392,11 @@ fn annotate_parameter_units(name: &str, schema: &mut Value) {
             for field in ["sourceWidth", "sourceHeight", "canvasWidth", "canvasHeight", "canvasOffsetXPx", "canvasOffsetYPx"] {
                 set_schema_unit(schema, &format!("/properties/{field}"), "pixels");
             }
+            for field in ["cropLeft", "cropTop", "cropRight", "cropBottom"] {
+                set_schema_unit(schema, &format!("/properties/{field}"), "normalized_source_crop_fraction_0_to_1");
+            }
+            set_schema_unit(schema, "/properties/effectiveScaleX", "scale_multiplier");
+            set_schema_unit(schema, "/properties/effectiveScaleY", "scale_multiplier");
             set_schema_unit(schema, "/properties/clipRotationDegrees", "degrees");
         }
         "text_placement_plan" => {
@@ -345,7 +409,10 @@ fn annotate_parameter_units(name: &str, schema: &mut Value) {
             }
         }
         "batch_edit" => set_schema_unit(schema, "/properties/minimumFontSizePx", "pixels"),
-        "bulk_animation" => set_schema_unit(schema, "/properties/durationSeconds", "seconds"),
+        "bulk_animation" => {
+            set_schema_unit(schema, "/properties/durationSeconds", "seconds");
+            set_schema_unit(schema, "/properties/settings", "native_animation_parameter_units");
+        }
         "bulk_transition" => {
             set_schema_unit(schema, "/properties/duration", "seconds");
             set_schema_unit(schema, "/properties/intensity", "normalized_strength_0_to_1");
@@ -358,6 +425,11 @@ fn annotate_parameter_units(name: &str, schema: &mut Value) {
             set_schema_unit(schema, "/properties/focalX", "normalized_cropped_picture_fraction_0_to_1");
             set_schema_unit(schema, "/properties/focalY", "normalized_cropped_picture_fraction_0_to_1");
             set_schema_unit(schema, "/properties/settings", "native_adjustment_parameter_units");
+            set_schema_unit(schema, "/properties/settings/properties/scale", "scale_multiplier");
+            set_schema_unit(schema, "/properties/settings/properties/x", "normalized_frame_offset");
+            set_schema_unit(schema, "/properties/settings/properties/y", "normalized_frame_offset");
+            set_schema_unit(schema, "/properties/settings/properties/rotation", "degrees");
+            set_schema_unit(schema, "/properties/settings/properties/opacity", "normalized_opacity_0_to_1");
         }
         "bulk_canvas" => {
             set_schema_unit(schema, "/properties/presetNumber", "catalogue_index");
@@ -372,6 +444,11 @@ fn annotate_parameter_units(name: &str, schema: &mut Value) {
             set_schema_unit(schema, "/properties/duration", "seconds");
             set_schema_unit(schema, "/properties/style/properties/fontSizePx", "pixels");
             set_schema_unit(schema, "/properties/style/properties/fontSize", "normalized_frame_height_fraction");
+            set_schema_unit(schema, "/properties/style/properties/lineHeight", "line_height_multiplier");
+            set_schema_unit(schema, "/properties/transform/properties/scale", "scale_multiplier");
+            set_schema_unit(schema, "/properties/transform/properties/offsetX", "normalized_frame_offset");
+            set_schema_unit(schema, "/properties/transform/properties/offsetY", "normalized_frame_offset");
+            set_schema_unit(schema, "/properties/transform/properties/rotation", "degrees");
             set_schema_unit(schema, "/properties/keys/items/properties/at", "normalized_clip_progress_0_to_1");
         }
         "caption_configure" => {
@@ -382,20 +459,27 @@ fn annotate_parameter_units(name: &str, schema: &mut Value) {
             set_schema_unit(schema, "/properties/wordGroup/properties/min", "word_count");
             set_schema_unit(schema, "/properties/wordGroup/properties/max", "word_count");
         }
+        "caption_preset_library" => {
+            set_schema_unit(schema, "/properties/wordGroup/properties/min", "word_count");
+            set_schema_unit(schema, "/properties/wordGroup/properties/max", "word_count");
+        }
         "sfx_add" => {
             set_schema_unit(schema, "/properties/start", "timeline_seconds");
             set_schema_unit(schema, "/properties/volume", "linear_gain");
         }
         "visual_pacing" => {
-            set_schema_unit(schema, "/properties/spans/items/properties/start", "timeline_seconds");
-            set_schema_unit(schema, "/properties/spans/items/properties/end", "timeline_seconds");
             set_schema_unit(schema, "/properties/spans/items/properties/duration", "seconds");
         }
         "overlay_add" => {
             for field in ["start", "duration", "fadeIn", "fadeOut", "motionInSeconds", "motionOutSeconds"] {
                 set_schema_unit(schema, &format!("/properties/{field}"), "seconds");
             }
+            set_schema_unit(schema, "/properties/backgroundBlurRadius", "pixels");
+            set_schema_unit(schema, "/properties/backgroundOpacity", "normalized_opacity_0_to_1");
             set_schema_unit(schema, "/properties/motionStrength", "normalized_strength_0_to_1");
+            for pointer in ["/properties/layers", "/properties/parentStyle", "/properties/compoundHierarchy"] {
+                if let Some(node) = schema.pointer_mut(pointer) { annotate_overlay_layer_units(node); }
+            }
         }
         "overlay_group" => {
             set_schema_unit(schema, "/properties/offsetX", "normalized_frame_offset");
@@ -403,6 +487,9 @@ fn annotate_parameter_units(name: &str, schema: &mut Value) {
             set_schema_unit(schema, "/properties/scaleFactor", "scale_multiplier");
             set_schema_unit(schema, "/properties/rotation", "degrees");
             set_schema_unit(schema, "/properties/opacityFactor", "opacity_multiplier");
+        }
+        "overlay_gradient_edit" | "overlay_asset_prepare" => {
+            set_schema_unit(schema, "/properties/gradient/properties/angle", "degrees");
         }
         "adjustment_layer_add" => {
             set_schema_unit(schema, "/properties/start", "timeline_seconds");
