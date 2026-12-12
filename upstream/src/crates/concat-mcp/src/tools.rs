@@ -504,7 +504,7 @@ pub fn catalogue() -> Vec<Tool> {
         Tool {
             name: "framing_plan",
             title: "Resolve fit/fill crop bounds",
-            description: "Read-only geometry plan for fit/fill: provide decoded source dimensions, timeline canvas dimensions, optional source crop fractions, clip rotation and focal point. Returns source-pixel crop bounds, resolved scale/offset, and the exact frame-corner quadrilateral plus its axis-aligned visible-source envelope. This is a calculation, not a media probe, mutation or composited preview; use preview_frame/preview_frames to inspect the actual render.",
+            description: "Read-only geometry plan for ordinary clips without a Canvas viewport: provide decoded source dimensions, timeline canvas dimensions, optional source crop fractions, clip rotation and focal point. Returns source-pixel crop bounds, resolved scale/offset and support range, plus the frame-corner quadrilateral and axis-aligned visible-source envelope. This is a calculation, not a media probe, mutation or composited preview; use preview_frame/preview_frames to inspect the actual render.",
             read_only: true,
             destructive: false,
             idempotent: true,
