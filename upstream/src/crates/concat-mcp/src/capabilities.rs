@@ -48,28 +48,56 @@ pub const BATCH_ACTIONS: &[&str] = &[
     "bulk_effects",
 ];
 
-pub const CATALOGUE_FAMILIES: &[&str] = &[
-    "animation",
-    "canvas",
-    "transition",
-    "effect",
-    "particle",
-    "caption",
-    "adjustment",
-    "typography",
-    "font",
-    "text-position",
-    "text-motion",
-    "text-highlight",
-    "text-hierarchy",
-    "text-decoration",
-    "text-backdrop",
-    "sfx",
-    "overlay",
-    "overlay-asset",
-    "editing-template",
-    "project-style",
-];
+macro_rules! catalogue_families {
+    ($( $variant:ident => $name:literal ),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum CatalogueFamily {
+            $( $variant ),+
+        }
+
+        impl CatalogueFamily {
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $name ),+
+                }
+            }
+
+            pub fn parse(value: &str) -> Option<Self> {
+                match value {
+                    $( $name => Some(Self::$variant) ),+,
+                    _ => None,
+                }
+            }
+        }
+
+        pub const CATALOGUE_FAMILIES: &[&str] = &[$($name),+];
+    };
+}
+
+catalogue_families! {
+    Animation => "animation",
+    Canvas => "canvas",
+    Transition => "transition",
+    Effect => "effect",
+    Particle => "particle",
+    Caption => "caption",
+    Adjustment => "adjustment",
+    Typography => "typography",
+    Font => "font",
+    TextPosition => "text-position",
+    TextMotion => "text-motion",
+    TextHighlight => "text-highlight",
+    TextHierarchy => "text-hierarchy",
+    TextDecoration => "text-decoration",
+    TextBackdrop => "text-backdrop",
+    Sfx => "sfx",
+    Overlay => "overlay",
+    OverlayAsset => "overlay-asset",
+    EditingTemplate => "editing-template",
+    ProjectStyle => "project-style",
+}
 
 const NO_TARGETS: &[&str] = &[];
 const PROJECT_COMPOUND: &[&str] = &["compound"];
@@ -1238,12 +1266,12 @@ pub fn supported_batch_actions(mode: &str) -> Vec<&'static str> {
 }
 
 pub fn supports_catalogue_family(mode: &str, family: &str) -> bool {
-    LIVE_HEADLESS.contains(&mode) && CATALOGUE_FAMILIES.contains(&family)
+    LIVE_HEADLESS.contains(&mode) && CatalogueFamily::parse(family).is_some()
 }
 
 pub fn catalogue_families_for_mode(mode: &str) -> Vec<&'static str> {
     if LIVE_HEADLESS.contains(&mode) {
-        CATALOGUE_FAMILIES.to_vec()
+        CatalogueFamily::ALL.iter().map(|family| family.as_str()).collect()
     } else {
         Vec::new()
     }
@@ -1459,6 +1487,15 @@ mod tests {
 
         let batch = registry().entry("batch_edit").unwrap().report("headless");
         assert_eq!(batch["trackRestrictions"]["scope"], "per_operation");
+    }
+
+    #[test]
+    fn catalogue_family_enum_is_the_single_complete_family_registry() {
+        let enum_names: Vec<&str> = CatalogueFamily::ALL.iter().map(|family| family.as_str()).collect();
+        assert_eq!(enum_names, CATALOGUE_FAMILIES);
+        for family in CatalogueFamily::ALL {
+            assert_eq!(CatalogueFamily::parse(family.as_str()), Some(*family));
+        }
     }
 
     #[test]
