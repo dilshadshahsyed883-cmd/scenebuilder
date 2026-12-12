@@ -53,6 +53,7 @@ fn choice(id: &str, duration: f64) -> Option<(Sound, Motion)> {
         "concat.door-reveal" =>
             (if duration < 0.35 {"sfx.pack-whoosh-04"} else {"sfx.pack-transition-01"}, Sweep),
         "concat.clock-wipe" => ("sfx.pack-whoosh-06", Soft),
+        "concat.ripple" => ("sfx.pack-whoosh-06", Soft),
         "concat.cube" => ("sfx.pack-whoosh-02", Sweep),
         "concat.iris" => ("sfx.pack-whoosh-08", Soft),
         "concat.film-burn" => ("sfx.pack-impact-04", Impact),
@@ -614,7 +615,7 @@ mod tests {
         for id in ["zoom", "push", "wipe-left", "wipe-right", "concat.smooth-zoom",
                    "concat.shake-flash", "concat.matrix-scan", "concat.torn-paper",
                    "concat.page-curl", "concat.fade-black", "concat.clock-wipe",
-                   "concat.cube", "concat.iris", "concat.film-burn",
+                   "concat.ripple", "concat.cube", "concat.iris", "concat.film-burn",
                    "concat.light-leak-transition", "concat.zoom-blur-transition"] {
             for duration in [0.1, 0.3, 0.8, 1.2] {
                 let (sound, _) = choice(id, duration).expect("mapped transition");
