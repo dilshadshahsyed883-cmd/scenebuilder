@@ -312,7 +312,6 @@ impl Studio {
                 entries.extend(concat_api::caption_presets::list(&self.host.dirs.config)?.iter().map(|p|p.catalogue(settings)));
             },
         }
-        }
         if args.get("availability").is_some() && family != concat_mcp::capabilities::CatalogueFamily::OverlayAsset {return Err(invalid("Availability filtering applies only to overlay-asset catalogues"));}
         let mut collections=Vec::new();
         if matches!(family, concat_mcp::capabilities::CatalogueFamily::Overlay | concat_mcp::capabilities::CatalogueFamily::OverlayAsset) {
