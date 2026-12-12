@@ -560,15 +560,7 @@ impl PreviewJobs {
         if old.stale || old.revision != project_revision(session.project())? {
             return Err(ApiError::new(ErrorCode::Refused, "The project revision changed; start a new preview batch instead of resuming stale frames"));
         }
-        let selected: Vec<usize> = match mode {
-            "failed" => old.frames.iter().filter(|frame| frame.status == "failed").map(|frame| frame.index).collect(),
-            "pending" => old.frames.iter().filter(|frame| frame.status == "pending").map(|frame| frame.index).collect(),
-            "all" => (0..old.frames.len()).collect(),
-            _ => return Err(ApiError::invalid("mode must be failed, pending or all")),
-        };
-        if selected.is_empty() {
-            return Err(ApiError::invalid("There are no frames matching the requested resume mode"));
-        }
+        let selected = resume_indices(&old.frames, mode)?;
         let spec = PreviewFramesSpec {
             path: session.path().to_owned(),
             times: old.times.clone(),
@@ -1041,6 +1033,19 @@ fn record_failure(cell: &JobCell, index: usize, error: String, elapsed_ms: u64) 
     }
 }
 
+fn resume_indices(frames: &[FrameResult], mode: &str) -> Result<Vec<usize>, ApiError> {
+    let selected: Vec<usize> = match mode {
+        "failed" => frames.iter().filter(|frame| frame.status == "failed").map(|frame| frame.index).collect(),
+        "pending" => frames.iter().filter(|frame| frame.status == "pending").map(|frame| frame.index).collect(),
+        "all" => (0..frames.len()).collect(),
+        _ => return Err(ApiError::invalid("mode must be failed, pending or all")),
+    };
+    if selected.is_empty() {
+        return Err(ApiError::invalid("There are no frames matching the requested resume mode"));
+    }
+    Ok(selected)
+}
+
 fn project_revision(project: &concat_project::Project) -> Result<String, ApiError> {
     let value = serde_json::to_value(project).map_err(|error| ApiError::failed(error.to_string()))?;
     let mut hasher = DefaultHasher::new();
@@ -1101,6 +1106,12 @@ mod tests {
         changed = base.clone();
         changed.asset_fingerprint = 8;
         assert_ne!(base, changed);
+        changed = base.clone();
+        changed.path = "/another-project".into();
+        assert_ne!(base, changed);
+        changed = base.clone();
+        changed.height = 720;
+        assert_ne!(base, changed);
     }
 
     #[test]
@@ -1116,6 +1127,100 @@ mod tests {
         assert!(cache.get(&old).is_none());
         assert_eq!(cache.bytes, 0);
         assert_eq!(cache.peak_bytes, 3);
+    }
+
+    #[test]
+    fn frame_cache_expires_entries_and_evicts_the_least_recently_used_entry() {
+        let mut cache = FrameCache::default();
+        let expired = CacheKey {
+            path: "/project".into(), revision: "rev".into(), asset_fingerprint: 1,
+            time_bits: 0.0f64.to_bits(), width: 640, height: 360,
+        };
+        cache.insert(expired.clone(), Arc::new("png".to_owned()), 640, 360);
+        cache.entries.get_mut(&expired).unwrap().used = Instant::now() - CACHE_TTL - Duration::from_secs(1);
+        cache.prune();
+        assert!(cache.entries.is_empty());
+        assert_eq!(cache.bytes, 0);
+
+        let mut cache = FrameCache::default();
+        let mut oldest = None;
+        for index in 0..CACHE_MAX_ENTRIES {
+            let key = CacheKey {
+                path: "/project".into(), revision: "rev".into(), asset_fingerprint: 1,
+                time_bits: (index as f64).to_bits(), width: 640, height: 360,
+            };
+            if index == 0 { oldest = Some(key.clone()); }
+            cache.insert(key, Arc::new("p".to_owned()), 640, 360);
+        }
+        let oldest = oldest.unwrap();
+        cache.entries.get_mut(&oldest).unwrap().used = Instant::now() - Duration::from_secs(10);
+        let newest = CacheKey {
+            path: "/project".into(), revision: "rev".into(), asset_fingerprint: 1,
+            time_bits: 999.0f64.to_bits(), width: 640, height: 360,
+        };
+        cache.insert(newest, Arc::new("p".to_owned()), 640, 360);
+        assert_eq!(cache.entries.len(), CACHE_MAX_ENTRIES);
+        assert!(!cache.entries.contains_key(&oldest));
+    }
+
+    #[test]
+    fn resume_selects_only_failed_or_pending_frames_and_rejects_empty_work() {
+        let frame = |index: usize, status: &str| FrameResult {
+            index,
+            frame_id: format!("frame-{index}"),
+            time: index as f64,
+            status: status.to_owned(),
+            width: None,
+            height: None,
+            png: None,
+            error: None,
+            cached: false,
+            elapsed_ms: None,
+        };
+        let frames = vec![
+            frame(0, "succeeded"),
+            frame(1, "failed"),
+            frame(2, "pending"),
+            frame(3, "reused"),
+        ];
+        assert_eq!(resume_indices(&frames, "failed").unwrap(), vec![1]);
+        assert_eq!(resume_indices(&frames, "pending").unwrap(), vec![2]);
+        assert_eq!(resume_indices(&frames, "all").unwrap(), vec![0, 1, 2, 3]);
+        assert!(resume_indices(&frames, "unknown").is_err());
+        assert!(resume_indices(&[frame(0, "succeeded")], "failed").is_err());
+    }
+
+    #[test]
+    fn project_revision_changes_when_render_settings_change() {
+        let mut project = concat_project::Project::new();
+        let original = project_revision(&project).unwrap();
+        let width = project.active().video.width;
+        project.active_mut().video.width = width.saturating_add(1);
+        assert_ne!(original, project_revision(&project).unwrap());
+    }
+
+    #[test]
+    fn cancelled_waiters_do_not_acquire_or_leak_worker_slots() {
+        let limiter = Arc::new(WorkerLimiter {
+            active: Mutex::new(0), changed: Condvar::new(), maximum: 1,
+        });
+        let holder_cancel = AtomicBool::new(false);
+        let held = limiter.acquire(&holder_cancel).expect("first worker permit");
+        let waiter_cancel = Arc::new(AtomicBool::new(false));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let waiter_limiter = Arc::clone(&limiter);
+        let waiter_flag = Arc::clone(&waiter_cancel);
+        let waiter = thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            waiter_limiter.acquire(&waiter_flag).is_some()
+        });
+        started_rx.recv().unwrap();
+        waiter_cancel.store(true, Ordering::Release);
+        limiter.wake_all();
+        assert!(!waiter.join().unwrap());
+        assert_eq!(*limiter.active.lock().unwrap(), 1);
+        drop(held);
+        assert_eq!(*limiter.active.lock().unwrap(), 0);
     }
 
     #[test]
