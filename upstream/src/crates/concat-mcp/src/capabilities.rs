@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 use serde_json::{json, Map, Value};
 
-use crate::tools::{Action, Tool};
+use crate::tools::Action;
 
 const LIVE_HEADLESS: &[&str] = &["live", "headless"];
 const PROJECT_READ: &[&str] = &["live", "headless", "window"];
@@ -918,7 +918,7 @@ impl Entry {
             },
             "trackRestrictions": self.track_restrictions(),
             "acceptedModes": self.accepted_modes(),
-            "batchActions": if self.name == "batch_edit" { supported_batch_actions(mode) } else { NO_BATCH },
+            "batchActions": if self.name == "batch_edit" { supported_batch_actions(mode) } else { NO_BATCH.to_vec() },
             "batchOperationModes": if self.name == "batch_edit" {
                 collect_batch_operation_modes_for_mode(&self.schema, mode)
             } else {
@@ -939,7 +939,7 @@ impl Entry {
         })
     }
 
-    fn schema_extension(&self) -> Value {
+    fn schema_extension(&self, mode: &str) -> Value {
         let (batch_target_types, batch_target_scope, batch_execution_constraints) = self.batch_target_contract();
         json!({
             "registryVersion": 1,
@@ -964,7 +964,7 @@ impl Entry {
             },
             "trackRestrictions": self.track_restrictions(),
             "parameters": self.parameter_contract()["parameters"],
-            "batchActions": if self.name == "batch_edit" { supported_batch_actions(mode) } else { NO_BATCH },
+            "batchActions": if self.name == "batch_edit" { supported_batch_actions(mode) } else { NO_BATCH.to_vec() },
             "batchOperationCapabilities": if self.name == "batch_edit" {
                 collect_batch_operation_capabilities_for_mode(&self.schema, mode)
             } else {
@@ -1176,8 +1176,8 @@ impl Registry {
         Value::Object(result)
     }
 
-    pub fn schema_extension(&self, name: &str) -> Option<Value> {
-        self.entry(name).map(Entry::schema_extension)
+    pub fn schema_extension(&self, name: &str, mode: &str) -> Option<Value> {
+        self.entry(name).map(|entry| entry.schema_extension(mode))
     }
 }
 
