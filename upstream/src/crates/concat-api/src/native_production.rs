@@ -1084,6 +1084,59 @@ fn comparison_overlay_layers(columns:usize,aspect:f64)->Vec<Value>{
     }
     layers
 }
+fn scoreboard_overlay_layers(aspect:f64)->Vec<Value>{
+    let portrait=aspect<0.82;
+    let square=(0.82..=1.25).contains(&aspect);
+    let (panel_h,header_y,team_y,score_y,status_y,team_size,score_size)=if portrait{
+        (0.62,-0.205,-0.105,0.015,0.245,0.030,0.105)
+    }else if square{
+        (0.58,-0.205,-0.055,0.105,0.245,0.032,0.105)
+    }else{
+        (0.48,-0.155,-0.025,0.125,0.245,0.034,0.11)
+    };
+    let mut layers=vec![
+        overlay_document_rect("Scoreboard panel",0.88,panel_h,0.0,0.02,"#111923f2"),
+        overlay_document_rect("Scoreboard accent",0.80,0.008,0.0,header_y-0.055,"#d8b56d"),
+        overlay_document_text("FINAL • MATCHDAY",0.027,"#d8b56d",0.0,header_y,0.78),
+    ];
+    if portrait{
+        layers.push(overlay_document_text("HOME TEAM",team_size,"#c4ccd7",0.0,team_y,0.72));
+        layers.push(overlay_document_text("2",score_size,"#f5f2e9",-0.16,score_y,0.20));
+        layers.push(overlay_document_text("—",score_size*0.68,"#d8b56d",0.0,score_y,0.12));
+        layers.push(overlay_document_text("1",score_size,"#f5f2e9",0.16,score_y,0.20));
+        layers.push(overlay_document_text("AWAY TEAM",team_size,"#c4ccd7",0.0,0.125,0.72));
+    }else{
+        layers.push(overlay_document_text("HOME TEAM",team_size,"#c4ccd7",-0.25,team_y,0.34));
+        layers.push(overlay_document_text("AWAY TEAM",team_size,"#c4ccd7",0.25,team_y,0.34));
+        layers.push(overlay_document_text("2",score_size,"#f5f2e9",-0.13,score_y,0.18));
+        layers.push(overlay_document_text("—",score_size*0.68,"#d8b56d",0.0,score_y,0.12));
+        layers.push(overlay_document_text("1",score_size,"#f5f2e9",0.13,score_y,0.18));
+    }
+    layers.push(overlay_document_text("FULL TIME",0.024,"#aeb8c7",0.0,status_y,0.70));
+    layers
+}
+fn statistics_overlay_layers(aspect:f64)->Vec<Value>{
+    let portrait=aspect<0.82;
+    let square=(0.82..=1.25).contains(&aspect);
+    let (centres,panel_w,panel_h,value_size,label_size,value_y,label_y,accent_y,inner_w)=if portrait{
+        (vec![(0.0,-0.25),(0.0,0.0),(0.0,0.25)],0.84,0.205,0.060,0.021,-0.005,0.055,0.072,0.78)
+    }else if square{
+        (vec![(-0.32,0.03),(0.0,0.03),(0.32,0.03)],0.29,0.72,0.078,0.024,-0.005,0.19,0.25,0.26)
+    }else{
+        (vec![(-0.32,0.03),(0.0,0.03),(0.32,0.03)],0.29,0.60,0.078,0.024,-0.005,0.16,0.21,0.26)
+    };
+    let mut layers=vec![overlay_document_text("MATCH STATISTICS",0.036,"#f5f2e9",0.0,if portrait{-0.43}else{-0.40},0.92)];
+    let values=["62%","14","3"];
+    let labels=["POSSESSION","SHOTS","POINTS"];
+    for (index,(x,y)) in centres.iter().enumerate(){
+        layers.push(overlay_document_rect(&format!("Statistic panel {}",index+1),panel_w,panel_h,*x,*y,"#171d27ee"));
+        layers.push(overlay_document_rect(&format!("Statistic accent {}",index+1),panel_w*0.78,0.008,*x,*y-accent_y,"#d8b56d"));
+        layers.push(overlay_document_text(values[index],value_size,"#f5f2e9",*x,*y+value_y,inner_w));
+        layers.push(overlay_document_text(labels[index],label_size,"#d8b56d",*x,*y+label_y,inner_w));
+    }
+    layers
+}
+
 fn overlay_template_parameters(layers:&[Value])->Vec<Value>{
     layers.iter().enumerate().filter_map(|(index,layer)|{
         let fields:Vec<&str>=match layer["kind"].as_str()?{
@@ -1103,7 +1156,8 @@ pub fn overlay_catalogue(settings: bool) -> Value {
         ("minimal-quote", "Minimal Quote"), ("news-headline", "News Headline"),
         ("shape-highlight", "Marker Highlight"), ("shape-circle", "Circle Highlight"), ("shape-arrow", "Pointer Arrow"),
         ("shape-line", "Underline"), ("shape-callout", "Callout"),
-        ("comparison-two", "Two-Column Comparison"), ("comparison-three", "Three-Column Comparison")];
+        ("comparison-two", "Two-Column Comparison"), ("comparison-three", "Three-Column Comparison"),
+        ("scoreboard", "Scoreboard"), ("statistics-board", "Statistics Board")];
     json!(defs.iter().map(|(id,name)| {
         let tags: &[&str] = match *id {
             "newspaper" => &["editorial","quote","news","paper"],
@@ -1117,12 +1171,14 @@ pub fn overlay_catalogue(settings: bool) -> Value {
             "shape-callout" => &["callout","shape","label"],
             "comparison-two" => &["comparison","two-column","side-by-side","editorial"],
             "comparison-three" => &["comparison","three-column","side-by-side","editorial"],
+            "scoreboard" => &["sports","scoreboard","match","result"],
+            "statistics-board" => &["statistics","sports","metrics","data"],
             _ => &[],
         };
-        let category=if id.starts_with("shape-"){"Shapes"}else if id.starts_with("comparison-"){"Comparisons"}else{"Editorial"};
+        let category=if id.starts_with("shape-"){"Shapes"}else if id.starts_with("comparison-"){"Comparisons"}else if id=="scoreboard"||id=="statistics-board"{"Sports & Statistics"}else{"Editorial"};
         let mut row=json!({"id":id,"name":name,"family":"overlay","category":category,
             "tags":tags,"tool":"batch_edit","action":"overlay_add","editable":true});
-        if id.starts_with("comparison-"){
+        if id.starts_with("comparison-")||id=="scoreboard"||id=="statistics-board"{
             row["responsive"]=json!(true);
             row["responsiveLayouts"]=json!(["landscape","square","portrait"]);
         }
@@ -1142,6 +1198,8 @@ fn overlay_preset_layers_for_aspect(id:&str,aspect:f64)->Option<Vec<Value>>{
     match id{
         "comparison-two"=>return Some(comparison_overlay_layers(2,aspect)),
         "comparison-three"=>return Some(comparison_overlay_layers(3,aspect)),
+        "scoreboard"=>return Some(scoreboard_overlay_layers(aspect)),
+        "statistics-board"=>return Some(statistics_overlay_layers(aspect)),
         _=>{}
     }
     let rect=|name:&str,w:f64,h:f64,fill:&str,y:f64|json!({"kind":"shape","name":name,
@@ -3859,6 +3917,31 @@ mod tests{
             assert!(landscape_panels.iter().all(|panel|panel["width"].as_f64().unwrap()<0.5&&panel["height"].as_f64().unwrap()>0.5));
             assert!(portrait_panels.iter().all(|panel|panel["width"].as_f64().unwrap()>0.8&&panel["height"].as_f64().unwrap()<0.4));
         }
+    }
+
+    #[test]
+    fn scoreboard_and_statistics_templates_are_editable_and_responsive(){
+        use super::*;
+        let catalogue=overlay_catalogue(true);
+        for id in ["scoreboard","statistics-board"]{
+            let row=catalogue.as_array().unwrap().iter().find(|row|row["id"]==id).unwrap();
+            assert_eq!(row["editable"],true);
+            assert_eq!(row["responsive"],true);
+            assert_eq!(row["responsiveLayouts"],json!(["landscape","square","portrait"]));
+            let parameters=row["templateParameters"].as_array().unwrap();
+            assert!(parameters.iter().any(|parameter|parameter["fields"].as_array().is_some_and(|fields|
+                fields.iter().any(|field|field=="content"||field=="textStyle"||field=="fill"))));
+            for aspect in [16.0/9.0,1.0,9.0/16.0]{
+                let layers=overlay_preset_layers_for_aspect(id,aspect).unwrap();
+                assert!((1..=24).contains(&layers.len()));
+                assert!(layers.iter().any(|layer|layer["kind"]=="shape"));
+                assert!(layers.iter().any(|layer|layer["kind"]=="text"));
+            }
+        }
+        let portrait=overlay_preset_layers_for_aspect("scoreboard",9.0/16.0).unwrap();
+        let landscape=overlay_preset_layers_for_aspect("scoreboard",16.0/9.0).unwrap();
+        assert!(portrait.iter().any(|layer|layer["content"]=="HOME TEAM"&&layer["offsetX"]==0.0));
+        assert!(landscape.iter().any(|layer|layer["content"]=="HOME TEAM"&&layer["offsetX"]==-0.25));
     }
 
     #[test]
