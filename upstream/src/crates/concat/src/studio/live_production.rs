@@ -203,7 +203,7 @@ impl Studio {
     fn live_preset_catalogue(&self, args: &Value) -> Result<Reply, ApiError> {
         use serde_json::json;
         let fields = args.as_object().ok_or_else(|| invalid("Catalogue arguments must be an object"))?;
-        if fields.keys().any(|k| !matches!(k.as_str(), "path"|"family"|"query"|"collection"|"offset"|"limit"|"includeSettings")) {
+        if fields.keys().any(|k| !matches!(k.as_str(), "path"|"family"|"query"|"collection"|"availability"|"offset"|"limit"|"includeSettings")) {
             return Err(invalid("Unknown catalogue argument"));
         }
         let settings = match args.get("includeSettings") {
@@ -217,10 +217,11 @@ impl Studio {
             "editing-template" => {entries=concat_mcp::production::smart_templates::catalogue(&self.host.dirs.config,settings)?;},
             "project-style" => {entries=concat_host::templates::styles::catalogue(&self.host.dirs.config,settings).map_err(ApiError::failed)?;},
             "overlay-asset" => {
-                entries=concat_api::native_production::shared_overlay_asset_catalogue(&self.host.dirs.config)?.as_array().cloned().ok_or_else(||invalid("Missing PNG catalogue"))?;
+                let project_path=std::path::PathBuf::from(self.session.as_ref().map(|session|session.path()).ok_or_else(||refused("Project closed"))?);
+                entries=concat_api::native_production::project_overlay_asset_catalogue(&self.host.dirs.config,&project_path)?.as_array().cloned().ok_or_else(||invalid("Missing PNG catalogue"))?;
                 let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config)?;
                 for row in &mut entries{
-                    let favorite_id=row["id"].as_str().map(|id|format!("png:{id}"));
+                    let favorite_id=row["id"].as_str().map(|id|if row["mediaKind"]=="video"{format!("video:{id}")}else{format!("png:{id}")});
                     row["favorite"]=json!(favorite_id.as_ref().is_some_and(|id|lib.favourites.iter().any(|saved|saved==id)));
                 }
             },
@@ -311,15 +312,15 @@ impl Studio {
             },
             _ => return Err(invalid("Unknown preset family")),
         }
+        if args.get("availability").is_some()&&family!="overlay-asset"{return Err(invalid("Availability filtering applies only to overlay-asset catalogues"));}
         let mut collections=Vec::new();
         if matches!(family,"overlay"|"overlay-asset"){
             let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config)?;
             concat_mcp::production::overlay_library::decorate_catalogue(&mut entries,&lib,
                 if family=="overlay-asset"{"png:"}else{""});
             collections=concat_mcp::production::overlay_library::collection_catalogue(&lib);
-            if let Some(selected)=args["collection"].as_str(){
-                concat_mcp::production::overlay_library::filter_collection(&mut entries,&lib,family,selected)?;
-            }
+            if let Some(selected)=args["collection"].as_str(){concat_mcp::production::overlay_library::filter_collection(&mut entries,&lib,family,selected)?;}
+            if let Some(selected)=args["availability"].as_str(){concat_mcp::production::overlay_library::filter_availability(&mut entries,selected)?;}
         }else if args.get("collection").is_some(){
             return Err(invalid("Collections apply only to overlay and overlay-asset catalogues"));
         }
