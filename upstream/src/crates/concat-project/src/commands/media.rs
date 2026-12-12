@@ -14,7 +14,11 @@ fn add_media(
     item: NewMedia,
     provenance: Option<MediaProvenance>,
 ) -> Result<Outcome, CommandError> {
-    if let Some(existing) = project.media.iter_mut().find(|existing| existing.path == item.path) {
+    if let Some(existing) = project
+        .media
+        .iter_mut()
+        .find(|existing| existing.path == item.path)
+    {
         if existing.provenance.is_none() && provenance.is_some() {
             existing.provenance = provenance;
             return Ok(Outcome { created_id: None, applied: true });
@@ -55,7 +59,9 @@ pub(super) fn apply(
     match command {
         Command::AddMedia { item } => add_media(project, mint, item, None),
         Command::AddMediaWithProvenance { item, provenance } => {
-            provenance.validate().map_err(|reason| CommandError::UnsafeEdit { reason })?;
+            provenance
+                .validate()
+                .map_err(|reason| CommandError::UnsafeEdit { reason })?;
             add_media(project, mint, item, Some(provenance))
         }
 
