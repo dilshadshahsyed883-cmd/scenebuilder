@@ -1634,7 +1634,7 @@ fn snapshot_composition(project:&Project,target:&str,grouped:bool,typography:boo
                 let media=project.media_by_id(&c.media_id).filter(|m|m.kind==model::MediaKind::Image)
                     .ok_or_else(||refused("Overlay image source is missing"))?;
                 if media.placeholder{
-                    json!({"kind":"image","slot":{"id":media.id,"label":media.name}})
+                    json!({"kind":"image","slot":{"id":media.id.clone(),"label":media.name.clone()}})
                 }else{
                     let asset=save_portable_overlay_asset(config,std::path::Path::new(&media.path))?;
                     json!({"kind":"image","assetId":asset})
@@ -1644,7 +1644,7 @@ fn snapshot_composition(project:&Project,target:&str,grouped:bool,typography:boo
                 let media=project.media_by_id(&c.media_id).filter(|m|m.kind==model::MediaKind::Video)
                     .ok_or_else(||refused("Overlay video source is missing"))?;
                 if media.placeholder{
-                    json!({"kind":"video","slot":{"id":media.id,"label":media.name}})
+                    json!({"kind":"video","slot":{"id":media.id.clone(),"label":media.name.clone()}})
                 }else{
                     if c.source_start.abs()>1e-6||(c.speed-1.0).abs()>1e-6||c.speed_curve.is_some()||c.muted!=Some(true)||!c.filters.is_empty(){return Err(refused("Portable video overlays require a muted, unretimed clip starting at source zero"));}
                     let asset=save_portable_overlay_video(config,std::path::Path::new(&media.path))?;
@@ -3914,7 +3914,7 @@ pub trait NativeEditor {
                             width:media.width,height:media.height,frame_rate:media.frame_rate,
                             frame_rate_fraction:media.frame_rate_fraction.clone(),video_codec:media.video_codec.clone(),
                             audio_codec:media.audio_codec.clone(),has_audio:media.has_audio,audio_tracks:media.audio_tracks.clone(),
-                            origin:media.origin.clone(),color_space:media.color_space,
+                            origin:media.origin.clone(),color_space:media.color_space.clone(),
                         };
                         commands.push(Command::FillSlot{media_id:slot.id,item});
                     }else{
