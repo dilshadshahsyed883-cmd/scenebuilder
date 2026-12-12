@@ -1395,7 +1395,7 @@ export component ShelfGrid inherits Rectangle {
 component OverlayCardGrid inherits Rectangle {
     in property <[CatalogueEntryData]> entries;
     in property <bool> favourites-only: false;
-    callback picked(id:string,name:string,kind:int);
+    callback picked(id:string,name:string,kind:int,user-tags:string);
     property <length> gap: 8px;
     property <int> cols: root.favourites-only ? 2 : Math.max(1,Math.floor((root.width + root.gap) / (102px + root.gap)));
     property <length> card-w: (root.width - (root.cols - 1) * root.gap) / root.cols;
@@ -1412,8 +1412,8 @@ component OverlayCardGrid inherits Rectangle {
         favourite:item.favourite;
         selected:LibraryFocus.page==14 && LibraryFocus.selected-id==item.id;
         inspect-only:true;
-        inspected => { root.picked(item.id,item.name,item.group); }
-        applied => { root.picked(item.id,item.name,item.group); }
+        inspected => { root.picked(item.id,item.name,item.group,item.user_tags); }
+        applied => { root.picked(item.id,item.name,item.group,item.user_tags); }
         favourited(on) => { OverlayControls.library-edit("favorite",item.id,""); }
     }
 }
@@ -3450,7 +3450,12 @@ export component MediaPane inherits Rectangle {
                     OverlayCardGrid {
                         entries: OverlayControls.entries;
                         favourites-only: root.overlay-section == 3 || (root.typography-shelf && root.overlay-section == 5);
-                        picked(id,name,kind) => {
+                        picked(id,name,kind,user-tags) => {
+                            OverlayControls.selected-library-id = id;
+                            OverlayControls.tag-draft = user-tags;
+                            LibraryFocus.page = 14;
+                            LibraryFocus.selected-name = name;
+                            LibraryFocus.selected-id = id;
                             if kind == 1 {
                                 root.add-shape("overlay-favorite-" + id,name);
                             } else {
@@ -3458,13 +3463,16 @@ export component MediaPane inherits Rectangle {
                                 OverlayControls.preset-label = name;
                                 if kind == 2 { OverlayControls.choose-custom(id); }
                                 else { OverlayControls.selected-custom = ""; }
-                                LibraryFocus.page = 14;
-                                LibraryFocus.selected-name = name;
-                                LibraryFocus.selected-id = id;
                             }
                         }
                     }
                     if OverlayControls.entries.length == 0: Text { text: root.typography-shelf ? "No saved typography presets match this view." : "No overlays match this view."; color: Theme.fg-muted; wrap: word-wrap; }
+                    if !root.typography-shelf && OverlayControls.selected-library-id != "": VerticalLayout {
+                        spacing: 4px;
+                        Text { text: "Asset tags"; color: Theme.fg; }
+                        SearchField { text <=> OverlayControls.tag-draft; placeholder: "Comma-separated tags"; edited(value) => { OverlayControls.tag-draft = value; } }
+                        Button { label: "Save Tags"; clicked => { OverlayControls.library-edit("tags",OverlayControls.selected-library-id,OverlayControls.tag-draft); } }
+                    }
                     if root.overlay-section == 2: VerticalLayout {
                         spacing: 6px;
                         Text { text: root.typography-shelf ? "Saved editable typography presets" : "Saved editable overlay presets"; color: Theme.fg; }

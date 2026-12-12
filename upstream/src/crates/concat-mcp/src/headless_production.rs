@@ -46,6 +46,13 @@ impl State{
             let mut prefs=favorite_preferences(api);
             if family=="overlay"{let lib=production::overlay_library::load(&api.dirs().config)?;prefs["overlayFavourites"]=json!(lib.favourites);if let Some(rows)=entries.as_array_mut(){let custom=serde_json::to_value(&lib.templates).map_err(|e|ApiError::failed(e.to_string()))?;rows.extend(native_production::custom_overlay_catalogue(&custom,args["includeSettings"]==true));}}
             if let Some(rows)=entries.as_array_mut().filter(|_|family!="sfx"&&family!="editing-template"&&family!="project-style"){for row in rows{let key=match args["family"].as_str(){Some("animation")=>"physicsMotionFavourites",Some("canvas")=>"canvasPresetFavourites",Some("overlay")=>"overlayFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
+            if matches!(family,"overlay"|"overlay-asset"){
+                let lib=production::overlay_library::load(&api.dirs().config)?;
+                if let Some(rows)=entries.as_array_mut(){
+                    production::overlay_library::decorate_catalogue(rows,&lib,
+                        if family=="overlay-asset"{"png:"}else{""});
+                }
+            }
             if family=="animation" && args["includeSettings"]==true{
                 if let Some(rows)=entries.as_array_mut(){
                     for row in rows.iter_mut(){

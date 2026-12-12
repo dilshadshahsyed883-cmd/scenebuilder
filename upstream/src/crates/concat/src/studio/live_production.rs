@@ -94,7 +94,9 @@ fn catalogue_page(mut entries: Vec<Value>, args: &Value) -> Result<Value, ApiErr
     };
     if !query.is_empty() {
         entries.retain(|entry| ["id","name","family","category"].iter().any(|key|
-            entry[*key].as_str().is_some_and(|v| v.to_lowercase().contains(&query))));
+            entry[*key].as_str().is_some_and(|v| v.to_lowercase().contains(&query)))
+            || entry["tags"].as_array().is_some_and(|tags|tags.iter().filter_map(Value::as_str)
+                .any(|tag|tag.to_lowercase().contains(&query))));
     }
     let total = entries.len();
     let entries: Vec<_> = entries.into_iter().skip(offset).take(limit).collect();
@@ -307,6 +309,11 @@ impl Studio {
                 entries.extend(concat_api::caption_presets::list(&self.host.dirs.config)?.iter().map(|p|p.catalogue(settings)));
             },
             _ => return Err(invalid("Unknown preset family")),
+        }
+        if matches!(family,"overlay"|"overlay-asset"){
+            let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config)?;
+            concat_mcp::production::overlay_library::decorate_catalogue(&mut entries,&lib,
+                if family=="overlay-asset"{"png:"}else{""});
         }
         // Match Headless MCP: text-family favourites use the shared persisted
         // favourite IDs, including custom caption presets. Read only.
@@ -759,7 +766,7 @@ impl Studio {
         }
         if action=="overlay_preset_library"{
             if self.production_transaction{return Err(refused("Edit overlay library outside production batches"));}
-            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"name"|"groupId"|"typography"|"favorite"|"confirm"|"expectedRevision")){return Err(invalid("Unknown overlay library field"));}
+            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"name"|"groupId"|"typography"|"favorite"|"tags"|"confirm"|"expectedRevision")){return Err(invalid("Unknown overlay library field"));}
             if spec["confirm"]!=true{return Err(invalid("Confirm overlay library change"));}
             self.flush_commit();
             let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;

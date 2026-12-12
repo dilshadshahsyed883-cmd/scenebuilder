@@ -92,6 +92,9 @@ pub struct Preferences {
     /// Portable overlay recipes and starred stable library IDs.
     pub overlay_presets: BTreeMap<String,serde_json::Value>,
     pub overlay_favourites: Vec<String>,
+    /// Shared overlay-library metadata; persisted by overlay-library-v1.json, not settings.json.
+    #[serde(skip)]
+    pub overlay_asset_tags: BTreeMap<String,Vec<String>>,
     pub smart_templates: BTreeMap<String,serde_json::Value>,
     pub smart_template_favourites: Vec<String>,
     /// Optional defaults for NEW transition applications only; existing cuts
@@ -306,7 +309,9 @@ impl Preferences {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         if let Ok(lib)=concat_mcp::production::overlay_library::load(&dirs.config){
-            prefs.overlay_presets=lib.templates;prefs.overlay_favourites=lib.favourites;
+            prefs.overlay_presets=lib.templates;
+            prefs.overlay_favourites=lib.favourites;
+            prefs.overlay_asset_tags=lib.asset_tags;
         }
         prefs
     }

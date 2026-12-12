@@ -6,7 +6,12 @@
     "width": 512,
     "height": 256,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "paper",
+      "editorial",
+      "material"
+    ]
   },
   {
     "id": "masking-tape",
@@ -15,7 +20,12 @@
     "width": 384,
     "height": 192,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "paper",
+      "editorial",
+      "material"
+    ]
   },
   {
     "id": "brush-stroke",
@@ -24,7 +34,12 @@
     "width": 512,
     "height": 192,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "highlight",
+      "graphic",
+      "annotation"
+    ]
   },
   {
     "id": "handdrawn-arrow",
@@ -33,7 +48,12 @@
     "width": 384,
     "height": 256,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "highlight",
+      "graphic",
+      "annotation"
+    ]
   },
   {
     "id": "corner-frame",
@@ -42,7 +62,12 @@
     "width": 512,
     "height": 288,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "frame",
+      "border",
+      "composition"
+    ]
   },
   {
     "id": "soft-vignette",
@@ -51,7 +76,12 @@
     "width": 512,
     "height": 288,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "light",
+      "atmosphere",
+      "overlay"
+    ]
   },
   {
     "id": "marker-underline",
@@ -60,7 +90,12 @@
     "width": 512,
     "height": 128,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "highlight",
+      "graphic",
+      "annotation"
+    ]
   },
   {
     "id": "highlight-circle",
@@ -69,7 +104,12 @@
     "width": 384,
     "height": 256,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "highlight",
+      "graphic",
+      "annotation"
+    ]
   },
   {
     "id": "film-frame",
@@ -78,7 +118,12 @@
     "width": 512,
     "height": 288,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "frame",
+      "border",
+      "composition"
+    ]
   },
   {
     "id": "dust-grain",
@@ -87,7 +132,12 @@
     "width": 384,
     "height": 216,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "texture",
+      "surface",
+      "film"
+    ]
   },
   {
     "id": "film-scratches",
@@ -96,7 +146,12 @@
     "width": 384,
     "height": 216,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "texture",
+      "surface",
+      "film"
+    ]
   },
   {
     "id": "warm-glow",
@@ -105,7 +160,12 @@
     "width": 384,
     "height": 216,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "light",
+      "atmosphere",
+      "overlay"
+    ]
   },
   {
     "id": "kraft-paper",
@@ -114,7 +174,12 @@
     "width": 1440,
     "height": 640,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "paper",
+      "editorial",
+      "material"
+    ]
   },
   {
     "id": "white-paper-strip",
@@ -123,7 +188,12 @@
     "width": 1440,
     "height": 640,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "paper",
+      "editorial",
+      "material"
+    ]
   },
   {
     "id": "notebook-paper",
@@ -132,7 +202,12 @@
     "width": 1440,
     "height": 640,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "paper",
+      "editorial",
+      "material"
+    ]
   },
   {
     "id": "washi-tape",
@@ -141,7 +216,12 @@
     "width": 1440,
     "height": 420,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "paper",
+      "editorial",
+      "material"
+    ]
   },
   {
     "id": "black-paper-rip",
@@ -150,7 +230,12 @@
     "width": 1440,
     "height": 640,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "paper",
+      "editorial",
+      "material"
+    ]
   },
   {
     "id": "receipt-paper",
@@ -159,7 +244,12 @@
     "width": 1440,
     "height": 640,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "paper",
+      "editorial",
+      "material"
+    ]
   },
   {
     "id": "curved-arrow",
@@ -168,7 +258,12 @@
     "width": 1280,
     "height": 720,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "highlight",
+      "graphic",
+      "annotation"
+    ]
   },
   {
     "id": "double-arrow",
@@ -177,7 +272,12 @@
     "width": 1280,
     "height": 720,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "highlight",
+      "graphic",
+      "annotation"
+    ]
   },
   {
     "id": "dashed-circle",
@@ -186,7 +286,12 @@
     "width": 1280,
     "height": 720,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "highlight",
+      "graphic",
+      "annotation"
+    ]
   },
   {
     "id": "focus-rectangle",
@@ -195,7 +300,12 @@
     "width": 1280,
     "height": 720,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "highlight",
+      "graphic",
+      "annotation"
+    ]
   },
   {
     "id": "check-mark",
@@ -204,7 +314,12 @@
     "width": 1280,
     "height": 720,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "highlight",
+      "graphic",
+      "annotation"
+    ]
   },
   {
     "id": "crosshair-target",
@@ -213,7 +328,12 @@
     "width": 1280,
     "height": 720,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "highlight",
+      "graphic",
+      "annotation"
+    ]
   },
   {
     "id": "dry-brush",
@@ -222,7 +342,12 @@
     "width": 1440,
     "height": 480,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "highlight",
+      "graphic",
+      "annotation"
+    ]
   },
   {
     "id": "ink-swipe",
@@ -231,7 +356,12 @@
     "width": 1440,
     "height": 480,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "highlight",
+      "graphic",
+      "annotation"
+    ]
   },
   {
     "id": "red-paint-streak",
@@ -240,7 +370,12 @@
     "width": 1440,
     "height": 480,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "highlight",
+      "graphic",
+      "annotation"
+    ]
   },
   {
     "id": "highlighter-strip",
@@ -249,7 +384,12 @@
     "width": 1440,
     "height": 480,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "highlight",
+      "graphic",
+      "annotation"
+    ]
   },
   {
     "id": "chalk-underline",
@@ -258,7 +398,12 @@
     "width": 1440,
     "height": 480,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "highlight",
+      "graphic",
+      "annotation"
+    ]
   },
   {
     "id": "double-underline",
@@ -267,7 +412,12 @@
     "width": 1440,
     "height": 480,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "highlight",
+      "graphic",
+      "annotation"
+    ]
   },
   {
     "id": "diagonal-swipe",
@@ -276,7 +426,12 @@
     "width": 1440,
     "height": 480,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "highlight",
+      "graphic",
+      "annotation"
+    ]
   },
   {
     "id": "letterbox-frame",
@@ -285,7 +440,12 @@
     "width": 1920,
     "height": 1080,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "frame",
+      "border",
+      "composition"
+    ]
   },
   {
     "id": "thin-white-border",
@@ -294,7 +454,12 @@
     "width": 1920,
     "height": 1080,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "frame",
+      "border",
+      "composition"
+    ]
   },
   {
     "id": "viewfinder-frame",
@@ -303,7 +468,12 @@
     "width": 1920,
     "height": 1080,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "frame",
+      "border",
+      "composition"
+    ]
   },
   {
     "id": "instant-photo-frame",
@@ -312,7 +482,12 @@
     "width": 1920,
     "height": 1080,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "frame",
+      "border",
+      "composition"
+    ]
   },
   {
     "id": "amber-light-leak",
@@ -321,7 +496,12 @@
     "width": 1920,
     "height": 1080,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "light",
+      "atmosphere",
+      "overlay"
+    ]
   },
   {
     "id": "blue-light-leak",
@@ -330,7 +510,12 @@
     "width": 1920,
     "height": 1080,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "light",
+      "atmosphere",
+      "overlay"
+    ]
   },
   {
     "id": "prism-flare",
@@ -339,7 +524,12 @@
     "width": 1920,
     "height": 1080,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "light",
+      "atmosphere",
+      "overlay"
+    ]
   },
   {
     "id": "soft-spotlight",
@@ -348,7 +538,12 @@
     "width": 1920,
     "height": 1080,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "light",
+      "atmosphere",
+      "overlay"
+    ]
   },
   {
     "id": "fine-film-grain",
@@ -357,7 +552,12 @@
     "width": 1920,
     "height": 1080,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "texture",
+      "surface",
+      "film"
+    ]
   },
   {
     "id": "heavy-film-grain",
@@ -366,7 +566,12 @@
     "width": 1920,
     "height": 1080,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "texture",
+      "surface",
+      "film"
+    ]
   },
   {
     "id": "floating-dust",
@@ -375,7 +580,12 @@
     "width": 1920,
     "height": 1080,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "texture",
+      "surface",
+      "film"
+    ]
   },
   {
     "id": "vertical-film-wear",
@@ -384,7 +594,12 @@
     "width": 1920,
     "height": 1080,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "texture",
+      "surface",
+      "film"
+    ]
   },
   {
     "id": "grunge-edges",
@@ -393,7 +608,12 @@
     "width": 1920,
     "height": 1080,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "texture",
+      "surface",
+      "film"
+    ]
   },
   {
     "id": "paper-fibers",
@@ -402,7 +622,12 @@
     "width": 1920,
     "height": 1080,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "texture",
+      "surface",
+      "film"
+    ]
   },
   {
     "id": "ink-splatter",
@@ -411,7 +636,12 @@
     "width": 1920,
     "height": 1080,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "texture",
+      "surface",
+      "film"
+    ]
   },
   {
     "id": "distressed-speckles",
@@ -420,7 +650,12 @@
     "width": 1920,
     "height": 1080,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "texture",
+      "surface",
+      "film"
+    ]
   },
   {
     "id": "cracked-surface",
@@ -429,7 +664,12 @@
     "width": 1920,
     "height": 1080,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "texture",
+      "surface",
+      "film"
+    ]
   },
   {
     "id": "smudged-corners",
@@ -438,7 +678,12 @@
     "width": 1920,
     "height": 1080,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "texture",
+      "surface",
+      "film"
+    ]
   },
   {
     "id": "starburst-badge",
@@ -447,7 +692,12 @@
     "width": 1280,
     "height": 720,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "shape",
+      "graphic",
+      "decoration"
+    ]
   },
   {
     "id": "speech-bubble",
@@ -456,7 +706,12 @@
     "width": 1280,
     "height": 720,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "shape",
+      "graphic",
+      "decoration"
+    ]
   },
   {
     "id": "comic-burst",
@@ -465,7 +720,12 @@
     "width": 1280,
     "height": 720,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "shape",
+      "graphic",
+      "decoration"
+    ]
   },
   {
     "id": "map-pin",
@@ -474,7 +734,12 @@
     "width": 1280,
     "height": 720,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "shape",
+      "graphic",
+      "decoration"
+    ]
   },
   {
     "id": "sparkle-cluster",
@@ -483,7 +748,12 @@
     "width": 1280,
     "height": 720,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "shape",
+      "graphic",
+      "decoration"
+    ]
   },
   {
     "id": "ribbon-banner",
@@ -492,7 +762,12 @@
     "width": 1280,
     "height": 720,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "shape",
+      "graphic",
+      "decoration"
+    ]
   },
   {
     "id": "rating-stars",
@@ -501,6 +776,11 @@
     "width": 1280,
     "height": 720,
     "license": "CC0-1.0",
-    "origin": "Original procedural artwork"
+    "origin": "Original procedural artwork",
+    "tags": [
+      "shape",
+      "graphic",
+      "decoration"
+    ]
   }
 ]
