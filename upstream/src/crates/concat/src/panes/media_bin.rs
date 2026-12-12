@@ -398,7 +398,10 @@ impl MediaBin {
             provenance.map(|record| record.recorded.content_sha256.as_str()),
             supplied.and_then(|claims| claims.source_uri.as_deref()),
             supplied.and_then(|claims| claims.capture_time.as_deref()),
-        ].into_iter().flatten().any(|value| value.to_lowercase().contains(&needle))
+        ]
+        .into_iter()
+        .flatten()
+        .any(|value| value.to_lowercase().contains(&needle))
     }
 
     /// A click: the one card, or toggled into what is held.
@@ -446,7 +449,9 @@ impl MediaBin {
         let mut visible: Vec<&MediaItem> = project
             .media
             .iter()
-            .filter(|item| Self::shows(self.filter, item) && Self::matches_query(&self.query, item))
+            .filter(|item| {
+                Self::shows(self.filter, item) && Self::matches_query(&self.query, item)
+            })
             .collect();
         match self.sort {
             // Added: the import order, as the document keeps it.
@@ -600,12 +605,13 @@ mod tests {
             },
         });
         let mut bin = MediaBin::default();
+        let hash_query = "a".repeat(64);
         for query in [
             "stadium-final.png",
             "/imports/football",
             "archive.example",
             "2026-12-12T04:00",
-            &"a".repeat(64),
+            hash_query.as_str(),
         ] {
             bin.query = query.to_owned();
             let ids: Vec<&str> = bin.visible(&project).iter().map(|item| item.id.as_str()).collect();
