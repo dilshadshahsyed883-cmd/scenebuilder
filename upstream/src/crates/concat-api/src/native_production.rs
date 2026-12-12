@@ -4313,6 +4313,11 @@ mod tests{
     fn built_in_documentary_templates_publish_their_image_and_video_slots(){
         use super::*;
         let catalogue=overlay_catalogue(true);
+        let group_schema=overlay_group_schema();
+        let editable_fields=group_schema["properties"]["parameters"]["items"]["properties"]["field"]["enum"].as_array().unwrap();
+        for field in ["scale","offsetX","offsetY","rotation"]{
+            assert!(editable_fields.iter().any(|value|value==field),"overlay_group schema is missing {field}");
+        }
         let expected=[
             ("comparison-two",2usize,"image"),("comparison-three",3,"image"),
             ("scoreboard",2,"image"),("statistics-board",3,"image"),("story-panels",3,"image"),
