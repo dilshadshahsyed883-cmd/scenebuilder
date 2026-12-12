@@ -49,9 +49,10 @@ same curve without changing existing linear projects. The Scene Builder MCP
 `clip_update` tool exposes this as `patch.transitionIn.timing`, with the same
 six values listed above.
 
-The hybrid CUDA worker now has opt-in, shutter-angle/sample-based temporal accumulation.
-Real CUDA execution and desktop-preview parity remain unverified; cut-relative overlay
-placement is still a separate implementation gap.
+The hybrid CUDA worker and desktop WGPU monitor preview now have opt-in,
+shutter-angle/sample-based temporal accumulation. Real CUDA execution and visual
+preview/export parity remain unverified; cut-relative overlay placement is still a
+separate implementation gap.
 
 ### Transition-wide temporal shutter
 
@@ -88,9 +89,10 @@ so each affected render scope needs at most three distinct timeline-frame surfac
 sample. The effect is disabled by default. It applies to the complete owning render scope;
 simultaneous transitions in that scope share the strongest active shutter setting.
 
-Source implementation and regression tests are committed, but tests/builds have not been
-executed under the repository's verification rules. Real NVIDIA execution and desktop
-preview/export parity are still pending acceptance.
+The hybrid CUDA worker and desktop WGPU monitor preview source implementations and
+regression tests are committed, but tests/builds have not been executed under the
+repository's verification rules. Real NVIDIA execution, visual preview acceptance and
+final local WGPU export parity are still pending.
 
 ## 2. Clip effects
 
