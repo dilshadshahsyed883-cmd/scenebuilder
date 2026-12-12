@@ -2052,7 +2052,7 @@ mod tests {
             ("c_builder_headless_inspect", json!({})),
             (
                 "c_builder_headless_generate",
-                json!({"expectedRevision":"r","introSeconds":5,"introVideoIds":[0],"confirm":true}),
+                json!({"expectedRevision":"0".repeat(64),"introSeconds":5,"introVideoIds":[0],"confirm":true}),
             ),
             ("c_builder_status", json!({})),
             (
@@ -2082,6 +2082,10 @@ mod tests {
                 json!({ "path": "/tmp/Cut", "video": { "width": 1920, "height": 1080, "rateNum": 30000, "rateDen": 1001 } }),
             ),
             ("media_probe", json!({ "path": "/tmp/a.mp4" })),
+            (
+                "media_visual_previews",
+                json!({"paths":["/tmp/a.mp4"],"framesPerVideo":6,"height":160}),
+            ),
             (
                 "media_import",
                 json!({ "path": "/tmp/Cut", "file": "/tmp/a.mp4", "copyToProject": true }),
@@ -2476,6 +2480,14 @@ mod tests {
                 }
                 Action::PreviewFrame => request("preview.frame", sample.clone()),
                 Action::PreviewFramesStatus => request("preview.frames.status", sample.clone()),
+                Action::MediaVisualPreviews => request(
+                    "media.filmstrip",
+                    json!({
+                        "path": sample["paths"][0],
+                        "count": sample["framesPerVideo"].as_u64().unwrap_or(6),
+                        "height": sample["height"].as_u64().unwrap_or(160),
+                    }),
+                ),
                 Action::PreviewFrames => {
                     let batch = preview_frame_samples(&sample).expect("valid frame sample");
                     Ok(Request::PreviewFramesStart {
