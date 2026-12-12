@@ -964,6 +964,43 @@ pub fn framing_scale(
     Some(scale.clamp(ranges::MIN_SCALE, ranges::MAX_SCALE))
 }
 
+/// The clip placement offset that brings a point of the cropped picture
+/// to the centre of the output frame after scale and clockwise rotation.
+/// Focal coordinates are fractions of the visible, post-crop picture.
+pub fn framing_focal_offset(
+    picture: (f64, f64),
+    frame: (u32, u32),
+    scale: f64,
+    rotation: f64,
+    focal: (f64, f64),
+) -> Option<(f64, f64)> {
+    let (picture_width,picture_height)=(picture.0 as f32,picture.1 as f32);
+    let (frame_width,frame_height)=(frame.0 as f32,frame.1 as f32);
+    let (scale,rotation)=(scale as f32,rotation as f32);
+    let (focal_x,focal_y)=(focal.0 as f32,focal.1 as f32);
+    if !(picture_width.is_finite()&&picture_height.is_finite()
+        &&frame_width>0.0&&frame_height>0.0
+        &&picture_width>0.0&&picture_height>0.0
+        &&scale.is_finite()&&scale>0.0&&rotation.is_finite()
+        &&focal_x.is_finite()&&(0.0..=1.0).contains(&focal_x)
+        &&focal_y.is_finite()&&(0.0..=1.0).contains(&focal_y)) {
+        return None;
+    }
+    // Match Geometry::of: contain-fit the cropped source and round the
+    // fitted dimensions to whole pixels before applying the clip transform.
+    let fit=(frame_width/picture_width).min(frame_height/picture_height);
+    let fitted_width=(picture_width*fit).round().max(1.0);
+    let fitted_height=(picture_height*fit).round().max(1.0);
+    let dx=(focal_x-0.5)*fitted_width*scale;
+    let dy=(focal_y-0.5)*fitted_height*scale;
+    let (sin,cos)=rotation.to_radians().sin_cos();
+    // Invert the point's rotated displacement: offsets move the whole
+    // picture in output-frame fractions, positive right and down.
+    let offset_x=-(dx*cos-dy*sin)/frame_width;
+    let offset_y=-(dx*sin+dy*cos)/frame_height;
+    (offset_x.is_finite()&&offset_y.is_finite()).then_some((f64::from(offset_x),f64::from(offset_y)))
+}
+
 /// Which shape a clip's mask keeps. The names are written into project
 /// files, so they are stable for ever.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -3258,5 +3295,34 @@ impl Timeline {
             .iter()
             .map(|clip| clip.start + clip.duration)
             .fold(0.0, f64::max)
+    }
+}
+
+#[cfg(test)]
+mod framing_focal_tests {
+    use super::*;
+
+    #[test]
+    fn centre_focal_point_resets_offsets_for_portrait_and_landscape() {
+        for (picture,frame) in [((1920.0,1080.0),(1080,1920)),((1080.0,1920.0),(1920,1080))] {
+            let offset=framing_focal_offset(picture,frame,1.25,0.0,(0.5,0.5)).unwrap();
+            assert_eq!(offset,(0.0,0.0));
+        }
+    }
+
+    #[test]
+    fn focal_point_offset_is_inverse_rotated_and_preserves_picture_aspect() {
+        let offset=framing_focal_offset((1920.0,1080.0),(1080,1920),2.0,90.0,(1.0,0.5)).unwrap();
+        assert!(offset.0.abs()<0.000001);
+        assert!(offset.1<0.0);
+        let left=framing_focal_offset((1920.0,1080.0),(1920,1080),1.0,0.0,(0.0,0.5)).unwrap();
+        assert!(left.0>0.0);
+        assert_eq!(left.1,0.0);
+    }
+
+    #[test]
+    fn focal_point_rejects_invalid_geometry() {
+        assert!(framing_focal_offset((0.0,1080.0),(1920,1080),1.0,0.0,(0.5,0.5)).is_none());
+        assert!(framing_focal_offset((1920.0,1080.0),(1920,1080),1.0,0.0,(1.1,0.5)).is_none());
     }
 }
