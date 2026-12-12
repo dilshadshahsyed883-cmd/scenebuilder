@@ -77,6 +77,10 @@ impl Backend for SharedBuilder{
                 let action=spec["action"].as_str().expect("matched ZIP action").to_owned();
                 self.zip_action(&path,&action,spec)
             },
+            Request::MediaFilmstrip{path,count,height}=>{
+                let checked=self.allowed_path(std::path::Path::new(&path))?;
+                self.inner.call(Request::MediaFilmstrip{path:checked.to_string_lossy().into_owned(),count,height})
+            },
             Request::LiveInspect{path,action,args} if path=="c-builder-shared"&&action=="c_builder_headless_inspect"=>self.inspect(args),
             Request::LiveBulk{path,spec} if path=="c-builder-shared"&&spec["action"]=="c_builder_headless_generate"=>self.generate(spec),
             Request::LiveInspect{path,action,args} if matches!(action.as_str(),"narration_status"|"narration_read"|"narration_normalization_preview")=>self.local_narration(&path,&action,args),

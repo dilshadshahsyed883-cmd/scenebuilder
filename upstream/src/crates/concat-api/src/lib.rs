@@ -532,6 +532,33 @@ impl Api {
             Request::MediaProbe { path } => {
                 Ok(Reply::Media(media::probe(&path).map_err(ApiError::failed)?))
             }
+            Request::MediaFilmstrip { path, count, height } => {
+                if !(2..=12).contains(&count) || !(64..=240).contains(&height) {
+                    return Err(ApiError::invalid("Filmstrip count must be 2–12 and height 64–240"));
+                }
+                let summary = media::probe(&path).map_err(ApiError::failed)?;
+                let frame = match summary.kind {
+                    concat_project::model::MediaKind::Image => {
+                        let video = summary.video.as_ref()
+                            .ok_or_else(|| ApiError::failed("Image has no decodable picture stream"))?;
+                        let max_side = height.saturating_mul(2);
+                        let width = if video.width >= video.height {
+                            max_side
+                        } else {
+                            ((f64::from(max_side) * f64::from(video.width) / f64::from(video.height)).round() as u32)
+                                .max(2) & !1
+                        };
+                        media::still_at(&path, 0.0, width).map_err(ApiError::failed)?
+                    }
+                    concat_project::model::MediaKind::Video => {
+                        media::filmstrip(&path, count, height).map_err(ApiError::failed)?
+                    }
+                    concat_project::model::MediaKind::Audio => {
+                        return Err(ApiError::invalid("Visual previews support images and videos, not audio"));
+                    }
+                };
+                Ok(Reply::Picture(picture_from_pixels(frame.width(), frame.height(), frame.pixels())?))
+            }
             Request::MediaImport { path, file, copy_to_project, provenance } => {
                 let updated = self.import_with_provenance(&path, &file, copy_to_project, provenance)?;
                 self.preview_jobs.invalidate(self.session(&path)?)?;
