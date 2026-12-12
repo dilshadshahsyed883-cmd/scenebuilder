@@ -706,9 +706,9 @@ impl Entry {
                 "eligibleTargets": "Explicit editable caption text clips."
             }),
             "caption_preset_library" => json!({
-                "visibleTracksRequired": true,
-                "unlockedTracksRequired": true,
-                "condition": "Visible/unlocked track checks apply only to mode=apply; save/update reads an explicit source clip and does not edit the timeline."
+                "visibleTracksRequiredForApply": true,
+                "unlockedTracksRequiredForApply": true,
+                "condition": "Track checks apply only to mode=apply; save/update reads an explicit source clip and does not edit the timeline."
             }),
             "overlay_gradient_edit" => json!({
                 "visibleTracksRequired": true,
@@ -716,9 +716,9 @@ impl Entry {
                 "eligibleTargets": "One exact editable overlay image clip."
             }),
             "overlay_preset_library" => json!({
-                "visibleTracksRequired": true,
-                "unlockedTracksRequired": true,
-                "condition": "Required when save/update reads an explicit group; other modes are library-only."
+                "visibleTracksRequiredForSaveOrUpdate": true,
+                "unlockedTracksRequiredForSaveOrUpdate": true,
+                "condition": "Track checks apply when save/update reads an explicit group; other modes are library-only."
             }),
             "batch_edit" => json!({
                 "scope": "per_operation",
