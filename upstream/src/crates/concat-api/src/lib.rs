@@ -55,7 +55,7 @@ use concat_host::stabilize::{StabilizeRequest, Stabilizers};
 use concat_host::templates::{self, SlotFill};
 use concat_host::{ProjectInfo, Session, Titles, lock, media, projects};
 use concat_project::Command;
-use concat_project::model::VideoSettings;
+use concat_project::model::{MediaKind, MediaProvenanceInput, VideoSettings};
 
 pub use message::{
     API_VERSION, ApiError, Dirs, Done, ErrorCode, Event, ExportSpec, Fill, JobState, JobStatus,
@@ -505,7 +505,8 @@ impl Api {
             Request::MediaProbe { path } => {
                 Ok(Reply::Media(media::probe(&path).map_err(ApiError::failed)?))
             }
-            Request::MediaImport { path, file, copy_to_project } => view(self.import(&path, &file, copy_to_project)?),
+            Request::MediaImport { path, file, copy_to_project, provenance } =>
+                view(self.import_with_provenance(&path, &file, copy_to_project, provenance)?),
             Request::CatalogueList { kind } => Ok(Reply::Packages(catalogue(kind.as_deref())?)),
             Request::TemplateList => Ok(Reply::Templates(templates::list(&self.dirs.config))),
             Request::TemplateInstantiate {
@@ -732,6 +733,17 @@ impl Api {
     /// [`Request::MediaImport`]: probe, optionally copy into the project,
     /// then add the exact copied file to the media bin.
     pub fn import(&mut self, path: &str, file: &str, copy_to_project: bool) -> Result<EditorView, ApiError> {
+        self.import_with_provenance(path, file, copy_to_project, None)
+    }
+
+    /// Imports media while preserving optional caller-supplied provenance claims.
+    pub fn import_with_provenance(
+        &mut self,
+        path: &str,
+        file: &str,
+        copy_to_project: bool,
+        supplied: Option<MediaProvenanceInput>,
+    ) -> Result<EditorView, ApiError> {
         self.writable(path)?;
         self.session(path)?;
         let source_path = std::path::Path::new(file).canonicalize()
@@ -746,11 +758,13 @@ impl Api {
             let _ = std::fs::remove_file(destination);
         };
         let mut copied: Option<(PathBuf, bool)> = None;
+        let mut content_sha256: Option<String> = None;
         let mut item = if copy_to_project {
             let copied_media = media::copy_to_project(&project_root, source_text)
                 .map_err(ApiError::failed)?;
             let destination = copied_media.path;
             let created = copied_media.created_file;
+            content_sha256 = Some(copied_media.sha256);
             let destination_text = match destination.to_str() {
                 Some(path) => path,
                 None => {
@@ -771,7 +785,34 @@ impl Api {
             source.to_new_media()
         };
         item.name = display_name;
-        let result = self.apply(path, Command::AddMedia { item });
+        let needs_provenance = item.kind == MediaKind::Image
+            || supplied.as_ref().is_some_and(|input| input.source_uri.is_some() || input.capture_time.is_some());
+        let provenance = if needs_provenance {
+            let digest = match content_sha256 {
+                Some(digest) => digest,
+                None => match media::sha256_file(&source_path) {
+                    Ok(digest) => digest,
+                    Err(error) => {
+                        if let Some((destination, true)) = &copied { cleanup_copy(destination); }
+                        return Err(ApiError::failed(error));
+                    }
+                },
+            };
+            match media::make_provenance(&source_path, &digest, supplied) {
+                Ok(provenance) => Some(provenance),
+                Err(error) => {
+                    if let Some((destination, true)) = &copied { cleanup_copy(destination); }
+                    return Err(ApiError::failed(error));
+                }
+            }
+        } else {
+            None
+        };
+        let command = match provenance {
+            Some(provenance) => Command::AddMediaWithProvenance { item, provenance },
+            None => Command::AddMedia { item },
+        };
+        let result = self.apply(path, command);
         if result.is_err() {
             if let Some((destination, true)) = copied {
                 cleanup_copy(&destination);
@@ -1471,9 +1512,23 @@ mod tests {
             path: path.clone(),
             file: source.to_string_lossy().into_owned(),
             copy_to_project: true,
+            provenance: Some(MediaProvenanceInput {
+                source_uri: Some("https://example.test/archive/screenshot-01".into()),
+                capture_time: Some("2026-12-12T04:00:00Z".into()),
+            }),
         }));
         let _ = view(reply);
-        let saved_path = api.session(&path).expect("open project").document()["media"][0]["path"]
+        let initial_document = api.session(&path).expect("open project").document();
+        let saved_provenance = initial_document["media"][0]["provenance"].clone();
+        assert_eq!(saved_provenance["supplied"]["sourceUri"], "https://example.test/archive/screenshot-01");
+        assert_eq!(saved_provenance["supplied"]["captureTime"], "2026-12-12T04:00:00Z");
+        assert_eq!(saved_provenance["recorded"]["sourcePath"].as_str(),
+            Some(source.canonicalize().unwrap().to_str().unwrap()));
+        assert_eq!(saved_provenance["recorded"]["originalFilename"], "screenshot.png");
+        assert_eq!(saved_provenance["recorded"]["contentSha256"].as_str(),
+            Some(concat_host::media::sha256_file(&source).unwrap().as_str()));
+        assert!(saved_provenance["recorded"]["importedAtUnixMs"].as_u64().unwrap_or(0) > 0);
+        let saved_path = initial_document["media"][0]["path"]
             .as_str().expect("media path").to_owned();
         assert!(saved_path.starts_with("media/"));
         assert_eq!(
@@ -1487,10 +1542,9 @@ mod tests {
         std::fs::rename(&path, &moved).expect("moves complete project folder");
         let moved_path = moved.to_string_lossy().into_owned();
         ok(api.dispatch(Request::ProjectOpen { path: moved_path.clone() }));
-        assert_eq!(
-            api.session(&moved_path).expect("reopened moved project").document()["media"][0]["path"].as_str(),
-            Some(saved_path.as_str())
-        );
+        let reopened_document = api.session(&moved_path).expect("reopened moved project").document();
+        assert_eq!(reopened_document["media"][0]["path"].as_str(), Some(saved_path.as_str()));
+        assert_eq!(reopened_document["media"][0]["provenance"], saved_provenance);
         let moved_media = moved.join(&saved_path);
         assert!(moved_media.is_file());
         assert_eq!(std::fs::read(&moved_media).expect("reads moved project media").as_slice(), bytes);
@@ -1509,6 +1563,7 @@ mod tests {
             path: path.clone(),
             file: source.to_string_lossy().into_owned(),
             copy_to_project: true,
+            provenance: None,
         }));
         assert!(!std::path::Path::new(&path).join("media").exists());
         assert_eq!(std::fs::read(&source).expect("source remains").as_slice(), bytes);
@@ -1527,6 +1582,7 @@ mod tests {
             path: path.clone(),
             file: source.to_string_lossy().into_owned(),
             copy_to_project: true,
+            provenance: None,
         }));
         assert_eq!(error.code, ErrorCode::NotOpen);
         assert!(!std::path::Path::new(&path).join("media").exists());
