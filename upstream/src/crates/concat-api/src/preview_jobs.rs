@@ -7,8 +7,8 @@
 //! Workers never read a mutable Session. The monitor clone shares its reader
 //! pool and plan cache, while a process-wide-per-manager limiter bounds work.
 
-use std::collections::{BTreeSet, HashMap};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -202,7 +202,9 @@ impl WorkerLimiter {
     fn acquire(self: &Arc<Self>, cancel: &AtomicBool) -> Option<WorkerPermit> {
         let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
         while *active >= self.maximum && !cancel.load(Ordering::Acquire) {
-            let waited = self.changed.wait_timeout(active, Duration::from_millis(100));
+            let waited = self
+                .changed
+                .wait_timeout(active, Duration::from_millis(100));
             active = match waited {
                 Ok((guard, _)) => guard,
                 Err(poisoned) => poisoned.into_inner().0,
@@ -238,8 +240,12 @@ impl Drop for WorkerPermit {
 impl FrameCache {
     fn prune(&mut self) {
         let now = Instant::now();
-        let expired: Vec<CacheKey> = self.entries.iter()
-            .filter_map(|(key, entry)| (now.duration_since(entry.used) > CACHE_TTL).then_some(key.clone()))
+        let expired: Vec<CacheKey> = self
+            .entries
+            .iter()
+            .filter_map(|(key, entry)| {
+                (now.duration_since(entry.used) > CACHE_TTL).then_some(key.clone())
+            })
             .collect();
         for key in expired {
             if let Some(entry) = self.entries.remove(&key) {
@@ -267,7 +273,9 @@ impl FrameCache {
         while self.bytes.saturating_add(bytes) > CACHE_MAX_BYTES
             || self.entries.len() >= CACHE_MAX_ENTRIES
         {
-            let oldest = self.entries.iter()
+            let oldest = self
+                .entries
+                .iter()
                 .min_by_key(|(_, entry)| entry.used)
                 .map(|(key, _)| key.clone());
             let Some(oldest) = oldest else { break };
@@ -277,15 +285,25 @@ impl FrameCache {
         }
         self.bytes = self.bytes.saturating_add(bytes);
         self.peak_bytes = self.peak_bytes.max(self.bytes);
-        self.entries.insert(key, CacheEntry {
-            png, width, height, bytes, used: Instant::now(),
-        });
+        self.entries.insert(
+            key,
+            CacheEntry {
+                png,
+                width,
+                height,
+                bytes,
+                used: Instant::now(),
+            },
+        );
     }
 
     fn supersede(&mut self, path: &str, revision: &str) {
-        let stale: Vec<CacheKey> = self.entries.keys()
+        let stale: Vec<CacheKey> = self
+            .entries
+            .keys()
             .filter(|key| key.path == path && key.revision != revision)
-            .cloned().collect();
+            .cloned()
+            .collect();
         for key in stale {
             if let Some(entry) = self.entries.remove(&key) {
                 self.bytes = self.bytes.saturating_sub(entry.bytes);
@@ -294,8 +312,12 @@ impl FrameCache {
     }
 
     fn purge_path(&mut self, path: &str) {
-        let stale: Vec<CacheKey> = self.entries.keys()
-            .filter(|key| key.path == path).cloned().collect();
+        let stale: Vec<CacheKey> = self
+            .entries
+            .keys()
+            .filter(|key| key.path == path)
+            .cloned()
+            .collect();
         for key in stale {
             if let Some(entry) = self.entries.remove(&key) {
                 self.bytes = self.bytes.saturating_sub(entry.bytes);
@@ -314,20 +336,33 @@ impl PreviewJobs {
         spec: PreviewFramesSpec,
     ) -> Result<Value, ApiError> {
         let prepared = prepare(session, titles, spec)?;
-        let end = prepared.start_index.saturating_add(prepared.batch_limit).min(prepared.times.len());
+        let end = prepared
+            .start_index
+            .saturating_add(prepared.batch_limit)
+            .min(prepared.times.len());
         let selected: Vec<usize> = (prepared.start_index..end).collect();
-        let frames = prepared.times.iter().enumerate().map(|(index, time)| FrameResult {
-            index,
-            frame_id: prepared.frame_ids[index].clone(),
-            time: *time,
-            status: if index < prepared.start_index { "skipped" } else { "pending" }.to_owned(),
-            width: None,
-            height: None,
-            png: None,
-            error: None,
-            cached: false,
-            elapsed_ms: None,
-        }).collect();
+        let frames = prepared
+            .times
+            .iter()
+            .enumerate()
+            .map(|(index, time)| FrameResult {
+                index,
+                frame_id: prepared.frame_ids[index].clone(),
+                time: *time,
+                status: if index < prepared.start_index {
+                    "skipped"
+                } else {
+                    "pending"
+                }
+                .to_owned(),
+                width: None,
+                height: None,
+                png: None,
+                error: None,
+                cached: false,
+                elapsed_ms: None,
+            })
+            .collect();
         self.launch(prepared, monitor.clone(), frames, selected, None)
     }
 
@@ -347,7 +382,12 @@ impl PreviewJobs {
             let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             (cache.bytes, cache.peak_bytes, cache.entries.len())
         };
-        let retained_jobs = self.inner.lock().unwrap_or_else(|e| e.into_inner()).jobs.len();
+        let retained_jobs = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .jobs
+            .len();
         let mut state = cell.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.revision != current_revision {
             state.stale = true;
@@ -357,46 +397,87 @@ impl PreviewJobs {
         }
         let include_frames = include_frames.unwrap_or(true);
         let after_index = after_index.unwrap_or(0);
-        let success_count = state.frames.iter().filter(|frame| frame.status == "succeeded" || frame.status == "reused").count();
-        let failed_count = state.frames.iter().filter(|frame| frame.status == "failed").count();
-        let pending_count = state.frames.iter().filter(|frame| frame.status == "pending").count();
-        let selected_done = state.selected.iter().filter(|index| {
-            state.frames.get(**index).is_some_and(|frame| frame.status != "pending")
-        }).count();
-        let progress = if state.selected.is_empty() { 1.0 } else {
+        let success_count = state
+            .frames
+            .iter()
+            .filter(|frame| frame.status == "succeeded" || frame.status == "reused")
+            .count();
+        let failed_count = state
+            .frames
+            .iter()
+            .filter(|frame| frame.status == "failed")
+            .count();
+        let pending_count = state
+            .frames
+            .iter()
+            .filter(|frame| frame.status == "pending")
+            .count();
+        let selected_done = state
+            .selected
+            .iter()
+            .filter(|index| {
+                state
+                    .frames
+                    .get(**index)
+                    .is_some_and(|frame| frame.status != "pending")
+            })
+            .count();
+        let progress = if state.selected.is_empty() {
+            1.0
+        } else {
             selected_done as f64 / state.selected.len() as f64
         };
-        let frames: Vec<Value> = state.frames.iter().map(|frame| {
-            let mut value = json!({
-                "index":frame.index,
-                "frameId":frame.frame_id,
-                "time":frame.time,
-                "status":frame.status,
-                "width":frame.width,
-                "height":frame.height,
-                "error":frame.error,
-                "cached":frame.cached,
-                "elapsedMs":frame.elapsed_ms
-            });
-            if include_frames && frame.index >= after_index {
-                if let Some(png) = &frame.png {
-                    value["png"] = json!(png.as_str());
+        let frames: Vec<Value> = state
+            .frames
+            .iter()
+            .map(|frame| {
+                let mut value = json!({
+                    "index":frame.index,
+                    "frameId":frame.frame_id,
+                    "time":frame.time,
+                    "status":frame.status,
+                    "width":frame.width,
+                    "height":frame.height,
+                    "error":frame.error,
+                    "cached":frame.cached,
+                    "elapsedMs":frame.elapsed_ms
+                });
+                if include_frames && frame.index >= after_index {
+                    if let Some(png) = &frame.png {
+                        value["png"] = json!(png.as_str());
+                    }
                 }
-            }
-            value
-        }).collect();
+                value
+            })
+            .collect();
         let successful: Vec<Value> = state.frames.iter().filter(|frame| frame.status == "succeeded" || frame.status == "reused")
             .map(|frame| json!({
                 "index":frame.index,"frameId":frame.frame_id,"time":frame.time,
                 "width":frame.width,"height":frame.height,"cached":frame.cached,"elapsedMs":frame.elapsed_ms
             })).collect();
-        let retry_ids: Vec<String> = state.frames.iter().filter(|frame| frame.status == "failed")
-            .map(|frame| frame.frame_id.clone()).collect();
-        let pending_ids: Vec<String> = state.frames.iter().filter(|frame| frame.status == "pending")
-            .map(|frame| frame.frame_id.clone()).collect();
-        let remaining_times: Vec<f64> = state.frames.iter().filter(|frame| frame.status == "pending")
-            .map(|frame| frame.time).collect();
-        let next_offset = state.frames.iter().find(|frame| frame.status == "pending").map(|frame| frame.index);
+        let retry_ids: Vec<String> = state
+            .frames
+            .iter()
+            .filter(|frame| frame.status == "failed")
+            .map(|frame| frame.frame_id.clone())
+            .collect();
+        let pending_ids: Vec<String> = state
+            .frames
+            .iter()
+            .filter(|frame| frame.status == "pending")
+            .map(|frame| frame.frame_id.clone())
+            .collect();
+        let remaining_times: Vec<f64> = state
+            .frames
+            .iter()
+            .filter(|frame| frame.status == "pending")
+            .map(|frame| frame.time)
+            .collect();
+        let next_offset = state
+            .frames
+            .iter()
+            .find(|frame| frame.status == "pending")
+            .map(|frame| frame.index);
         let elapsed = state.started_at.elapsed().as_millis() as u64;
         let metrics = json!({
             "flattenMs":state.metrics.flatten_ms,
@@ -466,8 +547,14 @@ impl PreviewJobs {
 
     /// Cancels every running preview job, retaining all completed frames.
     pub fn cancel_all(&self) -> usize {
-        let cells: Vec<Arc<JobCell>> = self.inner.lock().unwrap_or_else(|e| e.into_inner())
-            .jobs.values().cloned().collect();
+        let cells: Vec<Arc<JobCell>> = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .jobs
+            .values()
+            .cloned()
+            .collect();
         let mut cancelled = 0;
         for cell in cells {
             let mut state = cell.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -483,8 +570,13 @@ impl PreviewJobs {
 
     /// Cancels jobs and drops cached frames when a project closes.
     pub fn cancel_path(&self, path: &str) -> usize {
-        let cells: Vec<Arc<JobCell>> = self.inner.lock().unwrap_or_else(|e| e.into_inner())
-            .jobs.values().filter_map(|cell| {
+        let cells: Vec<Arc<JobCell>> = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .jobs
+            .values()
+            .filter_map(|cell| {
                 let mut state = cell.state.lock().unwrap_or_else(|e| e.into_inner());
                 if state.path == path && state.status == "running" {
                     state.status = "cancelling".to_owned();
@@ -492,19 +584,36 @@ impl PreviewJobs {
                 } else {
                     None
                 }
-            }).collect();
+            })
+            .collect();
         for cell in &cells {
             cell.cancel.store(true, Ordering::Release);
         }
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).purge_path(path);
+        self.cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .purge_path(path);
         self.limiter.wake_all();
         cells.len()
     }
 
     /// Number of preview jobs still rendering or waiting for a worker slot.
     pub fn running(&self) -> usize {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).jobs.values()
-            .filter(|cell| matches!(cell.state.lock().unwrap_or_else(|e| e.into_inner()).status.as_str(), "running" | "cancelling"))
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .jobs
+            .values()
+            .filter(|cell| {
+                matches!(
+                    cell.state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .status
+                        .as_str(),
+                    "running" | "cancelling"
+                )
+            })
             .count()
     }
 
@@ -513,8 +622,14 @@ impl PreviewJobs {
     pub fn invalidate(&self, session: &Session) -> Result<(), ApiError> {
         let path = session.path();
         let revision = project_revision(session.project())?;
-        let cells: Vec<Arc<JobCell>> = self.inner.lock().unwrap_or_else(|e| e.into_inner())
-            .jobs.values().cloned().collect();
+        let cells: Vec<Arc<JobCell>> = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .jobs
+            .values()
+            .cloned()
+            .collect();
         for cell in cells {
             let mut state = cell.state.lock().unwrap_or_else(|e| e.into_inner());
             if state.path == path && state.revision != revision {
@@ -523,7 +638,10 @@ impl PreviewJobs {
                 cell.cancel.store(true, Ordering::Release);
             }
         }
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).supersede(path, &revision);
+        self.cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .supersede(path, &revision);
         self.limiter.wake_all();
         Ok(())
     }
@@ -553,12 +671,22 @@ impl PreviewJobs {
     ) -> Result<Value, ApiError> {
         self.reap();
         let old_cell = self.lookup(session.path(), job)?;
-        let old = old_cell.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let old = old_cell
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if matches!(old.status.as_str(), "running" | "cancelling") {
-            return Err(ApiError::new(ErrorCode::Busy, "Wait for the preview job to finish cancelling before resuming it"));
+            return Err(ApiError::new(
+                ErrorCode::Busy,
+                "Wait for the preview job to finish cancelling before resuming it",
+            ));
         }
         if old.stale || old.revision != project_revision(session.project())? {
-            return Err(ApiError::new(ErrorCode::Refused, "The project revision changed; start a new preview batch instead of resuming stale frames"));
+            return Err(ApiError::new(
+                ErrorCode::Refused,
+                "The project revision changed; start a new preview batch instead of resuming stale frames",
+            ));
         }
         let selected = resume_indices(&old.frames, mode)?;
         let spec = PreviewFramesSpec {
@@ -572,10 +700,15 @@ impl PreviewJobs {
             concurrency: concurrency.or(Some(old.concurrency)),
         };
         let prepared = prepare(session, titles, spec)?;
-        if prepared.revision != old.revision || prepared.asset_fingerprint != old.asset_fingerprint
-            || prepared.width != old.width || prepared.height != old.height
+        if prepared.revision != old.revision
+            || prepared.asset_fingerprint != old.asset_fingerprint
+            || prepared.width != old.width
+            || prepared.height != old.height
         {
-            return Err(ApiError::new(ErrorCode::Refused, "Preview render inputs changed; start a new batch"));
+            return Err(ApiError::new(
+                ErrorCode::Refused,
+                "Preview render inputs changed; start a new batch",
+            ));
         }
         let mut frames = old.frames.clone();
         for frame in &mut frames {
@@ -594,7 +727,13 @@ impl PreviewJobs {
             frames[*index].cached = false;
             frames[*index].elapsed_ms = None;
         }
-        self.launch(prepared, monitor.clone(), frames, selected, Some(job.to_owned()))
+        self.launch(
+            prepared,
+            monitor.clone(),
+            frames,
+            selected,
+            Some(job.to_owned()),
+        )
     }
 
     /// Remove expired jobs and cache entries. Running jobs are never expired.
@@ -602,11 +741,20 @@ impl PreviewJobs {
         let now = Instant::now();
         let expired = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let ids: Vec<String> = inner.jobs.iter().filter_map(|(id, cell)| {
-                let state = cell.state.lock().unwrap_or_else(|e| e.into_inner());
-                state.finished_at.is_some_and(|at| now.duration_since(at) > JOB_TTL).then_some(id.clone())
-            }).collect();
-            ids.into_iter().filter_map(|id| inner.jobs.remove(&id)).collect::<Vec<_>>()
+            let ids: Vec<String> = inner
+                .jobs
+                .iter()
+                .filter_map(|(id, cell)| {
+                    let state = cell.state.lock().unwrap_or_else(|e| e.into_inner());
+                    state
+                        .finished_at
+                        .is_some_and(|at| now.duration_since(at) > JOB_TTL)
+                        .then_some(id.clone())
+                })
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| inner.jobs.remove(&id))
+                .collect::<Vec<_>>()
         };
         for cell in expired {
             join_if_finished(&cell);
@@ -616,8 +764,14 @@ impl PreviewJobs {
 
     /// Stops and joins all preview workers before their owning process exits.
     pub fn finish(&self) {
-        let cells: Vec<Arc<JobCell>> = self.inner.lock().unwrap_or_else(|e| e.into_inner())
-            .jobs.values().cloned().collect();
+        let cells: Vec<Arc<JobCell>> = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .jobs
+            .values()
+            .cloned()
+            .collect();
         for cell in &cells {
             cell.cancel.store(true, Ordering::Release);
         }
@@ -638,18 +792,28 @@ impl PreviewJobs {
         source_job: Option<String>,
     ) -> Result<Value, ApiError> {
         self.reap();
-        self.cache.lock().unwrap_or_else(|e| e.into_inner())
+        self.cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .supersede(&prepared.path, &prepared.revision);
         let (id, cell, evicted) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let mut evicted = Vec::new();
             while inner.jobs.len() >= MAX_RETAINED_JOBS {
-                let oldest = inner.jobs.iter().filter_map(|(id, cell)| {
-                    let state = cell.state.lock().unwrap_or_else(|e| e.into_inner());
-                    state.finished_at.map(|finished| (finished, id.clone()))
-                }).min_by_key(|(finished, _)| *finished).map(|(_, id)| id);
+                let oldest = inner
+                    .jobs
+                    .iter()
+                    .filter_map(|(id, cell)| {
+                        let state = cell.state.lock().unwrap_or_else(|e| e.into_inner());
+                        state.finished_at.map(|finished| (finished, id.clone()))
+                    })
+                    .min_by_key(|(finished, _)| *finished)
+                    .map(|(_, id)| id);
                 let Some(oldest) = oldest else {
-                    return Err(ApiError::new(ErrorCode::Busy, "All retained preview job slots are still active"));
+                    return Err(ApiError::new(
+                        ErrorCode::Busy,
+                        "All retained preview job slots are still active",
+                    ));
                 };
                 if let Some(cell) = inner.jobs.remove(&oldest) {
                     evicted.push(cell);
@@ -657,7 +821,10 @@ impl PreviewJobs {
             }
             inner.next_id = inner.next_id.saturating_add(1);
             let id = format!("preview-{:08}", inner.next_id);
-            let request_id = prepared.request_id.clone().unwrap_or_else(|| format!("request-{id}"));
+            let request_id = prepared
+                .request_id
+                .clone()
+                .unwrap_or_else(|| format!("request-{id}"));
             let now = Instant::now();
             let data = JobData {
                 id: id.clone(),
@@ -718,12 +885,29 @@ impl PreviewJobs {
         let cache = Arc::clone(&self.cache);
         let limiter = Arc::clone(&self.limiter);
         let batch_gate = Arc::clone(&self.batch_gate);
-        let worker = match thread::Builder::new().name(format!("preview-{id}"))
-            .spawn(move || run_job(worker_cell, prepared, monitor, selected, cache, limiter, batch_gate)) {
+        let worker = match thread::Builder::new()
+            .name(format!("preview-{id}"))
+            .spawn(move || {
+                run_job(
+                    worker_cell,
+                    prepared,
+                    monitor,
+                    selected,
+                    cache,
+                    limiter,
+                    batch_gate,
+                )
+            }) {
             Ok(worker) => worker,
             Err(error) => {
-                self.inner.lock().unwrap_or_else(|e| e.into_inner()).jobs.remove(&id);
-                return Err(ApiError::failed(format!("could not start preview job: {error}")));
+                self.inner
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .jobs
+                    .remove(&id);
+                return Err(ApiError::failed(format!(
+                    "could not start preview job: {error}"
+                )));
             }
         };
         *cell.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(worker);
@@ -731,13 +915,25 @@ impl PreviewJobs {
     }
 
     fn lookup(&self, path: &str, job: &str) -> Result<Arc<JobCell>, ApiError> {
-        let cell = self.inner.lock().unwrap_or_else(|e| e.into_inner())
-            .jobs.get(job).cloned().ok_or_else(|| ApiError::new(
-                ErrorCode::NotFound, format!("no preview job {job}; it may have expired"),
-            ))?;
+        let cell = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .jobs
+            .get(job)
+            .cloned()
+            .ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::NotFound,
+                    format!("no preview job {job}; it may have expired"),
+                )
+            })?;
         let state = cell.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.path != path {
-            return Err(ApiError::new(ErrorCode::Refused, "Preview job belongs to a different project"));
+            return Err(ApiError::new(
+                ErrorCode::Refused,
+                "Preview job belongs to a different project",
+            ));
         }
         drop(state);
         Ok(cell)
@@ -752,33 +948,57 @@ impl Drop for PreviewJobs {
     }
 }
 
-fn prepare(session: &Session, titles: &Titles, spec: PreviewFramesSpec) -> Result<Prepared, ApiError> {
+fn prepare(
+    session: &Session,
+    titles: &Titles,
+    spec: PreviewFramesSpec,
+) -> Result<Prepared, ApiError> {
     if spec.path != session.path() {
-        return Err(ApiError::new(ErrorCode::Refused, "Preview path does not match the open project"));
+        return Err(ApiError::new(
+            ErrorCode::Refused,
+            "Preview path does not match the open project",
+        ));
     }
     if spec.times.is_empty() || spec.times.len() > MAX_FRAMES {
         return Err(ApiError::invalid("times must contain one to 32 timestamps"));
     }
     for (index, time) in spec.times.iter().enumerate() {
         if !time.is_finite() || *time < 0.0 || (index > 0 && *time <= spec.times[index - 1]) {
-            return Err(ApiError::invalid("timestamps must be finite, nonnegative and strictly increasing"));
+            return Err(ApiError::invalid(
+                "timestamps must be finite, nonnegative and strictly increasing",
+            ));
         }
     }
-    if spec.request_id.as_ref().is_some_and(|id| id.trim().is_empty() || id.len() > 128) {
-        return Err(ApiError::invalid("requestId must be a nonempty string of at most 128 bytes"));
+    if spec
+        .request_id
+        .as_ref()
+        .is_some_and(|id| id.trim().is_empty() || id.len() > 128)
+    {
+        return Err(ApiError::invalid(
+            "requestId must be a nonempty string of at most 128 bytes",
+        ));
     }
     let frame_ids = match spec.frame_ids {
         Some(ids) => {
             if ids.len() != spec.times.len() {
-                return Err(ApiError::invalid("frameIds must contain one ID for every timestamp"));
+                return Err(ApiError::invalid(
+                    "frameIds must contain one ID for every timestamp",
+                ));
             }
             let mut unique = BTreeSet::new();
-            if ids.iter().any(|id| id.trim().is_empty() || id.len() > 128 || !unique.insert(id.clone())) {
-                return Err(ApiError::invalid("frameIds must be unique nonempty strings of at most 128 bytes"));
+            if ids
+                .iter()
+                .any(|id| id.trim().is_empty() || id.len() > 128 || !unique.insert(id.clone()))
+            {
+                return Err(ApiError::invalid(
+                    "frameIds must be unique nonempty strings of at most 128 bytes",
+                ));
             }
             ids
         }
-        None => (0..spec.times.len()).map(|index| format!("frame-{index}")).collect(),
+        None => (0..spec.times.len())
+            .map(|index| format!("frame-{index}"))
+            .collect(),
     };
     let max_side = spec.max_side.unwrap_or(480);
     if !(64..=MAX_SIDE).contains(&max_side) {
@@ -786,7 +1006,9 @@ fn prepare(session: &Session, titles: &Titles, spec: PreviewFramesSpec) -> Resul
     }
     let start_index = spec.start_index.unwrap_or(0);
     if start_index >= spec.times.len() {
-        return Err(ApiError::invalid("startIndex must identify an existing timestamp"));
+        return Err(ApiError::invalid(
+            "startIndex must identify an existing timestamp",
+        ));
     }
     let batch_limit = spec.batch_limit.unwrap_or(8);
     if batch_limit == 0 || batch_limit > MAX_FRAMES {
@@ -799,7 +1021,9 @@ fn prepare(session: &Session, titles: &Titles, spec: PreviewFramesSpec) -> Resul
     let revision = project_revision(session.project())?;
     let settings = session.settings();
     if settings.width == 0 || settings.height == 0 {
-        return Err(ApiError::invalid("The project has invalid preview dimensions"));
+        return Err(ApiError::invalid(
+            "The project has invalid preview dimensions",
+        ));
     }
     let scale = (f64::from(max_side) / f64::from(settings.width.max(settings.height))).min(1.0);
     let width = (f64::from(settings.width) * scale).round().max(1.0) as u32;
@@ -811,8 +1035,12 @@ fn prepare(session: &Session, titles: &Titles, spec: PreviewFramesSpec) -> Resul
     let title_started = Instant::now();
     let first = *spec.times.first().unwrap_or(&0.0);
     let last = *spec.times.last().unwrap_or(&first);
-    clips.extend(titles.clips_in_range(session.project(), width, height, first, last, &|| false)
-        .into_iter().map(|title| title.clip));
+    clips.extend(
+        titles
+            .clips_in_range(session.project(), width, height, first, last, &|| false)
+            .into_iter()
+            .map(|title| title.clip),
+    );
     let title_preparation_ms = title_started.elapsed().as_millis() as u64;
     let asset_fingerprint = asset_fingerprint(&clips);
     Ok(Prepared {
@@ -847,7 +1075,10 @@ fn run_job(
 ) {
     let _batch = batch_gate.lock().unwrap_or_else(|e| e.into_inner());
     let renderer_startup_before = concat_export::preview_renderer_startup_ms();
-    cell.state.lock().unwrap_or_else(|e| e.into_inner()).renderer_was_warm = renderer_startup_before.is_some();
+    cell.state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .renderer_was_warm = renderer_startup_before.is_some();
     if cell.cancel.load(Ordering::Acquire) {
         let mut state = cell.state.lock().unwrap_or_else(|e| e.into_inner());
         state.status = if state.stale { "stale" } else { "cancelled" }.to_owned();
@@ -858,7 +1089,12 @@ fn run_job(
     let next = Arc::new(AtomicUsize::new(0));
     let bytes = Arc::new(AtomicUsize::new({
         let state = cell.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.frames.iter().filter_map(|frame| frame.png.as_ref()).map(|png| png.len()).sum()
+        state
+            .frames
+            .iter()
+            .filter_map(|frame| frame.png.as_ref())
+            .map(|png| png.len())
+            .sum()
     }));
     let budget_limited = Arc::new(AtomicBool::new(false));
     let workers = prepared.concurrency.min(selected.len()).max(1);
@@ -993,7 +1229,9 @@ fn run_job(
             }
         }));
     }
-    for handle in handles { let _ = handle.join(); }
+    for handle in handles {
+        let _ = handle.join();
+    }
     let mut state = cell.state.lock().unwrap_or_else(|e| e.into_inner());
     state.budget_limited |= budget_limited.load(Ordering::Acquire);
     if state.stale {
@@ -1011,9 +1249,16 @@ fn run_job(
 fn reserve_bytes(total: &AtomicUsize, amount: usize) -> bool {
     loop {
         let current = total.load(Ordering::Acquire);
-        let Some(next) = current.checked_add(amount) else { return false };
-        if next > JOB_MAX_BYTES { return false; }
-        if total.compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        let Some(next) = current.checked_add(amount) else {
+            return false;
+        };
+        if next > JOB_MAX_BYTES {
+            return false;
+        }
+        if total
+            .compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
             return true;
         }
     }
@@ -1024,8 +1269,15 @@ fn record_failure(cell: &JobCell, index: usize, error: String, elapsed_ms: u64) 
     let frame_id = state.frame_ids[index].clone();
     let time = state.times[index];
     state.frames[index] = FrameResult {
-        index, frame_id, time, status: "failed".to_owned(),
-        width: None, height: None, png: None, error: Some(error), cached: false,
+        index,
+        frame_id,
+        time,
+        status: "failed".to_owned(),
+        width: None,
+        height: None,
+        png: None,
+        error: Some(error),
+        cached: false,
         elapsed_ms: Some(elapsed_ms),
     };
     if state.metrics.first_frame_ms.is_none() {
@@ -1035,19 +1287,30 @@ fn record_failure(cell: &JobCell, index: usize, error: String, elapsed_ms: u64) 
 
 fn resume_indices(frames: &[FrameResult], mode: &str) -> Result<Vec<usize>, ApiError> {
     let selected: Vec<usize> = match mode {
-        "failed" => frames.iter().filter(|frame| frame.status == "failed").map(|frame| frame.index).collect(),
-        "pending" => frames.iter().filter(|frame| frame.status == "pending").map(|frame| frame.index).collect(),
+        "failed" => frames
+            .iter()
+            .filter(|frame| frame.status == "failed")
+            .map(|frame| frame.index)
+            .collect(),
+        "pending" => frames
+            .iter()
+            .filter(|frame| frame.status == "pending")
+            .map(|frame| frame.index)
+            .collect(),
         "all" => (0..frames.len()).collect(),
         _ => return Err(ApiError::invalid("mode must be failed, pending or all")),
     };
     if selected.is_empty() {
-        return Err(ApiError::invalid("There are no frames matching the requested resume mode"));
+        return Err(ApiError::invalid(
+            "There are no frames matching the requested resume mode",
+        ));
     }
     Ok(selected)
 }
 
 fn project_revision(project: &concat_project::Project) -> Result<String, ApiError> {
-    let value = serde_json::to_value(project).map_err(|error| ApiError::failed(error.to_string()))?;
+    let value =
+        serde_json::to_value(project).map_err(|error| ApiError::failed(error.to_string()))?;
     let mut hasher = DefaultHasher::new();
     value.to_string().hash(&mut hasher);
     Ok(format!("{:016x}", hasher.finish()))
@@ -1066,7 +1329,9 @@ fn asset_fingerprint(clips: &[ExportClip]) -> u64 {
         match fs::metadata(&path) {
             Ok(metadata) => {
                 metadata.len().hash(&mut hasher);
-                metadata.modified().ok()
+                metadata
+                    .modified()
+                    .ok()
                     .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
                     .map(|duration| duration.as_nanos() as u64)
                     .hash(&mut hasher);
@@ -1080,7 +1345,9 @@ fn asset_fingerprint(clips: &[ExportClip]) -> u64 {
 fn join_if_finished(cell: &JobCell) {
     let mut slot = cell.thread.lock().unwrap_or_else(|e| e.into_inner());
     if slot.as_ref().is_some_and(JoinHandle::is_finished) {
-        if let Some(handle) = slot.take() { let _ = handle.join(); }
+        if let Some(handle) = slot.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -1091,8 +1358,12 @@ mod tests {
     #[test]
     fn frame_cache_key_covers_revision_time_and_dimensions() {
         let base = CacheKey {
-            path: "/project".into(), revision: "rev-a".into(), asset_fingerprint: 7,
-            time_bits: 1.0f64.to_bits(), width: 640, height: 360,
+            path: "/project".into(),
+            revision: "rev-a".into(),
+            asset_fingerprint: 7,
+            time_bits: 1.0f64.to_bits(),
+            width: 640,
+            height: 360,
         };
         let mut changed = base.clone();
         changed.revision = "rev-b".into();
@@ -1118,8 +1389,12 @@ mod tests {
     fn frame_cache_supersedes_old_project_revisions() {
         let mut cache = FrameCache::default();
         let old = CacheKey {
-            path: "/project".into(), revision: "old".into(), asset_fingerprint: 1,
-            time_bits: 0.0f64.to_bits(), width: 640, height: 360,
+            path: "/project".into(),
+            revision: "old".into(),
+            asset_fingerprint: 1,
+            time_bits: 0.0f64.to_bits(),
+            width: 640,
+            height: 360,
         };
         cache.insert(old.clone(), Arc::new("png".to_owned()), 640, 360);
         assert_eq!(cache.peak_bytes, 3);
@@ -1133,11 +1408,16 @@ mod tests {
     fn frame_cache_expires_entries_and_evicts_the_least_recently_used_entry() {
         let mut cache = FrameCache::default();
         let expired = CacheKey {
-            path: "/project".into(), revision: "rev".into(), asset_fingerprint: 1,
-            time_bits: 0.0f64.to_bits(), width: 640, height: 360,
+            path: "/project".into(),
+            revision: "rev".into(),
+            asset_fingerprint: 1,
+            time_bits: 0.0f64.to_bits(),
+            width: 640,
+            height: 360,
         };
         cache.insert(expired.clone(), Arc::new("png".to_owned()), 640, 360);
-        cache.entries.get_mut(&expired).unwrap().used = Instant::now() - CACHE_TTL - Duration::from_secs(1);
+        cache.entries.get_mut(&expired).unwrap().used =
+            Instant::now() - CACHE_TTL - Duration::from_secs(1);
         cache.prune();
         assert!(cache.entries.is_empty());
         assert_eq!(cache.bytes, 0);
@@ -1146,17 +1426,27 @@ mod tests {
         let mut oldest = None;
         for index in 0..CACHE_MAX_ENTRIES {
             let key = CacheKey {
-                path: "/project".into(), revision: "rev".into(), asset_fingerprint: 1,
-                time_bits: (index as f64).to_bits(), width: 640, height: 360,
+                path: "/project".into(),
+                revision: "rev".into(),
+                asset_fingerprint: 1,
+                time_bits: (index as f64).to_bits(),
+                width: 640,
+                height: 360,
             };
-            if index == 0 { oldest = Some(key.clone()); }
+            if index == 0 {
+                oldest = Some(key.clone());
+            }
             cache.insert(key, Arc::new("p".to_owned()), 640, 360);
         }
         let oldest = oldest.unwrap();
         cache.entries.get_mut(&oldest).unwrap().used = Instant::now() - Duration::from_secs(10);
         let newest = CacheKey {
-            path: "/project".into(), revision: "rev".into(), asset_fingerprint: 1,
-            time_bits: 999.0f64.to_bits(), width: 640, height: 360,
+            path: "/project".into(),
+            revision: "rev".into(),
+            asset_fingerprint: 1,
+            time_bits: 999.0f64.to_bits(),
+            width: 640,
+            height: 360,
         };
         cache.insert(newest, Arc::new("p".to_owned()), 640, 360);
         assert_eq!(cache.entries.len(), CACHE_MAX_ENTRIES);
@@ -1202,10 +1492,14 @@ mod tests {
     #[test]
     fn cancelled_waiters_do_not_acquire_or_leak_worker_slots() {
         let limiter = Arc::new(WorkerLimiter {
-            active: Mutex::new(0), changed: Condvar::new(), maximum: 1,
+            active: Mutex::new(0),
+            changed: Condvar::new(),
+            maximum: 1,
         });
         let holder_cancel = AtomicBool::new(false);
-        let held = limiter.acquire(&holder_cancel).expect("first worker permit");
+        let held = limiter
+            .acquire(&holder_cancel)
+            .expect("first worker permit");
         let waiter_cancel = Arc::new(AtomicBool::new(false));
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let waiter_limiter = Arc::clone(&limiter);
@@ -1226,7 +1520,9 @@ mod tests {
     #[test]
     fn worker_limiter_never_exceeds_its_configured_bound() {
         let limiter = Arc::new(WorkerLimiter {
-            active: Mutex::new(0), changed: Condvar::new(), maximum: 2,
+            active: Mutex::new(0),
+            changed: Condvar::new(),
+            maximum: 2,
         });
         let cancel = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
@@ -1238,7 +1534,9 @@ mod tests {
                 assert!(permit.active <= 2);
             }));
         }
-        for handle in handles { handle.join().expect("worker"); }
+        for handle in handles {
+            handle.join().expect("worker");
+        }
         assert_eq!(*limiter.active.lock().unwrap(), 0);
     }
 }

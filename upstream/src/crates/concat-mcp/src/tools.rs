@@ -784,7 +784,12 @@ impl Toolbox {
             .collect();
         let capabilities = crate::capabilities::registry();
         let listed = Self::advertise(&tools, capabilities);
-        Toolbox { tools, schemas, listed, capabilities }
+        Toolbox {
+            tools,
+            schemas,
+            listed,
+            capabilities,
+        }
     }
 
     /// `tools/list`'s complete list, independent of transport pagination.
@@ -792,17 +797,22 @@ impl Toolbox {
         self.listed.clone()
     }
 
-    fn advertise(tools: &[(Tool, Value)], capabilities: &crate::capabilities::Registry) -> Vec<Value> {
-        tools.iter()
+    fn advertise(
+        tools: &[(Tool, Value)],
+        capabilities: &crate::capabilities::Registry,
+    ) -> Vec<Value> {
+        tools
+            .iter()
             .map(|(tool, schema)| {
                 // Keep the full internal schema for request validation.
                 // Production tools already have deliberately concise schemas;
                 // compact the generated legacy schemas only for discovery.
-                let mut discovery_schema = if matches!(&tool.action, Action::Production(_) | Action::Filesystem(_)) {
-                    schema.clone()
-                } else {
-                    crate::schema::compact(schema.clone())
-                };
+                let mut discovery_schema =
+                    if matches!(&tool.action, Action::Production(_) | Action::Filesystem(_)) {
+                        schema.clone()
+                    } else {
+                        crate::schema::compact(schema.clone())
+                    };
                 if let Action::Production(name) = tool.action {
                     if let Some(capability) = capabilities.schema_extension(name) {
                         discovery_schema["x-scene-builder-capability"] = capability;
@@ -813,7 +823,9 @@ impl Toolbox {
                 // repeated nodes is lossless and never changes request handling.
                 let discovery_schema = if discovery_schema.to_string().len() >= 4096 {
                     crate::schema::share_discovery_nodes(discovery_schema)
-                } else { discovery_schema };
+                } else {
+                    discovery_schema
+                };
                 json!({
                     "name": tool.name,
                     "title": tool.title,
@@ -840,26 +852,37 @@ impl Toolbox {
             return Ok(json!({"tools": &self.listed}));
         }
         let (offset, budget) = if let Some(cursor) = cursor {
-            let cursor = cursor.as_str().ok_or("tools/list cursor must be a string")?;
-            let rest = cursor.strip_prefix("sb-tools-v1:")
+            let cursor = cursor
+                .as_str()
+                .ok_or("tools/list cursor must be a string")?;
+            let rest = cursor
+                .strip_prefix("sb-tools-v1:")
                 .ok_or("invalid tools/list cursor")?;
             let (offset, budget) = rest.split_once(':').ok_or("invalid tools/list cursor")?;
-            let offset = offset.parse::<usize>().map_err(|_| "invalid tools/list cursor offset")?;
-            let budget = budget.parse::<usize>().map_err(|_| "invalid tools/list cursor budget")?;
+            let offset = offset
+                .parse::<usize>()
+                .map_err(|_| "invalid tools/list cursor offset")?;
+            let budget = budget
+                .parse::<usize>()
+                .map_err(|_| "invalid tools/list cursor budget")?;
             if offset == 0 || !(MIN_PAGE_BYTES..=MAX_PAGE_BYTES).contains(&budget) {
                 return Err("invalid tools/list cursor".into());
             }
             if let Some(target) = target {
                 if target.as_u64() != Some(budget as u64) {
-                    return Err("tools/list page budget cannot change within a cursor sequence".into());
+                    return Err(
+                        "tools/list page budget cannot change within a cursor sequence".into(),
+                    );
                 }
             }
             (offset, budget)
         } else {
             let budget = match target {
-                Some(target) => target.as_u64()
+                Some(target) => target
+                    .as_u64()
                     .filter(|n| (MIN_PAGE_BYTES as u64..=MAX_PAGE_BYTES as u64).contains(n))
-                    .ok_or("tools/list page byte target must be an integer from 16384 to 262144")? as usize,
+                    .ok_or("tools/list page byte target must be an integer from 16384 to 262144")?
+                    as usize,
                 None => return Err("tools/list pagination requires a page byte target".into()),
             };
             (0, budget)
@@ -901,7 +924,9 @@ impl Toolbox {
         });
         let names: Vec<_> = listed.iter().map(|tool| &tool["name"]).collect();
         let schema = |name: &str| {
-            listed.iter().find(|tool| tool["name"].as_str() == Some(name))
+            listed
+                .iter()
+                .find(|tool| tool["name"].as_str() == Some(name))
                 .map(|tool| &tool["inputSchema"])
         };
         let sfx_family = schema("preset_catalogue")
@@ -939,7 +964,10 @@ impl Toolbox {
     /// Runs the tool `name`; `None` when there is no such tool.
     pub fn call(&self, name: &str, arguments: Value, context: Context<'_>) -> Option<Outcome> {
         let (tool, schema) = self.find(name)?;
-        let mode = context.backend.describe()["mode"].as_str().unwrap_or("unknown").to_owned();
+        let mode = context.backend.describe()["mode"]
+            .as_str()
+            .unwrap_or("unknown")
+            .to_owned();
         let arguments = match arguments {
             Value::Null => Value::Object(Map::new()),
             other => other,
@@ -977,7 +1005,9 @@ const MIN_PAGE_BYTES: usize = 16_384;
 const MAX_PAGE_BYTES: usize = 262_144;
 
 fn discovery_size(tools: &[Value]) -> usize {
-    serde_json::to_vec(&json!({"tools": tools})).expect("serializable tools").len()
+    serde_json::to_vec(&json!({"tools": tools}))
+        .expect("serializable tools")
+        .len()
 }
 
 /// The schema a tool's arguments follow.
@@ -1122,15 +1152,24 @@ fn run(tool: &Tool, arguments: Value, context: Context<'_>) -> Result<Outcome, A
             let result = backend.call(request("project.get", arguments)?)?;
             Ok(Outcome::json(summary::view(&result)))
         }
-        Action::Production(name) => Ok(Outcome::json(crate::production::run(name, arguments, backend)?)),
-        Action::Filesystem(name) => Ok(Outcome::json(crate::filesystem::run(name, arguments, backend, context.cancelled)?)),
+        Action::Production(name) => Ok(Outcome::json(crate::production::run(
+            name, arguments, backend,
+        )?)),
+        Action::Filesystem(name) => Ok(Outcome::json(crate::filesystem::run(
+            name,
+            arguments,
+            backend,
+            context.cancelled,
+        )?)),
         Action::Captions => {
             let result = backend.call(captions(arguments)?)?;
             Ok(Outcome::json(summary::view(&result)))
         }
         Action::ExportWait => export_wait(arguments, backend, context.cancelled, context.progress),
         Action::PreviewFrame => preview(arguments, backend),
-        Action::PreviewFrames => preview_frames(arguments, backend, context.cancelled, context.progress),
+        Action::PreviewFrames => {
+            preview_frames(arguments, backend, context.cancelled, context.progress)
+        }
         Action::PreviewFramesStatus => {
             let result = backend.call(request("preview.frames.status", arguments)?)?;
             preview_frames_status_outcome(result)
@@ -1158,27 +1197,38 @@ fn mask(mut arguments: Value) -> Result<Request, ApiError> {
         .remove("mask")
         .ok_or_else(|| invalid("missing field `mask`"))?;
     let compound = fields.remove("compoundGroupId");
-    let transition_behavior=fields.remove("transitionBehavior");
-    let entrance_start_at=fields.remove("entranceStartAt");
-    let entrance_end_at=fields.remove("entranceEndAt");
+    let transition_behavior = fields.remove("transitionBehavior");
+    let entrance_start_at = fields.remove("entranceStartAt");
+    let entrance_end_at = fields.remove("entranceEndAt");
     if let Some(unknown) = fields.keys().next() {
         return Err(invalid(&format!("unknown field `{unknown}`")));
     }
-    let mut command_args=json!({"clipId":clip.clone(),"mask":mask.clone()});
-    if let Some(value)=transition_behavior.clone() {command_args["transitionBehavior"]=value;}
-    if let Some(value)=entrance_start_at {command_args["entranceStartAt"]=value;}
-    if let Some(value)=entrance_end_at {command_args["entranceEndAt"]=value;}
+    let mut command_args = json!({"clipId":clip.clone(),"mask":mask.clone()});
+    if let Some(value) = transition_behavior.clone() {
+        command_args["transitionBehavior"] = value;
+    }
+    if let Some(value) = entrance_start_at {
+        command_args["entranceStartAt"] = value;
+    }
+    if let Some(value) = entrance_end_at {
+        command_args["entranceEndAt"] = value;
+    }
     if let Some(group) = compound {
-        let group = group.as_str().filter(|id| !id.trim().is_empty())
+        let group = group
+            .as_str()
+            .filter(|id| !id.trim().is_empty())
             .ok_or_else(|| invalid("compoundGroupId must be a nonempty string"))?;
-        let mut command=command_args;
-        command["op"]=json!("setClipMask");
-        edit("editCompoundChildren", json!({
-            "path": path, "groupId": group, "lockedTracks": [],
-            "command": command
-        }))
+        let mut command = command_args;
+        command["op"] = json!("setClipMask");
+        edit(
+            "editCompoundChildren",
+            json!({
+                "path": path, "groupId": group, "lockedTracks": [],
+                "command": command
+            }),
+        )
     } else {
-        command_args["path"]=path;
+        command_args["path"] = path;
         edit("setClipMask", command_args)
     }
 }
@@ -1370,7 +1420,6 @@ fn preview(mut arguments: Value, backend: &mut dyn Backend) -> Result<Outcome, A
     })
 }
 
-
 const SAMPLE_MAX_FRAMES: usize = 32;
 const SAMPLE_DEFAULT_BATCH: usize = 8;
 const SAMPLE_MAX_BATCH: usize = 32;
@@ -1389,67 +1438,125 @@ struct PreviewFrameBatch<'a> {
 }
 
 fn preview_frame_samples(arguments: &Value) -> Result<PreviewFrameBatch<'_>, ApiError> {
-    let fields = arguments.as_object().ok_or_else(|| ApiError::invalid("arguments must be an object"))?;
-    if fields.keys().any(|key| !matches!(key.as_str(),
-        "path" | "times" | "maxSide" | "requestId" | "frameIds" | "startIndex" | "batchLimit" | "concurrency")) {
+    let fields = arguments
+        .as_object()
+        .ok_or_else(|| ApiError::invalid("arguments must be an object"))?;
+    if fields.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "path"
+                | "times"
+                | "maxSide"
+                | "requestId"
+                | "frameIds"
+                | "startIndex"
+                | "batchLimit"
+                | "concurrency"
+        )
+    }) {
         return Err(ApiError::invalid("unknown preview_frames argument"));
     }
-    let path = fields.get("path").and_then(Value::as_str).filter(|p| !p.is_empty())
+    let path = fields
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())
         .ok_or_else(|| ApiError::invalid("path is required"))?;
-    let input = fields.get("times").and_then(Value::as_array)
+    let input = fields
+        .get("times")
+        .and_then(Value::as_array)
         .filter(|v| (1..=SAMPLE_MAX_FRAMES).contains(&v.len()))
         .ok_or_else(|| ApiError::invalid("times must contain one to 32 timestamps"))?;
     let mut times = Vec::with_capacity(input.len());
     for entry in input {
-        let time = entry.as_f64().filter(|t| t.is_finite() && *t >= 0.0)
+        let time = entry
+            .as_f64()
+            .filter(|t| t.is_finite() && *t >= 0.0)
             .ok_or_else(|| ApiError::invalid("timestamps must be finite and nonnegative"))?;
         if times.last().is_some_and(|last| time <= *last) {
             return Err(ApiError::invalid("timestamps must be strictly increasing"));
         }
         times.push(time);
     }
-    let request_id = fields.get("requestId").map(|value| {
-        value.as_str().filter(|id| !id.trim().is_empty() && id.len() <= 128)
-            .map(str::to_owned)
-            .ok_or_else(|| ApiError::invalid("requestId must be a nonempty string of at most 128 bytes"))
-    }).transpose()?;
+    let request_id = fields
+        .get("requestId")
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|id| !id.trim().is_empty() && id.len() <= 128)
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    ApiError::invalid("requestId must be a nonempty string of at most 128 bytes")
+                })
+        })
+        .transpose()?;
     let frame_ids = if let Some(value) = fields.get("frameIds") {
-        let ids = value.as_array().filter(|ids| ids.len() == times.len())
+        let ids = value
+            .as_array()
+            .filter(|ids| ids.len() == times.len())
             .ok_or_else(|| ApiError::invalid("frameIds must contain one ID for every timestamp"))?;
         let mut output = Vec::with_capacity(ids.len());
         for value in ids {
-            let id = value.as_str().filter(|id| !id.trim().is_empty() && id.len() <= 128)
-                .ok_or_else(|| ApiError::invalid("frameIds must be nonempty strings of at most 128 bytes"))?;
+            let id = value
+                .as_str()
+                .filter(|id| !id.trim().is_empty() && id.len() <= 128)
+                .ok_or_else(|| {
+                    ApiError::invalid("frameIds must be nonempty strings of at most 128 bytes")
+                })?;
             if output.iter().any(|existing| existing.as_str() == id) {
-                return Err(ApiError::invalid("frameIds must be unique within the request"));
+                return Err(ApiError::invalid(
+                    "frameIds must be unique within the request",
+                ));
             }
             output.push(id.to_owned());
         }
         output
     } else {
-        (0..times.len()).map(|index| format!("frame-{index}")).collect()
+        (0..times.len())
+            .map(|index| format!("frame-{index}"))
+            .collect()
     };
     let side = match fields.get("maxSide") {
         None => 480,
-        Some(value) => value.as_u64().filter(|v| (64..=u64::from(SAMPLE_MAX_SIDE)).contains(v))
-            .ok_or_else(|| ApiError::invalid("maxSide must be an integer between 64 and 1280"))? as u32,
+        Some(value) => value
+            .as_u64()
+            .filter(|v| (64..=u64::from(SAMPLE_MAX_SIDE)).contains(v))
+            .ok_or_else(|| ApiError::invalid("maxSide must be an integer between 64 and 1280"))?
+            as u32,
     };
     let start_index = match fields.get("startIndex") {
         None => 0,
-        Some(value) => value.as_u64().filter(|index| *index < times.len() as u64)
-            .ok_or_else(|| ApiError::invalid("startIndex must identify an existing timestamp"))? as usize,
+        Some(value) => value
+            .as_u64()
+            .filter(|index| *index < times.len() as u64)
+            .ok_or_else(|| ApiError::invalid("startIndex must identify an existing timestamp"))?
+            as usize,
     };
     let batch_limit = match fields.get("batchLimit") {
         None => SAMPLE_DEFAULT_BATCH,
-        Some(value) => value.as_u64().filter(|limit| (1..=SAMPLE_MAX_BATCH as u64).contains(limit))
-            .ok_or_else(|| ApiError::invalid("batchLimit must be an integer between 1 and 32"))? as usize,
+        Some(value) => value
+            .as_u64()
+            .filter(|limit| (1..=SAMPLE_MAX_BATCH as u64).contains(limit))
+            .ok_or_else(|| ApiError::invalid("batchLimit must be an integer between 1 and 32"))?
+            as usize,
     };
     let concurrency = match fields.get("concurrency") {
         None => 2,
-        Some(value) => value.as_u64().filter(|workers| (1..=SAMPLE_MAX_CONCURRENCY as u64).contains(workers))
-            .ok_or_else(|| ApiError::invalid("concurrency must be 1 or 2"))? as usize,
+        Some(value) => value
+            .as_u64()
+            .filter(|workers| (1..=SAMPLE_MAX_CONCURRENCY as u64).contains(workers))
+            .ok_or_else(|| ApiError::invalid("concurrency must be 1 or 2"))?
+            as usize,
     };
-    Ok(PreviewFrameBatch { path, request_id, times, frame_ids, side, start_index, batch_limit, concurrency })
+    Ok(PreviewFrameBatch {
+        path,
+        request_id,
+        times,
+        frame_ids,
+        side,
+        start_index,
+        batch_limit,
+        concurrency,
+    })
 }
 
 /// Synchronous compatibility wrapper over the durable asynchronous job API.
@@ -1463,12 +1570,24 @@ fn preview_frames(
 ) -> Result<Outcome, ApiError> {
     let batch = preview_frame_samples(&arguments)?;
     let PreviewFrameBatch {
-        path, request_id, times, frame_ids, side, start_index, batch_limit, concurrency,
+        path,
+        request_id,
+        times,
+        frame_ids,
+        side,
+        start_index,
+        batch_limit,
+        concurrency,
     } = batch;
     let selected_end = start_index.saturating_add(batch_limit).min(times.len());
     if cancelled.load(Ordering::Acquire) {
         return Ok(Outcome::json(cancelled_preview_summary(
-            request_id, &times, &frame_ids, start_index, selected_end, batch_limit,
+            request_id,
+            &times,
+            &frame_ids,
+            start_index,
+            selected_end,
+            batch_limit,
         )));
     }
     let started = backend.call(Request::PreviewFramesStart {
@@ -1481,13 +1600,18 @@ fn preview_frames(
         batch_limit: Some(batch_limit),
         concurrency: Some(concurrency),
     })?;
-    let job = started.get("job").and_then(Value::as_str)
+    let job = started
+        .get("job")
+        .and_then(Value::as_str)
         .ok_or_else(|| ApiError::failed("preview.frames.start did not return a job identifier"))?
         .to_owned();
 
     loop {
         if cancelled.load(Ordering::Acquire) {
-            let _ = backend.call(Request::PreviewFramesCancel { path: path.to_owned(), job: job.clone() });
+            let _ = backend.call(Request::PreviewFramesCancel {
+                path: path.to_owned(),
+                job: job.clone(),
+            });
             break;
         }
         let status = backend.call(Request::PreviewFramesStatus {
@@ -1496,11 +1620,21 @@ fn preview_frames(
             after_index: Some(0),
             include_frames: Some(false),
         })?;
-        let completed = status.get("selectedCompletedCount").or_else(|| status.get("completedCount")).and_then(Value::as_f64).unwrap_or(0.0);
-        let selected = status.get("selectedCount").and_then(Value::as_f64)
+        let completed = status
+            .get("selectedCompletedCount")
+            .or_else(|| status.get("completedCount"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let selected = status
+            .get("selectedCount")
+            .and_then(Value::as_f64)
             .unwrap_or((selected_end - start_index) as f64);
         if let Some(report) = progress {
-            report(completed.min(selected), selected, format!("Preview job {job}: {completed:.0}/{selected:.0} frames"));
+            report(
+                completed.min(selected),
+                selected,
+                format!("Preview job {job}: {completed:.0}/{selected:.0} frames"),
+            );
         }
         if status.get("state").and_then(Value::as_str) != Some("running") {
             break;
@@ -1525,12 +1659,18 @@ fn cancelled_preview_summary(
     selected_end: usize,
     batch_limit: usize,
 ) -> Value {
-    let frame_results: Vec<Value> = times.iter().enumerate().map(|(index, time)| json!({
-        "index":index,
-        "frameId":frame_ids[index],
-        "time":time,
-        "status":if index < start_index { "skipped" } else { "pending" }
-    })).collect();
+    let frame_results: Vec<Value> = times
+        .iter()
+        .enumerate()
+        .map(|(index, time)| {
+            json!({
+                "index":index,
+                "frameId":frame_ids[index],
+                "time":time,
+                "status":if index < start_index { "skipped" } else { "pending" }
+            })
+        })
+        .collect();
     let pending_ids: Vec<String> = frame_ids.iter().skip(start_index).cloned().collect();
     json!({
         "requestId":request_id,
@@ -1562,7 +1702,10 @@ fn preview_frames_status_outcome(mut result: Value) -> Result<Outcome, ApiError>
         for frame in frame_results {
             let png = frame.get("png").and_then(Value::as_str).map(str::to_owned);
             if let Some(png) = png {
-                let frame_id = frame.get("frameId").and_then(Value::as_str).unwrap_or("frame");
+                let frame_id = frame
+                    .get("frameId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("frame");
                 let time = frame.get("time").and_then(Value::as_f64).unwrap_or(0.0);
                 let width = frame.get("width").and_then(Value::as_u64).unwrap_or(0);
                 let height = frame.get("height").and_then(Value::as_u64).unwrap_or(0);
@@ -1576,14 +1719,31 @@ fn preview_frames_status_outcome(mut result: Value) -> Result<Outcome, ApiError>
             }
         }
     }
-    let job = result.get("job").and_then(Value::as_str).unwrap_or("unknown");
-    let state = result.get("state").and_then(Value::as_str).unwrap_or("unknown");
-    let completed = result.get("selectedCompletedCount").or_else(|| result.get("completedCount")).and_then(Value::as_u64).unwrap_or(0);
-    let total = result.get("selectedCount").and_then(Value::as_u64).unwrap_or(0);
+    let job = result
+        .get("job")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let state = result
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let completed = result
+        .get("selectedCompletedCount")
+        .or_else(|| result.get("completedCount"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let total = result
+        .get("selectedCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     content.push(json!({"type":"text","text":format!(
         "Preview job {job}: {state}; {completed}/{total} selected frames completed."
     )}));
-    Ok(Outcome { content, structured: Some(result), is_error: false })
+    Ok(Outcome {
+        content,
+        structured: Some(result),
+        is_error: false,
+    })
 }
 
 #[cfg(test)]
@@ -1598,20 +1758,53 @@ mod tests {
             ("filesystem_roots", json!({})),
             ("filesystem_list", json!({"path":"scenebuilder"})),
             ("filesystem_inspect", json!({"path":"scenebuilder"})),
-            ("filesystem_search", json!({"path":"scenebuilder","extension":"mp4"})),
-            ("filesystem_read", json!({"path":"scenebuilder/example.txt"})),
+            (
+                "filesystem_search",
+                json!({"path":"scenebuilder","extension":"mp4"}),
+            ),
+            (
+                "filesystem_read",
+                json!({"path":"scenebuilder/example.txt"}),
+            ),
             ("filesystem_metadata", json!({"path":"scenebuilder"})),
-            ("filesystem_hash", json!({"path":"scenebuilder/example.txt"})),
-            ("filesystem_mkdir", json!({"path":"scenebuilder/example.txt","confirm":true})),
-            ("filesystem_copy", json!({"path":"scenebuilder/example.txt","destination":"scenebuilder/example2.txt","confirm":true})),
-            ("filesystem_write", json!({"path":"scenebuilder/example.txt","content":"hello","confirm":true})),
-            ("filesystem_move", json!({"path":"scenebuilder/example.txt","destination":"scenebuilder/example2.txt","confirm":true})),
-            ("filesystem_rename", json!({"path":"scenebuilder/example.txt","destination":"scenebuilder/example2.txt","confirm":true})),
-            ("filesystem_delete", json!({"path":"scenebuilder/example.txt","confirm":true})),
+            (
+                "filesystem_hash",
+                json!({"path":"scenebuilder/example.txt"}),
+            ),
+            (
+                "filesystem_mkdir",
+                json!({"path":"scenebuilder/example.txt","confirm":true}),
+            ),
+            (
+                "filesystem_copy",
+                json!({"path":"scenebuilder/example.txt","destination":"scenebuilder/example2.txt","confirm":true}),
+            ),
+            (
+                "filesystem_write",
+                json!({"path":"scenebuilder/example.txt","content":"hello","confirm":true}),
+            ),
+            (
+                "filesystem_move",
+                json!({"path":"scenebuilder/example.txt","destination":"scenebuilder/example2.txt","confirm":true}),
+            ),
+            (
+                "filesystem_rename",
+                json!({"path":"scenebuilder/example.txt","destination":"scenebuilder/example2.txt","confirm":true}),
+            ),
+            (
+                "filesystem_delete",
+                json!({"path":"scenebuilder/example.txt","confirm":true}),
+            ),
             ("project_list", json!({})),
             ("project_recent_list", json!({})),
-            ("project_delete", json!({"path":"/tmp/Disposable","expectedName":"Disposable","confirm":true})),
-            ("project_remove_from_recent", json!({"path":"/tmp/Missing","confirm":true})),
+            (
+                "project_delete",
+                json!({"path":"/tmp/Disposable","expectedName":"Disposable","confirm":true}),
+            ),
+            (
+                "project_remove_from_recent",
+                json!({"path":"/tmp/Missing","confirm":true}),
+            ),
             (
                 "project_create",
                 json!({ "location": "/tmp", "name": "Cut", "video": { "width": 1080, "height": 1920, "rateNum": 30, "rateDen": 1 } }),
@@ -1620,56 +1813,152 @@ mod tests {
             ("project_save", json!({ "path": "/tmp/Cut" })),
             ("project_close", json!({ "path": "/tmp/Cut", "save": true })),
             ("timeline_read", json!({ "path": "/tmp/Cut" })),
-            ("preset_catalogue", json!({"path":"/tmp/Cut","family":"animation","limit":10})),
-            ("narration_sections", json!({"path":"/tmp/Cut","confirmUpload":true,"mode":"generate"})),
-            ("narration_transcribe", json!({"path":"/tmp/Cut","sourceClipId":"voice","confirmUpload":true})),
+            (
+                "preset_catalogue",
+                json!({"path":"/tmp/Cut","family":"animation","limit":10}),
+            ),
+            (
+                "narration_sections",
+                json!({"path":"/tmp/Cut","confirmUpload":true,"mode":"generate"}),
+            ),
+            (
+                "narration_transcribe",
+                json!({"path":"/tmp/Cut","sourceClipId":"voice","confirmUpload":true}),
+            ),
             ("narration_status", json!({"path":"/tmp/Cut"})),
-            ("narration_read", json!({"path":"/tmp/Cut","sourceClipId":"voice","limit":10})),
-            ("narration_normalization_preview", json!({"path":"/tmp/Cut","sourceClipId":"voice"})),
+            (
+                "narration_read",
+                json!({"path":"/tmp/Cut","sourceClipId":"voice","limit":10}),
+            ),
+            (
+                "narration_normalization_preview",
+                json!({"path":"/tmp/Cut","sourceClipId":"voice"}),
+            ),
             ("narration_cancel", json!({"path":"/tmp/Cut"})),
-            ("gpu_zip_prepare", json!({"path":"/tmp/Cut","confirm":true,"expectedRevision":"r"})),
+            (
+                "gpu_zip_prepare",
+                json!({"path":"/tmp/Cut","confirm":true,"expectedRevision":"r"}),
+            ),
             ("gpu_zip_status", json!({"path":"/tmp/Cut"})),
             ("gpu_zip_cancel", json!({"path":"/tmp/Cut"})),
-            ("narration_export", json!({"path":"/tmp/Cut","sourceClipId":"voice","confirmExport":true})),
-            ("narration_import", json!({"path":"/tmp/Cut","sourceClipId":"voice","confirmImport":true})),
+            (
+                "narration_export",
+                json!({"path":"/tmp/Cut","sourceClipId":"voice","confirmExport":true}),
+            ),
+            (
+                "narration_import",
+                json!({"path":"/tmp/Cut","sourceClipId":"voice","confirmImport":true}),
+            ),
             ("project_summary", json!({"path":"/tmp/Cut"})),
             ("clips_select", json!({"path":"/tmp/Cut"})),
             ("timeline_validate", json!({"path":"/tmp/Cut"})),
             ("editing_capabilities", json!({"path":"/tmp/Cut"})),
             ("editor_readiness", json!({"path":"/tmp/Cut"})),
             ("editing_quality", json!({"path":"/tmp/Cut"})),
-            ("smart_template_library", json!({"path":"/tmp/Cut","mode":"favorite","id":"Documentary","favorite":true,"confirm":true,"expectedRevision":"abc"})),
-            ("caption_preset_library", json!({"path":"/tmp/Cut","mode":"save","sourceClipId":"c1","name":"Editorial","confirm":true,"expectedRevision":"abc"})),
-            ("overlay_preset_library", json!({"path":"/tmp/Cut","mode":"save","groupId":"g1","name":"Editorial overlay","confirm":true,"expectedRevision":"abc"})),
-            ("overlay_gradient_edit", json!({"path":"/tmp/Cut","clipId":"c1","gradient":{"from":"#112233","to":"#445566","angle":45},"confirm":true,"expectedRevision":"abc"})),
-            ("overlay_asset_prepare", json!({"path":"/tmp/Cut","gradient":{"from":"#112233","to":"#445566","angle":45},"confirm":true})),
-            ("text_placement_plan", json!({"path":"/tmp/Cut","width":0.3,"height":0.2,"protectedFrames":[{"time":0,"regions":[]}]})),
-            ("narration_sync_plan", json!({"path":"/tmp/Cut","sourceClipId":"voice","visualTrackId":"T1","moments":[{"cueIndex":0,"intent":"opening"}]})),
-            ("sfx_library", json!({"path":"/tmp/Cut","mode":"prepare","id":"sfx.whoosh","confirm":true})),
-            ("recipe_plan", json!({"path":"/tmp/Cut","recipe":{"version":1,"name":"Test","seed":"fixed","operations":[{"action":"bulk_adjustment","clipIds":["c1"],"mode":"set","settings":{"scale":1.2}}]}})),
-            ("batch_edit", json!({"path":"/tmp/Cut","expectedRevision":"fixture-revision","batchId":"fixture-batch","minimumFontSizePx":70,
+            (
+                "smart_template_library",
+                json!({"path":"/tmp/Cut","mode":"favorite","id":"Documentary","favorite":true,"confirm":true,"expectedRevision":"abc"}),
+            ),
+            (
+                "caption_preset_library",
+                json!({"path":"/tmp/Cut","mode":"save","sourceClipId":"c1","name":"Editorial","confirm":true,"expectedRevision":"abc"}),
+            ),
+            (
+                "overlay_preset_library",
+                json!({"path":"/tmp/Cut","mode":"save","groupId":"g1","name":"Editorial overlay","confirm":true,"expectedRevision":"abc"}),
+            ),
+            (
+                "overlay_gradient_edit",
+                json!({"path":"/tmp/Cut","clipId":"c1","gradient":{"from":"#112233","to":"#445566","angle":45},"confirm":true,"expectedRevision":"abc"}),
+            ),
+            (
+                "overlay_asset_prepare",
+                json!({"path":"/tmp/Cut","gradient":{"from":"#112233","to":"#445566","angle":45},"confirm":true}),
+            ),
+            (
+                "text_placement_plan",
+                json!({"path":"/tmp/Cut","width":0.3,"height":0.2,"protectedFrames":[{"time":0,"regions":[]}]}),
+            ),
+            (
+                "narration_sync_plan",
+                json!({"path":"/tmp/Cut","sourceClipId":"voice","visualTrackId":"T1","moments":[{"cueIndex":0,"intent":"opening"}]}),
+            ),
+            (
+                "sfx_library",
+                json!({"path":"/tmp/Cut","mode":"prepare","id":"sfx.whoosh","confirm":true}),
+            ),
+            (
+                "recipe_plan",
+                json!({"path":"/tmp/Cut","recipe":{"version":1,"name":"Test","seed":"fixed","operations":[{"action":"bulk_adjustment","clipIds":["c1"],"mode":"set","settings":{"scale":1.2}}]}}),
+            ),
+            (
+                "batch_edit",
+                json!({"path":"/tmp/Cut","expectedRevision":"fixture-revision","batchId":"fixture-batch","minimumFontSizePx":70,
                 "operations":[{"action":"bulk_animation","operationId":"remove-motion","clipIds":["c1"],"mode":"remove"},
                     {"action":"bulk_effects","operationId":"apply-effects","target":{"kind":"video"},"mode":"random"},
                     {"action":"text_add","operationId":"add-title","trackId":"t1","start":0.0,"duration":1.0,
-                        "style":{"content":"Documentary title","fontSizePx":70}}]})),
-            ("bulk_animation", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
-            ("bulk_transition", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
-            ("bulk_effects", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
-            ("bulk_canvas", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
-            ("bulk_adjustment", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"fill","focalX":0.32,"focalY":0.58,"at":0.5})),
-            ("caption_configure", json!({"path":"/tmp/Cut","presetId":"cuda-caption.classic-subtitle"})),
+                        "style":{"content":"Documentary title","fontSizePx":70}}]}),
+            ),
+            (
+                "bulk_animation",
+                json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"}),
+            ),
+            (
+                "bulk_transition",
+                json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"}),
+            ),
+            (
+                "bulk_effects",
+                json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"}),
+            ),
+            (
+                "bulk_canvas",
+                json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"}),
+            ),
+            (
+                "bulk_adjustment",
+                json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"fill","focalX":0.32,"focalY":0.58,"at":0.5}),
+            ),
+            (
+                "caption_configure",
+                json!({"path":"/tmp/Cut","presetId":"cuda-caption.classic-subtitle"}),
+            ),
             ("project_home_list", json!({})),
-            ("project_home_open", json!({"path":"/tmp/Cut","confirm":true})),
-            ("project_home_create", json!({"location":"/tmp","name":"Cut","confirm":true})),
+            (
+                "project_home_open",
+                json!({"path":"/tmp/Cut","confirm":true}),
+            ),
+            (
+                "project_home_create",
+                json!({"location":"/tmp","name":"Cut","confirm":true}),
+            ),
             ("c_builder_headless_inspect", json!({})),
-            ("c_builder_headless_generate", json!({"expectedRevision":"r","introSeconds":5,"introVideoIds":[0],"confirm":true})),
+            (
+                "c_builder_headless_generate",
+                json!({"expectedRevision":"r","introSeconds":5,"introVideoIds":[0],"confirm":true}),
+            ),
             ("c_builder_status", json!({})),
-            ("c_builder_execute", json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":true})),
+            (
+                "c_builder_execute",
+                json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":true}),
+            ),
             ("c_builder_cancel", json!({"expectedRevision":"r"})),
-            ("c_builder_preview", json!({"expectedRevision":"r","profile":{},"mode":"preview"})),
-            ("c_builder_retry_used", json!({"expectedRevision":"r","confirmArchiveUsed":true})),
-            ("c_builder_open_generated", json!({"expectedRevision":"r","confirm":true})),
-            ("c_builder_plan", json!({"expectedRevision":"r","profile":{}})),
+            (
+                "c_builder_preview",
+                json!({"expectedRevision":"r","profile":{},"mode":"preview"}),
+            ),
+            (
+                "c_builder_retry_used",
+                json!({"expectedRevision":"r","confirmArchiveUsed":true}),
+            ),
+            (
+                "c_builder_open_generated",
+                json!({"expectedRevision":"r","confirm":true}),
+            ),
+            (
+                "c_builder_plan",
+                json!({"expectedRevision":"r","profile":{}}),
+            ),
             ("project_get", json!({ "path": "/tmp/Cut" })),
             (
                 "project_set_video",
@@ -1754,15 +2043,24 @@ mod tests {
                 json!({ "path": "/tmp/Cut", "clipId": "c1", "mask": { "shape": "heart", "width": 0.5, "feather": 0.1, "invert": true },
                     "transitionBehavior":"combine","entranceStartAt":0.0,"entranceEndAt":0.25 }),
             ),
-            ("compositing_inspect", json!({"path":"/tmp/Cut","clipId":"c1","startTime":1.0,"endTime":2.0,
-                "fields":["opacity","blend","underlyingLayers"]})),
-            ("framing_plan", json!({"sourceWidth":1920,"sourceHeight":1080,
+            (
+                "compositing_inspect",
+                json!({"path":"/tmp/Cut","clipId":"c1","startTime":1.0,"endTime":2.0,
+                "fields":["opacity","blend","underlyingLayers"]}),
+            ),
+            (
+                "framing_plan",
+                json!({"sourceWidth":1920,"sourceHeight":1080,
                 "canvasWidth":1080,"canvasHeight":1920,"cropLeft":0.05,"cropRight":0.05,
-                "framing":"fill","rotationDegrees":0.0,"focalX":0.7,"focalY":0.45})),
-            ("mask_geometry", json!({"sourceWidth":4000,"sourceHeight":1000,
+                "framing":"fill","rotationDegrees":0.0,"focalX":0.7,"focalY":0.45}),
+            ),
+            (
+                "mask_geometry",
+                json!({"sourceWidth":4000,"sourceHeight":1000,
                 "canvasWidth":1920,"canvasHeight":1080,"cropLeft":0.1,"cropRight":0.1,
                 "effectiveScaleX":1.2,"effectiveScaleY":0.9,"clipRotationDegrees":15.0,
-                "canvasOffsetXPx":120.0,"canvasOffsetYPx":-40.0})),
+                "canvasOffsetXPx":120.0,"canvasOffsetYPx":-40.0}),
+            ),
             (
                 "clip_stabilize",
                 json!({ "path": "/tmp/Cut", "clipId": "c1", "stabilize": { "smoothness": 0.7, "maxZoom": 1.2, "tripod": false } }),
@@ -1792,11 +2090,26 @@ mod tests {
                 "preview_frame",
                 json!({ "path": "/tmp/Cut", "time": 1.5, "width": 320, "height": 180 }),
             ),
-            ("preview_frames", json!({"path":"/tmp/Cut","times":[0.0,0.5,1.0],"maxSide":320})),
-            ("preview_frames_start", json!({"path":"/tmp/Cut","times":[0.0,0.5],"maxSide":320})),
-            ("preview_frames_status", json!({"path":"/tmp/Cut","job":"preview-00000001","includeFrames":false})),
-            ("preview_frames_cancel", json!({"path":"/tmp/Cut","job":"preview-00000001"})),
-            ("preview_frames_resume", json!({"path":"/tmp/Cut","job":"preview-00000001","mode":"failed"})),
+            (
+                "preview_frames",
+                json!({"path":"/tmp/Cut","times":[0.0,0.5,1.0],"maxSide":320}),
+            ),
+            (
+                "preview_frames_start",
+                json!({"path":"/tmp/Cut","times":[0.0,0.5],"maxSide":320}),
+            ),
+            (
+                "preview_frames_status",
+                json!({"path":"/tmp/Cut","job":"preview-00000001","includeFrames":false}),
+            ),
+            (
+                "preview_frames_cancel",
+                json!({"path":"/tmp/Cut","job":"preview-00000001"}),
+            ),
+            (
+                "preview_frames_resume",
+                json!({"path":"/tmp/Cut","job":"preview-00000001","mode":"failed"}),
+            ),
         ]
     }
 
@@ -1834,25 +2147,39 @@ mod tests {
         let toolbox = Toolbox::new();
         let listed = toolbox.list();
         let size = discovery_size(&listed);
-        eprintln!("Combined MCP tools/list: {} tools, {} bytes", listed.len(), size);
+        eprintln!(
+            "Combined MCP tools/list: {} tools, {} bytes",
+            listed.len(),
+            size
+        );
         if size > DISCOVERY_WARNING_BYTES {
-            eprintln!("MCP discovery size warning: {size} bytes exceeds advisory {DISCOVERY_WARNING_BYTES}");
+            eprintln!(
+                "MCP discovery size warning: {size} bytes exceeds advisory {DISCOVERY_WARNING_BYTES}"
+            );
         }
-        let advertised: std::collections::BTreeSet<_> =
-            listed.iter().map(|tool| tool["name"].as_str().expect("named")).collect();
+        let advertised: std::collections::BTreeSet<_> = listed
+            .iter()
+            .map(|tool| tool["name"].as_str().expect("named"))
+            .collect();
         let samples = samples();
         let sampled: std::collections::BTreeSet<_> =
             samples.iter().map(|(name, _)| *name).collect();
         assert_eq!(sampled.len(), samples.len(), "duplicate sample name");
         assert_eq!(advertised, sampled, "exact discovery/sample coverage");
         for (name, sample) in samples {
-            let advertised_tool = listed.iter().find(|tool| tool["name"].as_str() == Some(name)).unwrap();
+            let advertised_tool = listed
+                .iter()
+                .find(|tool| tool["name"].as_str() == Some(name))
+                .unwrap();
             let schema = &advertised_tool["inputSchema"];
             check(schema, &sample, schema, name).unwrap_or_else(|why| panic!("{why}"));
             let (tool, internal) = toolbox.find(name).unwrap();
-            let expected = if matches!(&tool.action, Action::Production(_) | Action::Filesystem(_)) {
+            let expected = if matches!(&tool.action, Action::Production(_) | Action::Filesystem(_))
+            {
                 internal.clone()
-            } else { crate::schema::compact(internal.clone()) };
+            } else {
+                crate::schema::compact(internal.clone())
+            };
             assert_eq!(
                 crate::schema::expand_discovery_nodes(&expected, schema.clone()),
                 expected,
@@ -1871,10 +2198,19 @@ mod tests {
             assert_eq!(report["sfx"][feature], true, "{feature}");
         }
         for (name, sample) in [
-            ("preset_catalogue", json!({"path":"/tmp/Cut","family":"sfx"})),
-            ("sfx_library", json!({"path":"/tmp/Cut","mode":"favorite","id":"sfx.whoosh","favorite":true,"confirm":true})),
-            ("batch_edit", json!({"path":"/tmp/Cut","expectedRevision":"fixture-revision","batchId":"sfx-batch",
-                "operations":[{"action":"sfx_add","operationId":"sfx-op-1","mediaId":"m1","trackId":"t1","start":1.25,"volume":0.26}]})),
+            (
+                "preset_catalogue",
+                json!({"path":"/tmp/Cut","family":"sfx"}),
+            ),
+            (
+                "sfx_library",
+                json!({"path":"/tmp/Cut","mode":"favorite","id":"sfx.whoosh","favorite":true,"confirm":true}),
+            ),
+            (
+                "batch_edit",
+                json!({"path":"/tmp/Cut","expectedRevision":"fixture-revision","batchId":"sfx-batch",
+                "operations":[{"action":"sfx_add","operationId":"sfx-op-1","mediaId":"m1","trackId":"t1","start":1.25,"volume":0.26}]}),
+            ),
         ] {
             let listed = toolbox.list();
             let tool = listed.iter().find(|tool| tool["name"] == name).unwrap();
@@ -1887,14 +2223,34 @@ mod tests {
     fn paginated_discovery_preserves_full_legacy_catalogue() {
         let toolbox = Toolbox::new();
         let full = toolbox.list();
-        for name in ["filesystem_roots","filesystem_list","filesystem_inspect","filesystem_search",
-                     "filesystem_read","filesystem_metadata","narration_normalization_preview"] {
-            assert_eq!(full.iter().filter(|tool|tool["name"] == name).count(),1,"missing or duplicate {name}");
+        for name in [
+            "filesystem_roots",
+            "filesystem_list",
+            "filesystem_inspect",
+            "filesystem_search",
+            "filesystem_read",
+            "filesystem_metadata",
+            "narration_normalization_preview",
+        ] {
+            assert_eq!(
+                full.iter().filter(|tool| tool["name"] == name).count(),
+                1,
+                "missing or duplicate {name}"
+            );
         }
-        assert_eq!(toolbox.list_page(&json!({})).unwrap(), json!({"tools": &full}));
+        assert_eq!(
+            toolbox.list_page(&json!({})).unwrap(),
+            json!({"tools": &full})
+        );
         for (mut params, budget) in [
-            (json!({"_meta":{"scenebuilder.toolsPageBytes":16384}}), MIN_PAGE_BYTES),
-            (json!({"_meta":{"scenebuilder.toolsPageBytes":262144}}), MAX_PAGE_BYTES),
+            (
+                json!({"_meta":{"scenebuilder.toolsPageBytes":16384}}),
+                MIN_PAGE_BYTES,
+            ),
+            (
+                json!({"_meta":{"scenebuilder.toolsPageBytes":262144}}),
+                MAX_PAGE_BYTES,
+            ),
         ] {
             let mut gathered = Vec::new();
             let mut seen = std::collections::BTreeSet::new();
@@ -1908,7 +2264,9 @@ mod tests {
                 if let Some(cursor) = result["nextCursor"].as_str() {
                     assert!(seen.insert(cursor.to_owned()), "repeated cursor");
                     params = json!({"cursor":cursor});
-                } else { break; }
+                } else {
+                    break;
+                }
             }
             assert_eq!(gathered, full);
         }
@@ -1933,11 +2291,17 @@ mod tests {
             let (tool, schema) = toolbox.find(name).unwrap_or_else(|| panic!("no {name}"));
             check(schema, &sample, schema, name).unwrap_or_else(|why| panic!("{why}"));
             if matches!(tool.action, Action::Production("mask_geometry")) {
-                assert!(crate::production::mask_geometry(&sample).is_ok(), "mask_geometry calculation");
+                assert!(
+                    crate::production::mask_geometry(&sample).is_ok(),
+                    "mask_geometry calculation"
+                );
                 continue;
             }
             if matches!(tool.action, Action::Production("framing_plan")) {
-                assert!(crate::production::framing_plan(&sample).is_ok(), "framing_plan calculation");
+                assert!(
+                    crate::production::framing_plan(&sample).is_ok(),
+                    "framing_plan calculation"
+                );
                 continue;
             }
             if matches!(tool.action, Action::Production("compositing_inspect")) {
@@ -1964,10 +2328,14 @@ mod tests {
                 Action::PreviewFrames => {
                     let batch = preview_frame_samples(&sample).expect("valid frame sample");
                     Ok(Request::PreviewFramesStart {
-                        path: batch.path.to_owned(), times: batch.times,
-                        request_id: batch.request_id, frame_ids: Some(batch.frame_ids),
-                        max_side: Some(batch.side), start_index: Some(batch.start_index),
-                        batch_limit: Some(batch.batch_limit), concurrency: Some(batch.concurrency),
+                        path: batch.path.to_owned(),
+                        times: batch.times,
+                        request_id: batch.request_id,
+                        frame_ids: Some(batch.frame_ids),
+                        max_side: Some(batch.side),
+                        start_index: Some(batch.start_index),
+                        batch_limit: Some(batch.batch_limit),
+                        concurrency: Some(batch.concurrency),
                     })
                 }
                 Action::Mask => mask(sample.clone()),
@@ -1988,18 +2356,20 @@ mod tests {
         assert_eq!(plain["command"]["op"], "setClipMask");
         assert!(plain["command"]["mask"].is_null());
         let scoped = mask(json!({"path":"/p","clipId":"c1","compoundGroupId":"g1",
-            "mask":{"shape":"rectangle","roundness":0.4}})).unwrap();
+            "mask":{"shape":"rectangle","roundness":0.4}}))
+        .unwrap();
         let scoped = serde_json::to_value(scoped).unwrap();
         assert_eq!(scoped["command"]["op"], "editCompoundChildren");
         assert_eq!(scoped["command"]["groupId"], "g1");
         assert_eq!(scoped["command"]["command"]["op"], "setClipMask");
         assert_eq!(scoped["command"]["command"]["clipId"], "c1");
         assert_eq!(scoped["command"]["command"]["mask"]["shape"], "rectangle");
-        let combined=mask(json!({"path":"/p","clipId":"c2","mask":{"shape":"circle"},
-            "transitionBehavior":"combine","entranceStartAt":0.0,"entranceEndAt":0.3})).unwrap();
-        let combined=serde_json::to_value(combined).unwrap();
-        assert_eq!(combined["command"]["transitionBehavior"],"combine");
-        assert_eq!(combined["command"]["entranceEndAt"],0.3);
+        let combined = mask(json!({"path":"/p","clipId":"c2","mask":{"shape":"circle"},
+            "transitionBehavior":"combine","entranceStartAt":0.0,"entranceEndAt":0.3}))
+        .unwrap();
+        let combined = serde_json::to_value(combined).unwrap();
+        assert_eq!(combined["command"]["transitionBehavior"], "combine");
+        assert_eq!(combined["command"]["entranceEndAt"], 0.3);
         assert!(mask(json!({"path":"/p","clipId":"c1","mask":null,"compoundGroupId":""})).is_err());
         assert!(mask(json!({"path":"/p","clipId":"c1","mask":null,"compoundGroupId":12})).is_err());
     }
@@ -2008,22 +2378,22 @@ mod tests {
     fn sequential_preview_validates_bounds_order_and_retry_identifiers() {
         let valid = json!({"path":"/p","times":[0.0,0.5,1.0]});
         let batch = preview_frame_samples(&valid).unwrap();
-        assert_eq!(batch.times, vec![0.0,0.5,1.0]);
+        assert_eq!(batch.times, vec![0.0, 0.5, 1.0]);
         assert_eq!(batch.side, 480);
         assert_eq!(batch.batch_limit, SAMPLE_DEFAULT_BATCH);
-        assert_eq!(batch.frame_ids, vec!["frame-0","frame-1","frame-2"]);
+        assert_eq!(batch.frame_ids, vec!["frame-0", "frame-1", "frame-2"]);
         let full = json!({"path":"/p","times":(0..32).collect::<Vec<_>>(),"maxSide":1280});
         let batch = preview_frame_samples(&full).unwrap();
-        assert_eq!(batch.times.len(),32);
-        assert_eq!(batch.side,1280);
+        assert_eq!(batch.times.len(), 32);
+        assert_eq!(batch.side, 1280);
         assert_eq!(batch.batch_limit, SAMPLE_DEFAULT_BATCH);
         let resumed = json!({"path":"/p","times":[0.0,0.5,1.0],"requestId":"r1",
             "frameIds":["a","b","c"],"startIndex":1,"batchLimit":2});
         let batch = preview_frame_samples(&resumed).unwrap();
-        assert_eq!(batch.request_id.as_deref(),Some("r1"));
-        assert_eq!(batch.start_index,1);
-        assert_eq!(batch.batch_limit,2);
-        assert_eq!(batch.frame_ids,vec!["a","b","c"]);
+        assert_eq!(batch.request_id.as_deref(), Some("r1"));
+        assert_eq!(batch.start_index, 1);
+        assert_eq!(batch.batch_limit, 2);
+        assert_eq!(batch.frame_ids, vec!["a", "b", "c"]);
         for invalid in [
             json!({"path":"/p","times":[]}),
             json!({"path":"/p","times":[1,0]}),
@@ -2054,19 +2424,33 @@ mod tests {
         fn call(&mut self, request: Request) -> Result<Value, ApiError> {
             self.calls += 1;
             match request {
-                Request::PreviewFramesStart { times, frame_ids, request_id, .. } => {
-                    let ids = frame_ids.unwrap_or_else(|| (0..times.len()).map(|index| format!("frame-{index}")).collect());
+                Request::PreviewFramesStart {
+                    times,
+                    frame_ids,
+                    request_id,
+                    ..
+                } => {
+                    let ids = frame_ids.unwrap_or_else(|| {
+                        (0..times.len())
+                            .map(|index| format!("frame-{index}"))
+                            .collect()
+                    });
                     self.batch = Some((times.clone(), ids, request_id));
                     Ok(json!({"job":"preview-1","selectedCount":times.len(),"state":"running"}))
                 }
                 Request::PreviewFramesStatus { .. } => {
-                    let (times, ids, request_id) = self.batch.clone()
+                    let (times, ids, request_id) = self
+                        .batch
+                        .clone()
                         .ok_or_else(|| ApiError::invalid("preview job was not started"))?;
                     let mut frame_results = Vec::new();
                     let mut frames = Vec::new();
                     let mut retry_ids = Vec::new();
                     for (index, time) in times.iter().enumerate() {
-                        if self.fail_at.is_some_and(|failed| (failed - *time).abs() < 0.0001) {
+                        if self
+                            .fail_at
+                            .is_some_and(|failed| (failed - *time).abs() < 0.0001)
+                        {
                             retry_ids.push(ids[index].clone());
                             frame_results.push(json!({
                                 "index":index,"frameId":ids[index],"time":time,
@@ -2106,38 +2490,58 @@ mod tests {
 
     #[test]
     fn preview_batch_preserves_successes_and_exposes_targeted_retries() {
-        let mut backend = PreviewFixtureBackend { fail_at:Some(0.5), calls:0, batch:None };
+        let mut backend = PreviewFixtureBackend {
+            fail_at: Some(0.5),
+            calls: 0,
+            batch: None,
+        };
         let cancelled = AtomicBool::new(false);
-        let outcome = preview_frames(json!({
-            "path":"/p","times":[0.0,0.5,1.0],"requestId":"doc-30s",
-            "frameIds":["opening","middle","ending"],"batchLimit":3
-        }), &mut backend, &cancelled, None).unwrap();
+        let outcome = preview_frames(
+            json!({
+                "path":"/p","times":[0.0,0.5,1.0],"requestId":"doc-30s",
+                "frameIds":["opening","middle","ending"],"batchLimit":3
+            }),
+            &mut backend,
+            &cancelled,
+            None,
+        )
+        .unwrap();
         let result = outcome.structured.unwrap();
-        assert_eq!(result["requestId"],"doc-30s");
-        assert_eq!(result["frames"].as_array().unwrap().len(),2);
-        assert_eq!(result["frameResults"][0]["status"],"succeeded");
-        assert_eq!(result["frameResults"][1]["status"],"failed");
-        assert_eq!(result["frameResults"][2]["status"],"succeeded");
-        assert_eq!(result["retryFrameIds"],json!(["middle"]));
-        assert_eq!(result["complete"],false);
-        assert_eq!(result["pendingCount"],0);
+        assert_eq!(result["requestId"], "doc-30s");
+        assert_eq!(result["frames"].as_array().unwrap().len(), 2);
+        assert_eq!(result["frameResults"][0]["status"], "succeeded");
+        assert_eq!(result["frameResults"][1]["status"], "failed");
+        assert_eq!(result["frameResults"][2]["status"], "succeeded");
+        assert_eq!(result["retryFrameIds"], json!(["middle"]));
+        assert_eq!(result["complete"], false);
+        assert_eq!(result["pendingCount"], 0);
         assert!(!outcome.is_error);
     }
 
     #[test]
     fn cancelled_preview_returns_completed_state_without_losing_retry_context() {
-        let mut backend = PreviewFixtureBackend { fail_at:None, calls:0, batch:None };
+        let mut backend = PreviewFixtureBackend {
+            fail_at: None,
+            calls: 0,
+            batch: None,
+        };
         let cancelled = AtomicBool::new(true);
-        let outcome = preview_frames(json!({
-            "path":"/p","times":[0.0,0.5],"requestId":"cancelled-batch",
-            "frameIds":["a","b"]
-        }), &mut backend, &cancelled, None).unwrap();
+        let outcome = preview_frames(
+            json!({
+                "path":"/p","times":[0.0,0.5],"requestId":"cancelled-batch",
+                "frameIds":["a","b"]
+            }),
+            &mut backend,
+            &cancelled,
+            None,
+        )
+        .unwrap();
         let result = outcome.structured.unwrap();
-        assert_eq!(result["cancelled"],true);
-        assert_eq!(result["frames"],json!([]));
-        assert_eq!(result["pendingFrameIds"],json!(["a","b"]));
-        assert_eq!(result["nextOffset"],0);
-        assert_eq!(backend.calls,0);
+        assert_eq!(result["cancelled"], true);
+        assert_eq!(result["frames"], json!([]));
+        assert_eq!(result["pendingFrameIds"], json!(["a", "b"]));
+        assert_eq!(result["nextOffset"], 0);
+        assert_eq!(backend.calls, 0);
     }
 
     #[test]
@@ -2156,5 +2560,3 @@ mod tests {
         );
     }
 }
-
-

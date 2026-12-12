@@ -6,13 +6,13 @@
 //! monitor and exporter, with in-memory pictures so the result is repeatable.
 
 use super::{
-    composite_treated, resolve_compound_frame, CompoundPaths, ParentTransitionSpec,
-    PreviewSources, TransitionSpan,
+    CompoundPaths, ParentTransitionSpec, PreviewSources, TransitionSpan, composite_treated,
+    resolve_compound_frame,
 };
 use concat_core::{
     frame::{Frame, Signal},
     time::{FrameRate, Rational},
-    timeline::{Clip, MediaRef, Track, TrackKind, Timeline},
+    timeline::{Clip, MediaRef, Timeline, Track, TrackKind},
 };
 use concat_project::{
     compound::{CompoundRenderSpec, CompoundStyle},
@@ -54,22 +54,46 @@ fn fixture(outer_style: CompoundStyle) -> Fixture {
     let in_background_track = ids.add_track(Track::new("incoming picture", TrackKind::Video));
     let in_title_track = ids.add_track(Track::new("incoming title", TrackKind::Video));
 
-    let out_background_id = ids.add_clip(
-        out_background_track,
-        Clip::new(MediaRef::new("outgoing-background"), Rational::ZERO, Rational::from_int(4)),
-    ).expect("outgoing background identity");
-    let out_title_id = ids.add_clip(
-        out_title_track,
-        Clip::new(MediaRef::new("outgoing-title"), Rational::ZERO, Rational::from_int(4)),
-    ).expect("outgoing title identity");
-    let in_background_id = ids.add_clip(
-        in_background_track,
-        Clip::new(MediaRef::new("incoming-background"), Rational::ZERO, Rational::from_int(4)),
-    ).expect("incoming background identity");
-    let in_title_id = ids.add_clip(
-        in_title_track,
-        Clip::new(MediaRef::new("incoming-title"), Rational::ZERO, Rational::from_int(4)),
-    ).expect("incoming title identity");
+    let out_background_id = ids
+        .add_clip(
+            out_background_track,
+            Clip::new(
+                MediaRef::new("outgoing-background"),
+                Rational::ZERO,
+                Rational::from_int(4),
+            ),
+        )
+        .expect("outgoing background identity");
+    let out_title_id = ids
+        .add_clip(
+            out_title_track,
+            Clip::new(
+                MediaRef::new("outgoing-title"),
+                Rational::ZERO,
+                Rational::from_int(4),
+            ),
+        )
+        .expect("outgoing title identity");
+    let in_background_id = ids
+        .add_clip(
+            in_background_track,
+            Clip::new(
+                MediaRef::new("incoming-background"),
+                Rational::ZERO,
+                Rational::from_int(4),
+            ),
+        )
+        .expect("incoming background identity");
+    let in_title_id = ids
+        .add_clip(
+            in_title_track,
+            Clip::new(
+                MediaRef::new("incoming-title"),
+                Rational::ZERO,
+                Rational::from_int(4),
+            ),
+        )
+        .expect("incoming title identity");
 
     // The transition holds extend only the endpoint groups. The common
     // outer group retains its original authored window and animation clock.
@@ -151,7 +175,12 @@ fn fixture(outer_style: CompoundStyle) -> Fixture {
         params: BTreeMap::new(),
         parent_boundary: Some(boundary),
     };
-    Fixture { plan, paths, surface_ids, transition }
+    Fixture {
+        plan,
+        paths,
+        surface_ids,
+        transition,
+    }
 }
 
 fn gpu() -> Option<WgpuCompositor> {
@@ -177,7 +206,8 @@ fn preview_and_export(fixture: &Fixture) -> Option<(Frame, Frame)> {
         surface_ids: fixture.surface_ids.clone(),
         frame_duration,
     };
-    let preview = sources.try_composite(&mut compositor)
+    let preview = sources
+        .try_composite(&mut compositor)
         .expect("preview compound composition");
 
     // This is the export preparation path, including its clock offset. Zero
@@ -191,15 +221,20 @@ fn preview_and_export(fixture: &Fixture) -> Option<(Frame, Frame)> {
         &[fixture.transition.clone()],
         Rational::ZERO,
         frame_duration,
-    ).expect("export compound composition plan");
+    )
+    .expect("export compound composition plan");
     let export = composite_treated(&mut compositor, export_plan, &treatments, &root);
     Some((preview, export))
 }
 
 fn assert_frame_parity(preview: &Frame, export: &Frame) {
     assert_eq!(preview.pixels().len(), export.pixels().len());
-    for (index, (a, b)) in preview.pixels().chunks_exact(4)
-        .zip(export.pixels().chunks_exact(4)).enumerate() {
+    for (index, (a, b)) in preview
+        .pixels()
+        .chunks_exact(4)
+        .zip(export.pixels().chunks_exact(4))
+        .enumerate()
+    {
         for channel in 0..4 {
             let difference = (i32::from(a[channel]) - i32::from(b[channel])).abs();
             assert!(
@@ -213,7 +248,9 @@ fn assert_frame_parity(preview: &Frame, export: &Frame) {
 #[test]
 fn nested_parent_boundary_transition_composites_rasterized_titles_and_matches_export() {
     let fixture = fixture(CompoundStyle::default());
-    let Some((preview, export)) = preview_and_export(&fixture) else { return };
+    let Some((preview, export)) = preview_and_export(&fixture) else {
+        return;
+    };
     assert_frame_parity(&preview, &export);
 
     let background = preview.pixel(8, 8).expect("background pixel");
@@ -242,7 +279,9 @@ fn parent_colour_effect_and_feathered_mask_survive_preview_and_export() {
     style.mask = Some(mask);
 
     let fixture = fixture(style);
-    let Some((preview, export)) = preview_and_export(&fixture) else { return };
+    let Some((preview, export)) = preview_and_export(&fixture) else {
+        return;
+    };
     assert_frame_parity(&preview, &export);
 
     let centre = preview.pixel(8, 8).expect("masked centre");
@@ -263,5 +302,9 @@ fn parent_colour_effect_and_feathered_mask_survive_preview_and_export() {
         "feathered edge retains the parent colour treatment: {edge:?}"
     );
     let outside = preview.pixel(0, 0).expect("outside mask");
-    assert_eq!(&outside[..3], &[0, 0, 0], "the mask must remove the outer surface");
+    assert_eq!(
+        &outside[..3],
+        &[0, 0, 0],
+        "the mask must remove the outer surface"
+    );
 }
