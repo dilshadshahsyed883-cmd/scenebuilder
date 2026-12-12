@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use concat_core::frame::{Frame, Signal};
 use concat_core::time::Rational;
 use concat_media::{DecodeOptions, Decoder, FrameSource, SeekableSource};
-use concat_project::model::ColorSpace;
+use concat_project::model::{ColorSpace, MediaProvenance, MediaProvenanceInput, MediaProvenanceRecord};
 use serde::Serialize;
 
 use crate::projects;
@@ -285,11 +285,54 @@ fn project_media_digest(path: &Path) -> Result<(u64, String), String> {
     Ok((total, format!("{:x}", hasher.finalize())))
 }
 
+/// SHA-256 of a local file, streamed with the same bounded reader as project copies.
+pub fn sha256_file(path: &Path) -> Result<String, String> {
+    project_media_digest(path).map(|(_, digest)| digest)
+}
+
+/// Build a provenance record from the canonical original path and the digest
+/// of the bytes actually imported. Supplied URI/capture-time values remain
+/// explicitly marked as claims.
+pub fn make_provenance(
+    source_path: &Path,
+    content_sha256: &str,
+    supplied: Option<MediaProvenanceInput>,
+) -> Result<MediaProvenance, String> {
+    let source_path = source_path.canonicalize()
+        .map_err(|error| format!("could not resolve provenance source path: {error}"))?;
+    let source_path_text = source_path.to_str()
+        .ok_or_else(|| "provenance source path is not valid Unicode".to_owned())?;
+    let original_filename = source_path.file_name().and_then(|name| name.to_str())
+        .ok_or_else(|| "provenance source filename is not valid Unicode".to_owned())?;
+    let imported_at_unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| format!("could not record import time: {error}"))?
+        .as_millis();
+    let imported_at_unix_ms = u64::try_from(imported_at_unix_ms)
+        .map_err(|_| "import timestamp is out of range".to_owned())?;
+    let supplied = supplied.filter(|input| input.source_uri.is_some() || input.capture_time.is_some());
+    let provenance = MediaProvenance {
+        supplied,
+        recorded: MediaProvenanceRecord {
+            source_path: source_path_text.to_owned(),
+            imported_at_unix_ms,
+            original_filename: original_filename.to_owned(),
+            content_sha256: content_sha256.to_owned(),
+        },
+    };
+    provenance.validate()?;
+    Ok(provenance)
+}
+
 /// Describes the result of a project-local media copy.
 #[derive(Clone, Debug)]
 pub struct ProjectMediaCopy {
     /// Canonical absolute path of the imported project-local file.
     pub path: PathBuf,
+    /// Canonical path of the original source supplied to the importer.
+    pub source_path: PathBuf,
+    /// SHA-256 digest of the exact source bytes copied or reused.
+    pub sha256: String,
     /// Whether this attempt created the destination file.
     pub created_file: bool,
 }
@@ -319,8 +362,11 @@ pub fn copy_to_project(project_dir: &Path, source: &str) -> Result<ProjectMediaC
     // A source already inside the project is portable once the session saves
     // its project-relative path; avoid copying it onto itself.
     if source.starts_with(&root) {
+        let (_, sha256) = project_media_digest(&source)?;
         return Ok(ProjectMediaCopy {
-            path: source,
+            path: source.clone(),
+            source_path: source,
+            sha256,
             created_file: false,
         });
     }
@@ -409,6 +455,8 @@ pub fn copy_to_project(project_dir: &Path, source: &str) -> Result<ProjectMediaC
             drop(pending);
             Ok(ProjectMediaCopy {
                 path: destination.clone(),
+                source_path: source.clone(),
+                sha256: digest.clone(),
                 created_file: true,
             })
         }
@@ -417,6 +465,8 @@ pub fn copy_to_project(project_dir: &Path, source: &str) -> Result<ProjectMediaC
             drop(pending);
             Ok(ProjectMediaCopy {
                 path,
+                source_path: source.clone(),
+                sha256: digest.clone(),
                 created_file: false,
             })
         }
@@ -445,6 +495,8 @@ pub fn copy_to_project(project_dir: &Path, source: &str) -> Result<ProjectMediaC
                             drop(pending);
                             Ok(ProjectMediaCopy {
                                 path: destination.clone(),
+                                source_path: source.clone(),
+                                sha256: digest.clone(),
                                 created_file: true,
                             })
                         }
@@ -457,6 +509,8 @@ pub fn copy_to_project(project_dir: &Path, source: &str) -> Result<ProjectMediaC
                     drop(pending);
                     Ok(ProjectMediaCopy {
                         path,
+                        source_path: source.clone(),
+                        sha256: digest.clone(),
                         created_file: false,
                     })
                 }
