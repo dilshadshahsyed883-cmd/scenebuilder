@@ -1845,8 +1845,21 @@ mod batch_retry_receipt_tests {
         let batch_a = resolved_batch_id(&spec, "/project", "revision-1").unwrap();
         let batch_b = resolved_batch_id(&spec, "/project", "revision-1").unwrap();
         assert_eq!(batch_a, batch_b);
+        let dry_run_spec = serde_json::json!({
+            "expectedRevision":"revision-1",
+            "dryRun":true,
+            "includeCandidate":true,
+            "expectedCandidateRevision":"candidate-1",
+            "operations":[{"action":"bulk_audio","mode":"gain","volume":1.0}]
+        });
+        assert_eq!(batch_a, resolved_batch_id(&dry_run_spec, "/project", "revision-1").unwrap());
         assert_ne!(batch_a, resolved_batch_id(&spec, "/project", "revision-2").unwrap());
         assert_ne!(batch_a, resolved_batch_id(&spec, "/another-project", "revision-1").unwrap());
+        let changed_spec = serde_json::json!({
+            "expectedRevision":"revision-1",
+            "operations":[{"action":"bulk_audio","mode":"gain","volume":2.0}]
+        });
+        assert_ne!(batch_a, resolved_batch_id(&changed_spec, "/project", "revision-1").unwrap());
 
         let operation = serde_json::json!({"action":"bulk_audio","mode":"gain","volume":1.0});
         let operation_a = resolved_operation_id(&operation, "/project", "revision-1", 0).unwrap();
