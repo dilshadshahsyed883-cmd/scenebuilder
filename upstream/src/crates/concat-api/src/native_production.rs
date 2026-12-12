@@ -1631,17 +1631,25 @@ fn snapshot_composition(project:&Project,target:&str,grouped:bool,typography:boo
                 json!({"kind":"blur","radius":effects[0].params.get("radius").copied().unwrap_or(10.0),"opacity":c.opacity})
             },
             ClipKind::Image=>{
-                let media=project.media_by_id(&c.media_id).filter(|m|m.kind==model::MediaKind::Image&&!m.placeholder)
+                let media=project.media_by_id(&c.media_id).filter(|m|m.kind==model::MediaKind::Image)
                     .ok_or_else(||refused("Overlay image source is missing"))?;
-                let asset=save_portable_overlay_asset(config,std::path::Path::new(&media.path))?;
-                json!({"kind":"image","assetId":asset})
+                if media.placeholder{
+                    json!({"kind":"image","slot":{"id":media.id,"label":media.name}})
+                }else{
+                    let asset=save_portable_overlay_asset(config,std::path::Path::new(&media.path))?;
+                    json!({"kind":"image","assetId":asset})
+                }
             },
             ClipKind::Video=>{
-                if c.source_start.abs()>1e-6||(c.speed-1.0).abs()>1e-6||c.speed_curve.is_some()||c.muted!=Some(true)||!c.filters.is_empty(){return Err(refused("Portable video overlays require a muted, unretimed clip starting at source zero"));}
-                let media=project.media_by_id(&c.media_id).filter(|m|m.kind==model::MediaKind::Video&&!m.placeholder)
+                let media=project.media_by_id(&c.media_id).filter(|m|m.kind==model::MediaKind::Video)
                     .ok_or_else(||refused("Overlay video source is missing"))?;
-                let asset=save_portable_overlay_video(config,std::path::Path::new(&media.path))?;
-                json!({"kind":"video","assetId":asset})
+                if media.placeholder{
+                    json!({"kind":"video","slot":{"id":media.id,"label":media.name}})
+                }else{
+                    if c.source_start.abs()>1e-6||(c.speed-1.0).abs()>1e-6||c.speed_curve.is_some()||c.muted!=Some(true)||!c.filters.is_empty(){return Err(refused("Portable video overlays require a muted, unretimed clip starting at source zero"));}
+                    let asset=save_portable_overlay_video(config,std::path::Path::new(&media.path))?;
+                    json!({"kind":"video","assetId":asset})
+                }
             },
             _=>return Err(refused("Unsupported overlay layer kind")),
         };
@@ -3502,34 +3510,34 @@ pub trait NativeEditor {
                 },
                 Some("video")=>{
                     let resolved;
-                    let media_id=match (layer["mediaId"].as_str(),layer["assetId"].as_str()){
-                        (Some(id),None)=>id,
-                        (None,Some(asset))=>{
+                    let (media_id,is_slot)=match (layer["mediaId"].as_str(),layer["assetId"].as_str(),layer.get("slot")){
+                        (Some(id),None,None)=>(id.to_owned(),false),
+                        (None,Some(asset),None)=>{
                             let filename=video_asset_filename(asset)?;
                             let matches=self.project().media.iter().filter(|m|{
                                 let path=std::path::Path::new(&m.path);
                                 named_asset_matches(path,&filename)
                             }).collect::<Vec<_>>();
                             if matches.len()!=1{return Err(refused("Prepare and import the portable video before applying the preset"));}
-                            resolved=matches[0].id.clone();resolved.as_str()
+                            resolved=matches[0].id.clone();(resolved.clone(),false)
                         },
-                        _=>return Err(invalid("Supply either video mediaId or assetId")),
+                        (None,None,Some(_))=>(self.native_overlay_slot_media(layer,model::MediaKind::Video,start,duration,ids.len())?,true),
+                        _=>return Err(invalid("Supply exactly one video mediaId, assetId or slot")),
                     };
-                    let media=self.project().media_by_id(media_id).filter(|m|m.kind==model::MediaKind::Video&&!m.placeholder)
-                        .ok_or_else(||refused("Import the overlay video into the project first"))?;
+                    let media=self.project().media_by_id(&media_id).filter(|m|m.kind==model::MediaKind::Video&&m.placeholder==is_slot)
+                        .ok_or_else(||refused("Import the overlay video or provide a valid video slot"))?;
                     if !media.duration.is_some_and(|d|d.is_finite()&&d+1e-6>=duration){
                         return Err(refused("Overlay video must be at least as long as the overlay; looping is not automatic"));
                     }
-                    let media_id=media.id.clone();
                     let insertion_duration=media.duration.unwrap_or(duration);
                     let track_id=self.native_overlay_track(start,duration,insertion_duration.max(anchor_reservation))?;
                     Command::AddClip{media_id,track_id,start,ripple:false}
                 },
                 Some("image")=>{
                     let resolved;
-                    let media_id=match (layer["mediaId"].as_str(),layer["assetId"].as_str()){
-                        (Some(id),None)=>id,
-                        (None,Some(asset))=>{
+                    let (media_id,is_slot)=match (layer["mediaId"].as_str(),layer["assetId"].as_str(),layer.get("slot")){
+                        (Some(id),None,None)=>(id.to_owned(),false),
+                        (None,Some(asset),None)=>{
                             if !concat_project::overlay_assets::valid_asset_id(asset){return Err(invalid("Unknown overlay asset ID"));}
                             let filename=format!("{asset}.png");
                             let matches=self.project().media.iter().filter(|m|{
@@ -3537,13 +3545,14 @@ pub trait NativeEditor {
                                 named_asset_matches(path,&filename)
                             }).collect::<Vec<_>>();
                             if matches.len()!=1{return Err(refused("Prepare and import the portable PNG asset before applying this recipe"));}
-                            resolved=matches[0].id.clone();resolved.as_str()
+                            resolved=matches[0].id.clone();(resolved.clone(),false)
                         },
-                        _=>return Err(invalid("Supply either mediaId or assetId")),
+                        (None,None,Some(_))=>(self.native_overlay_slot_media(layer,model::MediaKind::Image,start,duration,ids.len())?,true),
+                        _=>return Err(invalid("Supply exactly one image mediaId, assetId or slot")),
                     };
-                    let media=self.project().media_by_id(media_id).filter(|m|m.kind==model::MediaKind::Image&&!m.placeholder
-                        &&std::path::Path::new(&m.path).extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("png")))
-                        .ok_or_else(||refused("Import the transparent PNG into the project first"))?;
+                    let media=self.project().media_by_id(&media_id).filter(|m|m.kind==model::MediaKind::Image&&m.placeholder==is_slot
+                        &&(is_slot||std::path::Path::new(&m.path).extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("png"))))
+                        .ok_or_else(||refused("Import the transparent PNG or provide a valid image slot"))?;
                     let media_id=media.id.clone();
                     // The shared AddClip command initially places stills for five seconds.
                     let track_id=self.native_overlay_track(start,duration,5.0_f64.max(anchor_reservation))?;
@@ -3894,7 +3903,23 @@ pub trait NativeEditor {
                         return Err(refused("Use PNG images for portable templates"));
                     }
                     if c.media_id==media_id{continue;}
-                    commands.push(Command::ReplaceMediaInSlot{clip_id:id.clone(),media_id:media_id.to_owned(),use_source_duration:false,keep_edits:true,tracks:vec![c.track_id.clone()],locked_tracks:locked_tracks.clone(),linked_audio:false});
+                    let slot=self.project().media_by_id(&c.media_id).filter(|item|item.placeholder).cloned();
+                    if let Some(slot)=slot{
+                        if slot.kind!=media.kind{return Err(refused("Replacement must retain the media slot kind"));}
+                        if media.kind==model::MediaKind::Video&&media.duration.is_none_or(|seconds|!seconds.is_finite()||seconds+1e-6<c.duration*c.speed.abs()){
+                            return Err(refused("Replacement video must cover the template slot duration"));
+                        }
+                        let item=concat_project::commands::NewMedia{
+                            path:media.path.clone(),name:media.name.clone(),duration:media.duration,kind:media.kind,
+                            width:media.width,height:media.height,frame_rate:media.frame_rate,
+                            frame_rate_fraction:media.frame_rate_fraction.clone(),video_codec:media.video_codec.clone(),
+                            audio_codec:media.audio_codec.clone(),has_audio:media.has_audio,audio_tracks:media.audio_tracks.clone(),
+                            origin:media.origin.clone(),color_space:media.color_space,
+                        };
+                        commands.push(Command::FillSlot{media_id:slot.id,item});
+                    }else{
+                        commands.push(Command::ReplaceMediaInSlot{clip_id:id.clone(),media_id:media_id.to_owned(),use_source_duration:false,keep_edits:true,tracks:vec![c.track_id.clone()],locked_tracks:locked_tracks.clone(),linked_audio:false});
+                    }
                     if media.kind==model::MediaKind::Video{
                         commands.push(Command::UpdateClip{clip_id:id,patch:ClipPatch{muted:Some(true),..Default::default()}});
                     }
