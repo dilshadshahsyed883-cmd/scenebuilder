@@ -679,6 +679,56 @@ impl Entry {
         self.policy.direct_modes.contains(&mode)
     }
 
+    fn project_access(&self) -> &'static str {
+        match self.name {
+            "smart_template_library" | "caption_preset_library" | "narration_transcribe" | "narration_import" => "mode_dependent",
+            "overlay_preset_library" | "overlay_asset_prepare" | "sfx_library" | "gpu_zip_prepare" | "narration_export" => "read_only",
+            "gpu_zip_cancel" | "narration_cancel" | "project_home_list" | "c_builder_status" |
+            "c_builder_headless_inspect" | "c_builder_plan" | "c_builder_preview" |
+            "c_builder_cancel" | "c_builder_retry_used" => "not_required",
+            "project_home_open" | "project_home_create" | "c_builder_headless_generate" |
+            "c_builder_execute" | "c_builder_open_generated" => "project_lifecycle",
+            _ if self.read_only => "read_only",
+            _ => "write",
+        }
+    }
+
+    fn track_restrictions(&self) -> Value {
+        match self.name {
+            "bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_adjustment" | "bulk_canvas" => json!({
+                "visibleTracksRequired": true,
+                "unlockedTracksRequired": true,
+                "eligibleTargets": "Original image/video clips; generated Canvas companions are excluded."
+            }),
+            "caption_configure" => json!({
+                "visibleTracksRequired": true,
+                "unlockedTracksRequired": true,
+                "eligibleTargets": "Explicit editable caption text clips."
+            }),
+            "caption_preset_library" => json!({
+                "visibleTracksRequired": true,
+                "unlockedTracksRequired": true,
+                "condition": "Required for mode=apply; save/update validates its explicit source clip or group."
+            }),
+            "overlay_gradient_edit" => json!({
+                "visibleTracksRequired": true,
+                "unlockedTracksRequired": true,
+                "eligibleTargets": "One exact editable overlay image clip."
+            }),
+            "overlay_preset_library" => json!({
+                "visibleTracksRequired": true,
+                "unlockedTracksRequired": true,
+                "condition": "Required when save/update reads an explicit group; other modes are library-only."
+            }),
+            "batch_edit" => json!({
+                "scope": "per_operation",
+                "details": "See batchOperationCapabilities.executionConstraints."
+            }),
+            _ if self.read_only || self.policy.target_types.is_empty() => json!({ "status": "not_applicable" }),
+            _ => json!({ "status": "operation_specific" }),
+        }
+    }
+
     fn revision_requirements(&self) -> Value {
         let properties = self.schema.get("properties").and_then(Value::as_object);
         let required: Vec<&str> = self.schema["required"]
@@ -711,6 +761,23 @@ impl Entry {
             "expectedCandidateRevision": status("expectedCandidateRevision"),
             "confirmationFields": confirmation_fields
         });
+        let (revision_scope, revision_source) = match self.name {
+            "c_builder_headless_generate" => ("shared_folder_inventory", "c_builder_headless_inspect.revision"),
+            "c_builder_plan" | "c_builder_preview" | "c_builder_execute" |
+            "c_builder_cancel" | "c_builder_retry_used" | "c_builder_open_generated" =>
+                ("c_builder_home_state", "c_builder_status.builderRevision"),
+            _ if status("expectedRevision") != "not_present" =>
+                ("project_content", "project_summary.revision"),
+            _ => ("not_applicable", "not_applicable"),
+        };
+        result["expectedRevisionScope"] = json!(revision_scope);
+        result["expectedRevisionSource"] = json!(revision_source);
+        result["expectedCandidateRevisionScope"] = json!(
+            if self.name == "batch_edit" { "staged_project_candidate" } else { "not_applicable" }
+        );
+        result["expectedCandidateRevisionSource"] = json!(
+            if self.name == "batch_edit" { "batchReport.candidateRevision from a successful dry-run" } else { "not_applicable" }
+        );
         if self.name == "batch_edit" {
             result["conditions"] = json!({
                 "expectedRevision": {
@@ -806,12 +873,14 @@ impl Entry {
             "idempotent": self.idempotent,
             "revisionRequirements": revision,
             "permissionRequirements": {
-                "projectAccess": if self.read_only { "read_only" } else { "write" },
+                "projectAccess": self.project_access(),
                 "liveEditGrantRequiredForMutation": !self.read_only && (self.policy.direct_modes.contains(&"live") || self.policy.batch_modes.contains(&"live")),
                 "headlessAuthorizedRootsRequiredForMutation": !self.read_only && (self.policy.direct_modes.contains(&"headless") || self.policy.batch_modes.contains(&"headless")),
                 "targetTrackVisibility": if !self.read_only && !self.policy.target_types.is_empty() { "required_when_timeline_targets_are_mutated" } else { "not_applicable_or_operation_specific" },
+                "targetTrackLock": if !self.read_only && !self.policy.target_types.is_empty() { "unlocked_tracks_required_when_timeline_targets_are_mutated" } else { "not_applicable_or_operation_specific" },
                 "explicitConfirmationFields": revision["confirmationFields"]
             },
+            "trackRestrictions": self.track_restrictions(),
             "acceptedModes": self.accepted_modes(),
             "batchActions": if self.name == "batch_edit" { BATCH_ACTIONS } else { NO_BATCH },
             "batchOperationModes": if self.name == "batch_edit" {
@@ -851,11 +920,13 @@ impl Entry {
             "destructive": self.destructive,
             "revisionRequirements": self.revision_requirements(),
             "permissionRequirements": {
-                "projectAccess": if self.read_only { "read_only" } else { "write" },
+                "projectAccess": self.project_access(),
                 "liveEditGrantRequiredForMutation": !self.read_only && (self.policy.direct_modes.contains(&"live") || self.policy.batch_modes.contains(&"live")),
                 "headlessAuthorizedRootsRequiredForMutation": !self.read_only && (self.policy.direct_modes.contains(&"headless") || self.policy.batch_modes.contains(&"headless")),
-                "targetTrackVisibility": if !self.read_only && !self.policy.target_types.is_empty() { "required_when_timeline_targets_are_mutated" } else { "not_applicable_or_operation_specific" }
+                "targetTrackVisibility": if !self.read_only && !self.policy.target_types.is_empty() { "required_when_timeline_targets_are_mutated" } else { "not_applicable_or_operation_specific" },
+                "targetTrackLock": if !self.read_only && !self.policy.target_types.is_empty() { "unlocked_tracks_required_when_timeline_targets_are_mutated" } else { "not_applicable_or_operation_specific" }
             },
+            "trackRestrictions": self.track_restrictions(),
             "parameters": self.parameter_contract()["parameters"],
             "batchActions": if self.name == "batch_edit" { BATCH_ACTIONS } else { NO_BATCH },
             "batchOperationCapabilities": if self.name == "batch_edit" {
@@ -1321,12 +1392,44 @@ mod tests {
     }
 
     #[test]
-    fn revision_conditions_distinguish_headless_and_live_batch_requirements() {
+    fn revision_conditions_distinguish_project_and_builder_revision_sources() {
         let requirements = registry().entry("batch_edit").unwrap().revision_requirements();
         assert!(requirements["conditions"]["expectedRevision"]["headless"].as_str().unwrap().contains("every"));
         assert!(requirements["conditions"]["expectedCandidateRevision"]["headless"].as_str().unwrap().contains("every commit"));
+        assert_eq!(requirements["expectedRevisionScope"], "project_content");
+        assert_eq!(requirements["expectedRevisionSource"], "project_summary.revision");
+        assert_eq!(requirements["expectedCandidateRevisionScope"], "staged_project_candidate");
+
         let caption = registry().entry("caption_configure").unwrap().revision_requirements();
         assert!(caption["conditions"]["expectedRevision"]["headless"].as_str().unwrap().contains("Required"));
+
+        let home = registry().entry("c_builder_execute").unwrap().revision_requirements();
+        assert_eq!(home["expectedRevisionScope"], "c_builder_home_state");
+        assert_eq!(home["expectedRevisionSource"], "c_builder_status.builderRevision");
+
+        let shared = registry().entry("c_builder_headless_generate").unwrap().revision_requirements();
+        assert_eq!(shared["expectedRevisionScope"], "shared_folder_inventory");
+        assert_eq!(shared["expectedRevisionSource"], "c_builder_headless_inspect.revision");
+    }
+
+    #[test]
+    fn permissions_distinguish_project_writes_from_local_library_and_lifecycle_actions() {
+        assert_eq!(registry().entry("bulk_effects").unwrap().report("live")["permissionRequirements"]["projectAccess"], "write");
+        assert_eq!(registry().entry("overlay_preset_library").unwrap().report("live")["permissionRequirements"]["projectAccess"], "read_only");
+        assert_eq!(registry().entry("sfx_library").unwrap().report("headless")["permissionRequirements"]["projectAccess"], "read_only");
+        assert_eq!(registry().entry("c_builder_execute").unwrap().report("live")["permissionRequirements"]["projectAccess"], "project_lifecycle");
+    }
+
+    #[test]
+    fn track_lock_and_visibility_requirements_are_explicit() {
+        let bulk = registry().entry("bulk_animation").unwrap().report("live");
+        assert_eq!(bulk["permissionRequirements"]["targetTrackVisibility"], "required_when_timeline_targets_are_mutated");
+        assert_eq!(bulk["permissionRequirements"]["targetTrackLock"], "unlocked_tracks_required_when_timeline_targets_are_mutated");
+        assert_eq!(bulk["trackRestrictions"]["visibleTracksRequired"], true);
+        assert_eq!(bulk["trackRestrictions"]["unlockedTracksRequired"], true);
+
+        let batch = registry().entry("batch_edit").unwrap().report("headless");
+        assert_eq!(batch["trackRestrictions"]["scope"], "per_operation");
     }
 
     #[test]
