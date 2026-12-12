@@ -419,7 +419,7 @@ pub fn catalogue() -> Vec<Tool> {
         method(
             "media_probe",
             "Probe a media file",
-            "Reports what is inside a video, audio or image file - duration in seconds, streams, frame size and rate, codecs - without changing any project.",
+            "Reports what is inside a video, audio or image file - byte size, duration in seconds, streams, frame size and rate, codecs - without changing any project.",
             "media.probe",
             Raw,
         )
@@ -1459,50 +1459,82 @@ fn media_visual_previews(
     cancelled: &AtomicBool,
     progress: Option<&dyn Fn(f64, f64, String)>,
 ) -> Result<Outcome, ApiError> {
-    let fields = arguments.as_object().ok_or_else(|| ApiError::invalid("arguments must be an object"))?;
-    if fields.keys().any(|key| !matches!(key.as_str(), "paths" | "framesPerVideo" | "height")) {
+    let fields = arguments
+        .as_object()
+        .ok_or_else(|| ApiError::invalid("arguments must be an object"))?;
+    if fields
+        .keys()
+        .any(|key| !matches!(key.as_str(), "paths" | "framesPerVideo" | "height"))
+    {
         return Err(ApiError::invalid("unknown media_visual_previews argument"));
     }
-    let paths = fields.get("paths").and_then(Value::as_array)
+    let paths = fields
+        .get("paths")
+        .and_then(Value::as_array)
         .filter(|paths| !paths.is_empty() && paths.len() <= 8)
         .ok_or_else(|| ApiError::invalid("paths must contain 1–8 media paths"))?;
-    let count = fields.get("framesPerVideo").and_then(Value::as_u64).unwrap_or(6);
+    let count = fields
+        .get("framesPerVideo")
+        .and_then(Value::as_u64)
+        .unwrap_or(6);
     let height = fields.get("height").and_then(Value::as_u64).unwrap_or(160);
     if !(2..=12).contains(&count) || !(64..=240).contains(&height) {
-        return Err(ApiError::invalid("framesPerVideo must be 2–12 and height 64–240"));
+        return Err(ApiError::invalid(
+            "framesPerVideo must be 2–12 and height 64–240",
+        ));
     }
     let mut content = Vec::new();
     let mut previews = Vec::new();
     let mut bytes = 0usize;
     for (index, value) in paths.iter().enumerate() {
         if cancelled.load(Ordering::Relaxed) {
-            return Err(ApiError::new(ErrorCode::Cancelled, "Media preview cancelled"));
+            return Err(ApiError::new(
+                ErrorCode::Cancelled,
+                "Media preview cancelled",
+            ));
         }
-        let path = value.as_str().filter(|path| !path.trim().is_empty())
+        let path = value
+            .as_str()
+            .filter(|path| !path.trim().is_empty())
             .ok_or_else(|| ApiError::invalid("each path must be a nonempty string"))?;
         if path.len() > 4096 || !std::path::Path::new(path).is_absolute() {
-            return Err(ApiError::invalid("each media preview path must be an absolute path of at most 4096 bytes"));
+            return Err(ApiError::invalid(
+                "each media preview path must be an absolute path of at most 4096 bytes",
+            ));
         }
         let result = backend.call(Request::MediaFilmstrip {
             path: path.to_owned(),
             count: count as u32,
             height: height as u32,
         })?;
-        let png = result.get("png").and_then(Value::as_str)
+        let png = result
+            .get("png")
+            .and_then(Value::as_str)
             .ok_or_else(|| ApiError::failed("native media preview did not return an inline PNG"))?;
         bytes = bytes.saturating_add(png.len());
         if bytes > MEDIA_PREVIEW_MAX_BYTES {
-            return Err(ApiError::failed("media previews exceed the 16 MiB response budget; send fewer paths"));
+            return Err(ApiError::failed(
+                "media previews exceed the 16 MiB response budget; send fewer paths",
+            ));
         }
         previews.push(json!({"path":path,"width":result["width"],"height":result["height"]}));
         content.push(json!({"type":"text","text":format!("Source media: {path}")}));
         content.push(json!({"type":"image","data":png,"mimeType":"image/png"}));
         if let Some(report) = progress {
-            report((index + 1) as f64, paths.len() as f64, format!("Previewed media {}", index + 1));
+            report(
+                (index + 1) as f64,
+                paths.len() as f64,
+                format!("Previewed media {}", index + 1),
+            );
         }
     }
-    content.push(json!({"type":"text","text":format!("Previewed {} source assets.",previews.len())}));
-    Ok(Outcome { content, structured: Some(json!({"previews":previews,"complete":true})), is_error:false })
+    content
+        .push(json!({"type":"text","text":format!("Previewed {} source assets.",previews.len())}));
+    Ok(Outcome {
+        content,
+        structured: Some(json!({"previews":previews,"complete":true})),
+        is_error: false,
+    })
 }
 
 const SAMPLE_MAX_FRAMES: usize = 32;
@@ -2020,7 +2052,7 @@ mod tests {
             ("c_builder_headless_inspect", json!({})),
             (
                 "c_builder_headless_generate",
-                json!({"expectedRevision":"r","introSeconds":5,"introVideoIds":[0],"confirm":true}),
+                json!({"expectedRevision":"0".repeat(64),"introSeconds":5,"introVideoIds":[0],"confirm":true}),
             ),
             ("c_builder_status", json!({})),
             (
@@ -2050,6 +2082,10 @@ mod tests {
                 json!({ "path": "/tmp/Cut", "video": { "width": 1920, "height": 1080, "rateNum": 30000, "rateDen": 1001 } }),
             ),
             ("media_probe", json!({ "path": "/tmp/a.mp4" })),
+            (
+                "media_visual_previews",
+                json!({"paths":["/tmp/a.mp4"],"framesPerVideo":6,"height":160}),
+            ),
             (
                 "media_import",
                 json!({ "path": "/tmp/Cut", "file": "/tmp/a.mp4", "copyToProject": true }),
@@ -2444,6 +2480,14 @@ mod tests {
                 }
                 Action::PreviewFrame => request("preview.frame", sample.clone()),
                 Action::PreviewFramesStatus => request("preview.frames.status", sample.clone()),
+                Action::MediaVisualPreviews => request(
+                    "media.filmstrip",
+                    json!({
+                        "path": sample["paths"][0],
+                        "count": sample["framesPerVideo"].as_u64().unwrap_or(6),
+                        "height": sample["height"].as_u64().unwrap_or(160),
+                    }),
+                ),
                 Action::PreviewFrames => {
                     let batch = preview_frame_samples(&sample).expect("valid frame sample");
                     Ok(Request::PreviewFramesStart {

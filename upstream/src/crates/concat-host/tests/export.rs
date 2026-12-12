@@ -996,6 +996,9 @@ fn a_background_fills_the_bars_in_the_export_and_the_monitor() {
         clip_id: clip,
         framing: Framing::Fill,
         at: 0.0,
+        // Keep the historical centred framing for this export comparison.
+        focal_x: None,
+        focal_y: None,
     });
     let filled = studio.export("filled");
     filled.expect_colours(
