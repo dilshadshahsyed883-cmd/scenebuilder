@@ -419,7 +419,7 @@ pub fn catalogue() -> Vec<Tool> {
         method(
             "media_probe",
             "Probe a media file",
-            "Reports what is inside a video, audio or image file - duration in seconds, streams, frame size and rate, codecs - without changing any project.",
+            "Reports what is inside a video, audio or image file - byte size, duration in seconds, streams, frame size and rate, codecs - without changing any project.",
             "media.probe",
             Raw,
         )
