@@ -3442,7 +3442,9 @@ pub fn run(name: &str, args: Value, backend: &mut dyn Backend) -> Result<Value, 
             .get("path")
             .and_then(Value::as_str)
             .ok_or_else(|| ApiError::invalid("path is required"))?;
-        let view = backend.call(Request::ProjectGet { path: path.to_owned() })?;
+        let view = backend.call(Request::ProjectGet {
+            path: path.to_owned(),
+        })?;
         return compositing_inspect(&view, &args);
     }
     if name == "framing_plan" {
