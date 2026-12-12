@@ -441,14 +441,20 @@ pub enum Command {
     /// Places independently authored text using the same native title placement.
     /// The ownership marker excludes it from speech-caption preset operations.
     AddAuthoredTextClip {
+        /// Destination track identifier.
         track_id: Option<String>,
         #[serde(default)]
+        /// Whether to place the new item above existing clips.
         above: bool,
+        /// Start time on the timeline in seconds.
         start: f64,
+        /// Optional appearance settings.
         style: Option<TextStyle>,
         #[serde(default)]
+        /// Duration in seconds, when explicitly supplied.
         duration: Option<f64>,
         #[serde(default)]
+        /// Vertical offset from the frame centre.
         offset_y: Option<f64>,
     },
     /// Places a shape: a clip with no media behind it that draws one
@@ -526,6 +532,7 @@ pub enum Command {
     },
     /// Explicit None action. Clears exactly owned generated motion and no manual keys.
     ClearGeneratedMotion {
+        /// Target clip identifier.
         clip_id: String,
         /// Preflight key signature, checked again when the command executes.
         expected_keys: Vec<crate::model::ClipKey>,
@@ -636,20 +643,38 @@ pub enum Command {
     /// Frame-aligned insert. Visual inserts never edit independent audio by default.
     /// Set linked_audio only for an intentional multi-lane linked A/V edit.
     InsertMedia {
-        media_id: String, track_id: String, tracks: Vec<String>, locked_tracks: Vec<String>,
-        time: f64, overwrite: bool,
+        /// Source media identifier.
+        media_id: String,
+        /// Destination track identifier.
+        track_id: String,
+        /// Ordered track identifiers available to the edit.
+        tracks: Vec<String>,
+        /// Track identifiers protected from editing.
+        locked_tracks: Vec<String>,
+        /// Timeline time in seconds.
+        time: f64,
+        /// Whether overlapping destination clips may be replaced.
+        overwrite: bool,
         #[serde(default)]
+        /// Whether linked audio participates in the edit.
         linked_audio: bool,
     },
     /// Probe/import a replacement source and update the slot atomically, retaining one Undo.
     ReplaceMediaFromFile {
+        /// Target clip identifier.
         clip_id: String,
+        /// Media metadata to add or use as the replacement.
         item: NewMedia,
+        /// Whether to use the source media duration.
         use_source_duration: bool,
+        /// Whether to preserve existing clip edits.
         keep_edits: bool,
+        /// Ordered track identifiers available to the edit.
         tracks: Vec<String>,
+        /// Track identifiers protected from editing.
         locked_tracks: Vec<String>,
         #[serde(default)]
+        /// Whether linked audio participates in the edit.
         linked_audio: bool,
         /// Host-generated facts only; never accepted from serialized commands.
         #[serde(skip)]
@@ -657,37 +682,126 @@ pub enum Command {
     },
     /// Replaces a visual source, optionally resizing its slot and rippling the explicit scope.
     ReplaceMediaInSlot {
-        clip_id: String, media_id: String, use_source_duration: bool, keep_edits: bool,
-        tracks: Vec<String>, locked_tracks: Vec<String>,
+        /// Target clip identifier.
+        clip_id: String,
+        /// Source media identifier.
+        media_id: String,
+        /// Whether to use the source media duration.
+        use_source_duration: bool,
+        /// Whether to preserve existing clip edits.
+        keep_edits: bool,
+        /// Ordered track identifiers available to the edit.
+        tracks: Vec<String>,
+        /// Track identifiers protected from editing.
+        locked_tracks: Vec<String>,
         #[serde(default)]
+        /// Whether linked audio participates in the edit.
         linked_audio: bool,
     },
     /// Closes internal visual gaps only. `at` selects the gap under the playhead; None closes all.
-    CloseTrackGaps { track_id: String, locked_tracks: Vec<String>, at: Option<f64> },
+    CloseTrackGaps {
+    /// Destination track identifier.
+    track_id: String,
+    /// Track identifiers protected from editing.
+    locked_tracks: Vec<String>,
+    /// Optional timeline position in seconds.
+    at: Option<f64> },
     /// Compact the entire visual track to zero, including leading whitespace.
-    CloseAllTrackGaps { track_id: String, locked_tracks: Vec<String> },
+    CloseAllTrackGaps {
+    /// Destination track identifier.
+    track_id: String,
+    /// Track identifiers protected from editing.
+    locked_tracks: Vec<String> },
     /// Create or remove a persistent clip group in one undo step.
-    SetClipGroup { clip_ids: Vec<String>, locked_tracks: Vec<String>, grouped: bool },
+    SetClipGroup {
+    /// Explicit target clip identifiers.
+    clip_ids: Vec<String>,
+    /// Track identifiers protected from editing.
+    locked_tracks: Vec<String>,
+    /// Whether the selected clips should form a group.
+    grouped: bool },
     /// Collapse or expand a persistent group without changing its contents.
-    SetClipGroupCollapsed { clip_ids: Vec<String>, locked_tracks: Vec<String>, collapsed: bool },
+    SetClipGroupCollapsed {
+    /// Explicit target clip identifiers.
+    clip_ids: Vec<String>,
+    /// Track identifiers protected from editing.
+    locked_tracks: Vec<String>,
+    /// Whether to collapse the compound in the timeline.
+    collapsed: bool },
     /// Open or collapse one explicit node of a persistent nested compound hierarchy.
-    SetNestedClipGroupCollapsed { group_id:String, locked_tracks:Vec<String>, collapsed:bool },
+    SetNestedClipGroupCollapsed {
+    /// Target compound group identifier.
+    group_id:String,
+    /// Track identifiers protected from editing.
+    locked_tracks:Vec<String>,
+    /// Whether to collapse the compound in the timeline.
+    collapsed:bool },
     /// Replace or disable the persistent appearance of an existing compound parent.
-    SetCompoundStyle { group_id:String, style:Option<crate::compound::CompoundStyle>, #[serde(default)] locked_tracks:Vec<String> },
+    SetCompoundStyle {
+    /// Target compound group identifier.
+    group_id:String,
+    /// Optional appearance settings.
+    style:Option<crate::compound::CompoundStyle>, #[serde(default)]
+    /// Track identifiers protected from editing.
+    locked_tracks:Vec<String> },
     /// Set or clear an independent parent time window without moving child clips.
-    SetCompoundGeometry { group_id:String, geometry:Option<crate::compound::CompoundGeometry>, #[serde(default)] locked_tracks:Vec<String> },
+    SetCompoundGeometry {
+    /// Target compound group identifier.
+    group_id:String,
+    /// Optional compound geometry settings.
+    geometry:Option<crate::compound::CompoundGeometry>, #[serde(default)]
+    /// Track identifiers protected from editing.
+    locked_tracks:Vec<String> },
     /// Set or clear a transition owned by a boundary in its parent timeline.
-    SetParentTransition { scope_id:Option<String>, outgoing_id:String, incoming_id:String, transition:Option<crate::model::Transition>, #[serde(default)] locked_tracks:Vec<String> },
+    SetParentTransition {
+    /// Optional compound scope identifier.
+    scope_id:Option<String>,
+    /// Outgoing clip identifier.
+    outgoing_id:String,
+    /// Incoming clip identifier.
+    incoming_id:String,
+    /// Optional transition to apply at the boundary.
+    transition:Option<crate::model::Transition>, #[serde(default)]
+    /// Track identifiers protected from editing.
+    locked_tracks:Vec<String> },
     /// Apply a relative uniform playback-rate factor to an existing compound.
-    RetimeCompound { group_id:String, factor:f64, #[serde(default)] locked_tracks:Vec<String> },
+    RetimeCompound {
+    /// Target compound group identifier.
+    group_id:String,
+    /// Requested scaling factor.
+    factor:f64, #[serde(default)]
+    /// Track identifiers protected from editing.
+    locked_tracks:Vec<String> },
     /// Edit children of one compound without affecting the outer timeline.
-    EditCompoundChildren { group_id:String, locked_tracks:Vec<String>, command:Box<Command> },
+    EditCompoundChildren {
+    /// Target compound group identifier.
+    group_id:String,
+    /// Track identifiers protected from editing.
+    locked_tracks:Vec<String>,
+    /// Native edit to apply within this scope.
+    command:Box<Command> },
     /// Applies a declarative canvas composition to selected source clips in one undo step.
-    ApplyCanvasPreset { config: crate::canvas_preset::Config, targets: Vec<String>, locked_tracks: Vec<String> },
+    ApplyCanvasPreset {
+    /// Canvas preset configuration.
+    config: crate::canvas_preset::Config,
+    /// Number or identifiers of applicable targets.
+    targets: Vec<String>,
+    /// Track identifiers protected from editing.
+    locked_tracks: Vec<String> },
     /// Apply to exactly the targets whose authored conflicts the user confirmed.
-    ApplyCanvasPresetConfirmed { config: crate::canvas_preset::Config, targets: Vec<String>, locked_tracks: Vec<String> },
+    ApplyCanvasPresetConfirmed {
+    /// Canvas preset configuration.
+    config: crate::canvas_preset::Config,
+    /// Number or identifiers of applicable targets.
+    targets: Vec<String>,
+    /// Track identifiers protected from editing.
+    locked_tracks: Vec<String> },
     /// Clear only Canvas-owned layout data and companions from eligible media.
-    ClearCanvasPresets { targets: Vec<String>, locked_tracks: Vec<String> },
+    ClearCanvasPresets {
+    /// Number or identifiers of applicable targets.
+    targets: Vec<String>,
+    /// Track identifiers protected from editing.
+    locked_tracks: Vec<String> },
     /// Apply an edit with the editor's current track locks, including indirect changes.
     ProtectTrackLocks {
         /// Timeline owning these track identifiers.
@@ -698,25 +812,57 @@ pub enum Command {
         command: Box<Command>,
     },
     /// Protect locked Canvas companion tracks, including implicit lifecycle changes.
-    ProtectCanvasTracks { timeline_id: String, locked_tracks: Vec<String>, command: Box<Command> },
+    ProtectCanvasTracks {
+    /// Target timeline identifier.
+    timeline_id: String,
+    /// Track identifiers protected from editing.
+    locked_tracks: Vec<String>,
+    /// Native edit to apply within this scope.
+    command: Box<Command> },
     /// Import exact returned words once, replacing only the matching generated captions.
-    ImportGpuCaptions { artifact: serde_json::Value },
+    ImportGpuCaptions {
+    /// Caption artifact to import.
+    artifact: serde_json::Value },
     /// Selects or clears a GPU caption task in the existing project package.
-    SetGpuCaptionRequest { request: Option<serde_json::Value> },
+    SetGpuCaptionRequest {
+    /// Optional request parameters associated with this edit.
+    request: Option<serde_json::Value> },
     /// Undoable project-wide GPU caption styling. Does not create caption clips.
-    SetCaptionPresetSettings { settings: serde_json::Value },
+    SetCaptionPresetSettings {
+    /// Native settings to preserve or apply.
+    settings: serde_json::Value },
     /// Repartition explicitly selected generated captions without changing project defaults.
-    RegroupCaptions { clip_ids: Vec<String>, min_words: usize, max_words: usize },
+    RegroupCaptions {
+    /// Explicit target clip identifiers.
+    clip_ids: Vec<String>,
+    /// Minimum words in a caption group.
+    min_words: usize,
+    /// Maximum words in a caption group.
+    max_words: usize },
     /// Persists a validated per-project runtime C Builder profile.
-    SetPlanningProfile { profile: serde_json::Value },
+    SetPlanningProfile {
+    /// Planning profile stored with the project.
+    profile: serde_json::Value },
     /// Persists the independent magnetic-edit setting with this timeline.
-    SetTimelineMagnetic { enabled: bool },
+    SetTimelineMagnetic {
+    /// Whether this setting is enabled.
+    enabled: bool },
     /// Enable or disable transition-owned sounds without changing media audio.
-    SetTransitionSfx { enabled: bool },
+    SetTransitionSfx {
+    /// Whether this setting is enabled.
+    enabled: bool },
     /// Commit a timeline drag, guarding links/locks and magnetically closing only newly vacated contiguous slots.
-    ScopedMoveClips { moves: Vec<ClipMove>, locked_tracks: Vec<String>, magnetic: bool },
+    ScopedMoveClips {
+    /// Requested clip movements.
+    moves: Vec<ClipMove>,
+    /// Track identifiers protected from editing.
+    locked_tracks: Vec<String>,
+    /// Whether magnetic editing is enabled.
+    magnetic: bool },
     /// Exact, previewable native drag/reorder; never relocates silently to a nearby gap.
-    DragClips { request: crate::drag_edit::DragRequest },
+    DragClips {
+    /// Optional request parameters associated with this edit.
+    request: crate::drag_edit::DragRequest },
     /// Repositions any number of clips in one edit - one undo step for a
     /// whole multi-selection drag. Unknown clips and tracks are tolerated
     /// per [`ClipMove`].
@@ -928,34 +1074,50 @@ pub enum Command {
     /// Extract sound onto independent native audio clips retaining original media.
     /// Mutes the video without linking audio to later visual edits.
     ExtractAudio {
+        /// Target clip identifier.
         clip_id: String,
     },
     /// Generate linear music-volume keyframes from explicitly selected narration clip spans.
     /// Duck gain is a multiplier of the music's existing constant gain; attack/release are seconds.
     /// Replaces intact generated ducking only; refuses authored automation.
     ApplyMusicDucking {
+        /// Music clips to attenuate.
         music_clip_ids: Vec<String>,
+        /// Narration clips that drive attenuation.
         narration_clip_ids: Vec<String>,
+        /// Linear gain to apply during speech.
         duck_gain: f64,
+        /// Attenuation attack duration in seconds.
         attack_seconds: f64,
+        /// Attenuation release duration in seconds.
         release_seconds: f64,
     },
     /// Decode selected narration and generate ducking from audible waveform activity.
     /// Use a dBFS RMS threshold, minimum active duration, and attack/release in seconds.
     /// The host supplies fresh activity; callers omit that field.
     ApplySpeechDucking {
+        /// Music clips to attenuate.
         music_clip_ids: Vec<String>,
+        /// Narration clips that drive attenuation.
         narration_clip_ids: Vec<String>,
+        /// Linear gain to apply during speech.
         duck_gain: f64,
+        /// Attenuation attack duration in seconds.
         attack_seconds: f64,
+        /// Attenuation release duration in seconds.
         release_seconds: f64,
+        /// Speech detection threshold in decibels.
         threshold_db: f64,
+        /// Minimum speech activity duration in seconds.
         minimum_speech_seconds: f64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// Optional precomputed speech activity.
         activity: Option<Vec<DuckingActivity>>,
     },
     /// Remove only intact generated ducking keys, preserving the base gain and other properties.
-    ClearMusicDucking { music_clip_ids: Vec<String> },
+    ClearMusicDucking {
+    /// Music clips to attenuate.
+    music_clip_ids: Vec<String> },
     /// Undoes a detach: deletes the detached sound clip(s), unmutes the
     /// video and hands the sound's filters back. Accepts either the video's
     /// id or the sound's; a no-op when either side is gone.
@@ -1098,7 +1260,9 @@ pub struct Outcome {
 pub enum CommandError {
     /// An edit needs a compatible scope or source.
     #[error("{reason}")]
-    UnsafeEdit { reason: String },
+    UnsafeEdit {
+    /// Reason the edit cannot be applied.
+    reason: String },
     /// [`Command::FillSlot`] named a media id no longer in the bin.
     #[error("That template slot no longer exists.")]
     SlotGone,

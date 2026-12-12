@@ -30,7 +30,8 @@ class CaptionPresetRegression(unittest.TestCase):
         self.assertIn('commands.push(Command::SetCaptionPresetSettings { settings });', CONFIGURATION)
         self.assertIn("sourceClipId", CONFIGURATION)
         self.assertIn('generateOnGpu', CONFIGURATION)
-        self.assertIn("SetCaptionPresetSettings { settings: serde_json::Value }", COMMANDS)
+        command_source = re.sub(r"///[^\n]*", "", COMMANDS)
+        self.assertRegex(command_source, r"SetCaptionPresetSettings\s*\{\s*settings:\s*serde_json::Value\s*\}")
 
     def test_no_synthetic_words_are_saved_as_project_captions(self):
         body = STUDIO.split("pub fn apply_caption_preset", 1)[1].split("fn add_title", 1)[0]

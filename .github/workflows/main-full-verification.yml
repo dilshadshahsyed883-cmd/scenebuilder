@@ -59,7 +59,35 @@ jobs:
       - name: Analyze all workspace targets
         if: matrix.stage == 'clippy'
         working-directory: upstream/src
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: |
+          # Collect downstream diagnostics before failing on any warning.
+          set +e
+          cargo clippy --locked --workspace --all-targets --message-format=json > "$RUNNER_TEMP/clippy.jsonl"
+          cargo_status=$?
+          set -e
+          python3 - "$cargo_status" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          diagnostics = []
+          for line in Path(os.environ['RUNNER_TEMP'], 'clippy.jsonl').read_text().splitlines():
+              entry = json.loads(line)
+              if entry.get('reason') == 'compiler-message':
+                  message = entry['message']
+                  if message['level'] in ('warning', 'error'):
+                      diagnostics.append(message)
+                      print(message.get('rendered') or message['message'])
+          print(f'{len(diagnostics)} warning/error diagnostics; cargo exit {sys.argv[1]}')
+          if int(sys.argv[1]) or diagnostics:
+              raise SystemExit(1)
+          PY
+      - name: Upload complete Clippy diagnostics
+        if: always() && matrix.stage == 'clippy'
+        uses: actions/upload-artifact@v4
+        with:
+          name: workspace-clippy-diagnostics
+          path: ${{ runner.temp }}/clippy.jsonl
+          if-no-files-found: warn
+          retention-days: 3
       - name: Test all workspace targets
         if: matrix.stage == 'test'
         working-directory: upstream/src

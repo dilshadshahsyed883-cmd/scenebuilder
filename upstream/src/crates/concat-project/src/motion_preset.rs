@@ -148,8 +148,8 @@ pub fn replace_generated_with_recipe(
             owns_mask: clip.mask.is_none(),
             before_background: clip.background.clone(),
             applied_background: clip.background.clone(),
-            before_mask: clip.mask.clone(),
-            applied_mask: clip.mask.clone(),
+            before_mask: clip.mask,
+            applied_mask: clip.mask,
         });
         // Do not claim ownership of a later independent background/mask edit.
         if next.owns_background
@@ -164,7 +164,7 @@ pub fn replace_generated_with_recipe(
         }
         if next.owns_mask && old.as_ref().is_none_or(|old| clip.mask == old.applied_mask) {
             clip.mask = requested_mask.map(crate::model::ClipMask::tidy);
-            next.applied_mask = clip.mask.clone();
+            next.applied_mask = clip.mask;
         } else {
             next.owns_mask = false;
         }
@@ -244,13 +244,21 @@ pub enum MotionPreset {
     PanRight,
     /// Raise opacity from zero to the clip's current setting.
     FadeIn,
+    /// Push out.
     PushOut,
+    /// Pan left.
     PanLeft,
+    /// Pan up.
     PanUp,
+    /// Pan down.
     PanDown,
+    /// Fade out.
     FadeOut,
+    /// Rotate left.
     RotateLeft,
+    /// Rotate right.
     RotateRight,
+    /// Opacity pulse.
     OpacityPulse,
 }
 
@@ -879,7 +887,7 @@ mod tests {
             .apply(Command::UpdateClip {
                 clip_id: "c1".into(),
                 patch: ClipPatch {
-                    mask: Some(authored.clone()),
+                    mask: Some(authored),
                     ..Default::default()
                 },
             })

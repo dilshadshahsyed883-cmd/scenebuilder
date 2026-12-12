@@ -489,11 +489,10 @@ pub(super) fn apply_with_locks(
                 Some(points)=>Some(crate::speed::curve_of(points).ok_or_else(||CommandError::UnsafeEdit{reason:"Invalid trim speed curve".into()})?),
                 None=>None,
             };
-            if let Some(c)=project.active().clip(&clip_id) {
-                if locked.contains(&c.track_id)||!project.active().track(&c.track_id).is_some_and(|t|t.visible&&t.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)) {
+            if let Some(c)=project.active().clip(&clip_id)
+                && (locked.contains(&c.track_id)||!project.active().track(&c.track_id).is_some_and(|t|t.visible&&t.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true))) {
                     return Err(CommandError::UnsafeEdit{reason:"Trim target is hidden or locked".into()});
                 }
-            }
             // Ripple may shift stationary compound members on only one lane.
             let before=project.clone();
             let timeline = project.active_mut();
@@ -659,7 +658,7 @@ pub(super) fn apply_with_locks(
                     Some((_,_,consumed))=>(clip.source_start,clip.source_start+whole*consumed),
                     None=>split_source(clip.source_start,clip.speed,offset),
                 };
-                if !tail_source.is_finite()||tail_source<0.0||tail_source>crate::model::ranges::MAX_TIME{return Err(invalid_geometry());}
+                if !tail_source.is_finite()||!(0.0..=crate::model::ranges::MAX_TIME).contains(&tail_source){return Err(invalid_geometry());}
                 let untouched = crate::canvas_preset::untouched_companion(clip)
                     && clip.extra.get("canvasOwner").and_then(serde_json::Value::as_str).is_some_and(|owner|requested.contains(owner));
                 let mut tail = clip.clone();

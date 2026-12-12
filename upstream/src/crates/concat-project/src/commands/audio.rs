@@ -241,12 +241,11 @@ fn duck_envelope(
     spans.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut merged: Vec<(f64, f64)> = Vec::new();
     for (s, e) in spans {
-        if let Some(last) = merged.last_mut() {
-            if s <= last.1 + attack + release {
+        if let Some(last) = merged.last_mut()
+            && s <= last.1 + attack + release {
                 last.1 = last.1.max(e);
                 continue;
             }
-        }
         merged.push((s, e));
     }
     let active: Vec<_> = merged.into_iter()
@@ -320,7 +319,7 @@ fn speech_spans(timeline: &Timeline, ids: &[String], activity: Option<&[DuckingA
     let mut out = Vec::new();
     for id in ids {
         let Some(clip) = timeline.clip(id) else { continue; };
-        if clip.muted == Some(true) || !timeline.track(&clip.track_id).is_some_and(|lane| !lane.muted)
+        if clip.muted == Some(true) || timeline.track(&clip.track_id).is_none_or(|lane| lane.muted)
             || (clip.volume <= 0.0 && !clip.is_keyed(KeyProperty::Volume))
             || crate::drag_edit::visible_compound_group(clip).is_some() || clip.duration <= 0.0 {
             continue;
@@ -486,7 +485,7 @@ pub(crate) fn reconcile_ducking_merge(before: &Timeline, after: &mut Timeline,
                 row.spans.sort_by(|a,b| a.0.total_cmp(&b.0));
                 let mut union: Vec<(f64,f64)>=Vec::new();
                 for (s,e) in row.spans {
-                    if let Some(last)=union.last_mut() { if s<=last.1 { last.1=last.1.max(e); continue; } }
+                    if let Some(last)=union.last_mut() && s<=last.1 { last.1=last.1.max(e); continue; }
                     union.push((s,e));
                 }
                 row.spans=union; row.clip_id=survivor.into();

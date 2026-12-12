@@ -347,8 +347,8 @@ fn append_normalized(output: &mut Vec<Value>, text: &str, start: u64, end: u64,
     // prefer shortening the previous word by up to 10 ms, rather than
     // shifting the incoming word. Never collapse the previous word.
     const BOUNDARY_SLACK_MS: u64 = 10;
-    if start <= previous && previous - start <= BOUNDARY_SLACK_MS && end > start {
-        if let Some(prior) = output.last_mut() {
+    if start <= previous && previous - start <= BOUNDARY_SLACK_MS && end > start
+        && let Some(prior) = output.last_mut() {
             let p = prior["startMs"].as_u64().ok_or(())?;
             let shortened = previous.saturating_sub(BOUNDARY_SLACK_MS)
                 .max(p.saturating_add(1));
@@ -358,7 +358,6 @@ fn append_normalized(output: &mut Vec<Value>, text: &str, start: u64, end: u64,
                 return Ok(());
             }
         }
-    }
     let mut a = start.max(previous);
     let mut z = end;
     if z <= a {
@@ -439,7 +438,7 @@ fn repair_raw_endpoints(raw: &[f64], limit: u64) -> Vec<u64> {
     struct Block { first: usize, last: usize, sum: f64, count: usize }
     let mut blocks: Vec<Block> = Vec::new();
     for (i, &v) in raw.iter().enumerate() {
-        let offset = (i + 1) / 2;
+        let offset = i.div_ceil(2);
         blocks.push(Block { first: i, last: i, sum: v - offset as f64, count: 1 });
         while blocks.len() > 1 {
             let n = blocks.len();
@@ -454,7 +453,7 @@ fn repair_raw_endpoints(raw: &[f64], limit: u64) -> Vec<u64> {
     let mut result = vec![0; raw.len()];
     for b in blocks {
         let level = (b.sum / b.count as f64).round().clamp(0.0, upper) as u64;
-        for i in b.first..=b.last { result[i] = level + ((i+1)/2) as u64; }
+        for (i, value) in result.iter_mut().enumerate().take(b.last + 1).skip(b.first) { *value = level + i.div_ceil(2) as u64; }
     }
     result
 }

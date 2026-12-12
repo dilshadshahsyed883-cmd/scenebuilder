@@ -3,20 +3,31 @@
 //! before using these assets in native clips or GPU packages.
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Metadata for a bundled overlay asset.
 pub struct OverlayAssetInfo {
+    /// Stable asset identifier.
     pub id: String,
+    /// Display name of the asset.
     pub name: String,
+    /// Asset category.
     pub category: String,
+    /// Native image width in pixels.
     pub width: u32,
+    /// Height of the rendered element.
     pub height: u32,
+    /// Recorded licence information.
     pub license: String,
+    /// Recorded asset source.
     pub origin: String,
     #[serde(default)]
+    /// Search tags associated with the asset.
     pub tags: Vec<String>,
 }
+/// Read the bundled overlay asset catalogue.
 pub fn builtin_catalog() -> Result<Vec<OverlayAssetInfo>, serde_json::Error> {
     serde_json::from_str(include_str!("../overlay-assets/catalog.json"))
 }
+/// Return the bundled PNG bytes for an asset identifier.
 pub fn builtin_png(id: &str) -> Option<&'static [u8]> {
     match id {
         "torn-paper" => Some(include_bytes!("../overlay-assets/torn-paper.png")),
@@ -92,6 +103,7 @@ pub fn valid_asset_id(id:&str)->bool {
     builtin_png(id).is_some() || id.strip_prefix("custom-").is_some_and(|hash|hash.len()==64&&hash.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)))
 }
 
+/// Write verified asset bytes into the project.
 pub fn materialize_bytes(project:&std::path::Path,id:&str,bytes:&[u8])->Result<std::path::PathBuf,String>{
     use std::io::Write;
     if !valid_asset_id(id)||bytes.is_empty()||bytes.len()>16*1024*1024{return Err("Invalid overlay asset ID or size".into());}

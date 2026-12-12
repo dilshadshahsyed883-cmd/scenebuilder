@@ -38,7 +38,7 @@ pub fn group_range(value: Option<&serde_json::Value>) -> Result<Option<(usize, u
     let Some(value)=value else { return Ok(None); };
     let min=value.get("min").and_then(serde_json::Value::as_u64).ok_or("Missing minimum caption words")?;
     let max=value.get("max").and_then(serde_json::Value::as_u64).ok_or("Missing maximum caption words")?;
-    if !value.as_object().is_some_and(|o|o.len()==2) || min<1 || max>20 || min>max { return Err("Caption word range must satisfy 1 <= min <= max <= 20".into()); }
+    if value.as_object().is_none_or(|o| o.len() != 2) || min<1 || max>20 || min>max { return Err("Caption word range must satisfy 1 <= min <= max <= 20".into()); }
     Ok(Some((min as usize,max as usize)))
 }
 
@@ -272,12 +272,11 @@ pub fn render_segments(clip: &Clip) -> Result<Vec<Clip>, String> {
     else {
         return Ok(vec![clip.clone()]);
     };
-    if style.karaoke_words.is_empty() {
-        if let Some(words) = clip.extra.get("captionWords") {
+    if style.karaoke_words.is_empty()
+        && let Some(words) = clip.extra.get("captionWords") {
             style.karaoke_words = serde_json::from_value(words.clone())
                 .map_err(|e| format!("Invalid caption word data: {e}"))?;
         }
-    }
     style.validate_caption_words(clip.duration)?;
     let mut boundaries = vec![(0.0, None)];
     for (index, word) in style.karaoke_words.iter().enumerate() {

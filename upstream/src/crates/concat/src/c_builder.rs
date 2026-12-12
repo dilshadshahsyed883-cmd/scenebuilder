@@ -2525,7 +2525,11 @@ mod tests {
     }
     #[test]
     fn image_only_covers_exact_audio_and_repeats_when_needed() {
-        let shots = plan(&[image("one"), image("two")], 75.37, "", "", 0, 12).unwrap();
+        let mut profile = concat_project::planning::Profile::default();
+        profile.repeat_limit = 20;
+        profile.seed = 12;
+        profile.overall_video_percent = Some(0);
+        let (shots, _) = plan_profile(&[image("one"), image("two")], 75.37, "", "", &profile).unwrap();
         validate(&shots, 75_370_000).unwrap();
         assert_eq!(shots.last().unwrap().end_us(), 75_370_000);
         assert!(shots.len() > 2);

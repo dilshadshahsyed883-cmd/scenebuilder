@@ -289,10 +289,9 @@ fn clear_leaf_boundary_transitions(t:&mut Timeline,boundary:&ParentTransitionBou
             &&other.kind.is_visual()&&other.start<incoming.start-1e-6)
             .max_by(|a,b|a.start.total_cmp(&b.start).then(a.id.cmp(&b.id)));
         let Some(previous)=previous else{continue;};
-        if let Some(found)=boundary_for_clips(t,&previous.id,&incoming.id)?{
-            if found.scope_id==boundary.scope_id&&found.outgoing_id==boundary.outgoing_id
+        if let Some(found)=boundary_for_clips(t,&previous.id,&incoming.id)?
+            && found.scope_id==boundary.scope_id&&found.outgoing_id==boundary.outgoing_id
                 &&found.incoming_id==boundary.incoming_id{clear.insert(incoming_id);}
-        }
     }
     for clip in &mut t.clips{if clear.contains(&clip.id){let clip=Arc::make_mut(clip);
         clip.transition_in=None;clip.extra.remove("concatRandomTransition");}}
@@ -468,11 +467,10 @@ pub fn set_parent_geometry(project:&mut Project,id:&str,geometry:Option<Compound
             return Err(refused("Remove the existing parent transition before changing this compound boundary"));
         }
     }
-    if let Some(style)=styles.get_mut(id){
-        if style.has_animation() && (node.origin!=window.origin||node.duration!=window.duration){
+    if let Some(style)=styles.get_mut(id)
+        && style.has_animation() && (node.origin!=window.origin||node.duration!=window.duration){
             style.animation_clock=Some(style.clock(node.duration).rewindow(node.origin,window.origin)?);
         }
-    }
     write_styles(staged.active_mut(),&styles)?;
     render_specs(staged.active())?;
     *project=staged;
@@ -538,11 +536,11 @@ impl CompoundStyle{
     /// Generated keys share the existing authored domain when one is present.
     pub fn motion_target(&self,duration:f64)->Result<Clip,CommandError>{
         self.validate()?;
-        if !duration.is_finite()||duration<crate::model::ranges::MIN_CLIP_DURATION||duration>crate::model::ranges::MAX_TIME{return Err(refused("Invalid compound motion duration"));}
+        if !duration.is_finite()||!(crate::model::ranges::MIN_CLIP_DURATION..=crate::model::ranges::MAX_TIME).contains(&duration){return Err(refused("Invalid compound motion duration"));}
         let mut clip=Clip::blank("","",crate::model::ClipKind::Image,"Compound",0.0,self.clock(duration).duration);
         clip.scale=self.scale;clip.offset_x=self.offset_x;clip.offset_y=self.offset_y;
         clip.rotation=self.rotation;clip.stretch_x=self.stretch_x;clip.stretch_y=self.stretch_y;
-        clip.opacity=self.opacity;clip.mask=self.mask.clone();clip.keys=self.keys.clone();
+        clip.opacity=self.opacity;clip.mask=self.mask;clip.keys=self.keys.clone();
         clip.video_effects=self.effects.clone();
         if let Some(motion)=&self.motion{clip.extra.insert(crate::motion_preset::OWNERSHIP_KEY.into(),motion.clone());}
         clip.sort_keys();
@@ -749,11 +747,10 @@ pub(crate) fn validate_copy_dependencies(copies:&[Clip])->Result<(),CommandError
         }
         if let Some(text)=clip.text.as_ref().filter(|text|!text.karaoke_words.is_empty()){
             text.validate_caption_words(clip.duration).map_err(|error|refused(&error))?;
-            if let Some(raw)=clip.extra.get("captionWords"){
-                if serde_json::to_value(&text.karaoke_words).ok().as_ref()!=Some(raw){
+            if let Some(raw)=clip.extra.get("captionWords")
+                && serde_json::to_value(&text.karaoke_words).ok().as_ref()!=Some(raw){
                     return Err(refused("Caption timing metadata disagrees with canonical words"));
                 }
-            }
         }
     }
     Ok(())
@@ -818,11 +815,10 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
             }
             if let Some(text)=c.text.as_ref().filter(|text|!text.karaoke_words.is_empty()){
                 text.validate_caption_words(c.duration).map_err(|e|refused(&e))?;
-                if let Some(raw)=c.extra.get("captionWords"){
-                    if serde_json::to_value(&text.karaoke_words).ok().as_ref()!=Some(raw){
+                if let Some(raw)=c.extra.get("captionWords")
+                    && serde_json::to_value(&text.karaoke_words).ok().as_ref()!=Some(raw){
                         return Err(refused("Caption timing metadata disagrees with canonical words"));
                     }
-                }
             }
         }else if c.detached_from.as_ref().is_some_and(|source|members.contains(source.as_str()))||
             ["canvasOwner","gpuCaptionSource"].iter().any(|k|c.extra.get(*k).and_then(serde_json::Value::as_str).is_some_and(|source|members.contains(source))){
@@ -920,7 +916,7 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
     };
     let mut transitions=parent_transitions(staged.active())?;
     for record in transitions.values_mut(){
-        let internal=record.scope_id.as_deref().is_some_and(|scope|group_inside(scope))
+        let internal=record.scope_id.as_deref().is_some_and(&group_inside)
             &&surface_inside(&record.outgoing_id)&&surface_inside(&record.incoming_id);
         if internal{
             record.transition.duration/=factor;
@@ -1250,7 +1246,7 @@ pub fn render_path(c:&Clip,specs:&BTreeMap<String,CompoundRenderSpec>)->Vec<Comp
 }
 /// Detect complete collapsed parents targeted by a timeline split.
 pub fn split_roots(t:&Timeline,ids:&[String],time:f64)->Result<HashSet<String>,CommandError>{
-    if !time.is_finite() || time < 0.0 || time>crate::model::ranges::MAX_TIME { return Err(refused("Invalid compound split time")); }
+    if !time.is_finite() || !(0.0..=crate::model::ranges::MAX_TIME).contains(&time) { return Err(refused("Invalid compound split time")); }
     let selected:HashSet<_>=ids.iter().map(String::as_str).collect();
     let hierarchy=nodes(t)?;
     let mut roots=HashSet::new();
@@ -1306,11 +1302,10 @@ pub fn split_roots(t:&Timeline,ids:&[String],time:f64)->Result<HashSet<String>,C
             }
             if let Some(text)=c.text.as_ref().filter(|s|!s.karaoke_words.is_empty()){
                 text.validate_caption_words(c.duration).map_err(|e|refused(&e))?;
-                if let Some(raw)=c.extra.get("captionWords"){
-                    if serde_json::to_value(&text.karaoke_words).ok().as_ref()!=Some(raw){
+                if let Some(raw)=c.extra.get("captionWords")
+                    && serde_json::to_value(&text.karaoke_words).ok().as_ref()!=Some(raw){
                         return Err(refused("Caption timing metadata disagrees with canonical words"));
                     }
-                }
             }
              if !t.track(&c.track_id).is_some_and(|track|track.visible
                 &&track.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)){
@@ -1411,8 +1406,8 @@ pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:
         // that transition to the boundary between the resulting parent
         // surfaces. When several enclosing parents split together, promote
         // to the highest remapped ancestor so both surfaces share one scope.
-        if let Some(scope)=record.scope_id.as_deref(){
-            if remap.contains_key(scope)
+        if let Some(scope)=record.scope_id.as_deref()
+            && remap.contains_key(scope)
                 &&parent_transition_boundary(before,Some(scope),&record.outgoing_id,&record.incoming_id,&[])
                     .is_ok_and(|boundary|(boundary.seam-time).abs()<=0.5/before.video.rate().max(1.0)){
                 let mut surface=scope.to_owned();
@@ -1421,20 +1416,17 @@ pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:
                 }
                 if let Some(incoming_id)=remap.get(&surface).cloned(){
                     let scope_id=old_nodes.get(&surface).and_then(|node|node.parent_id.clone());
-                    if !transitions.contains_key(&incoming_id){
-                        if let Ok(boundary)=parent_transition_boundary(after,scope_id.as_deref(),&surface,&incoming_id,&[]){
-                            if parent_transition_fits(after,&boundary,record.transition.duration)
+                    if !transitions.contains_key(&incoming_id)
+                        && let Ok(boundary)=parent_transition_boundary(after,scope_id.as_deref(),&surface,&incoming_id,&[])
+                            && parent_transition_fits(after,&boundary,record.transition.duration)
                                 &&parent_surface(after,&surface).ok().zip(parent_surface(after,&incoming_id).ok())
                                     .is_some_and(|(a,b)|record.transition.duration<=a.duration.min(b.duration)+1e-6){
                                 transitions.insert(incoming_id.clone(),ParentTransition{scope_id:boundary.scope_id,
                                     outgoing_id:surface,incoming_id,transition:record.transition.clone()});
                                 continue;
                             }
-                        }
-                    }
                 }
             }
-        }
         let scopes=match record.scope_id.as_deref(){
             Some(id)=>candidates(id).into_iter().map(Some).collect::<Vec<_>>(),
             None=>vec![None],
@@ -2510,7 +2502,7 @@ mod singleton_tests {
             assert!(drag_edit::compound_anchor(p.active(), id).is_some());
         }
     }
-    
+
     #[test]
     fn retime_preserves_shorter_detached_audio_with_its_video(){
         let mut project=Project::new();

@@ -249,14 +249,13 @@ fn check_compound_document(document: &Map<String, Value>, project: &Project) -> 
             }
             // The hierarchy helpers intentionally filter invalid JSON values.
             // Do not let malformed saved paths masquerade as ungrouped clips.
-            if let Some(group) = clip.extra.get(GROUP_KEY) {
-                if !group.as_str().is_some_and(|s| !s.is_empty()) {
+            if let Some(group) = clip.extra.get(GROUP_KEY)
+                && group.as_str().is_none_or(|s| s.is_empty()) {
                     return Err("Invalid compound parent ID".into());
                 }
-            }
             if let Some(ancestors) = clip.extra.get(GROUP_ANCESTORS_KEY) {
                 let Some(ancestors) = ancestors.as_array() else { return Err("Malformed compound ancestor list".into()); };
-                if ancestors.iter().any(|v| !v.as_str().is_some_and(|s| !s.is_empty()))
+                if ancestors.iter().any(|v| v.as_str().is_none_or(|s| s.is_empty()))
                     || (!ancestors.is_empty() && !clip.extra.contains_key(GROUP_KEY))
                 {
                     return Err("Invalid compound ancestor references".into());
@@ -463,7 +462,7 @@ pub fn to_document(settings: &DocumentSettings, project: &Project) -> Value {
     document
 }
 
- 
+
 #[cfg(test)]
 mod compound_persistence_tests {
     use super::*;

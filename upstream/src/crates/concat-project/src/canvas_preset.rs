@@ -858,7 +858,7 @@ pub(crate) fn reconcile_companions(before: &Project, after: &mut Project) {
             base.speed = owner.speed;
             base.speed_curve = owner.speed_curve.clone();
             base.enhanced = owner.enhanced.clone();
-            base.stabilize = owner.stabilize.clone();
+            base.stabilize = owner.stabilize;
             base.cutout = owner.cutout.clone();
             owner.extra.insert("canvasOriginal".into(), json!(base));
         }
@@ -868,7 +868,7 @@ pub(crate) fn reconcile_companions(before: &Project, after: &mut Project) {
         let timeline = Arc::make_mut(timeline);
         timeline.clips.retain(|piece| {
             let Some(owner) = piece.extra.get("canvasOwner").and_then(Value::as_str) else { return true; };
-            !(old_by_id.contains_key(owner) && !owners.contains_key(owner))
+            !old_by_id.contains_key(owner) || owners.contains_key(owner)
         });
         for piece in &mut timeline.clips {
             let Some(owner_id) = piece.extra.get("canvasOwner").and_then(Value::as_str) else { continue; };
@@ -890,7 +890,7 @@ pub(crate) fn reconcile_companions(before: &Project, after: &mut Project) {
                 piece.media_id = owner.media_id.clone();
                 piece.kind = owner.kind;
                 piece.enhanced = owner.enhanced.clone();
-                piece.stabilize = owner.stabilize.clone();
+                piece.stabilize = owner.stabilize;
                 piece.cutout = owner.cutout.clone();
             }
             if piece.duration != owner.duration {
@@ -946,8 +946,8 @@ fn authored_mask(project: &Project, clip: &Clip) -> bool {
     // geometry rather than the current foreground transform or old base mask.
     let previous = clip.extra.get("canvasPreset").cloned()
         .and_then(|value| serde_json::from_value::<Config>(value).ok());
-    if let Some(previous) = previous {
-        if let Some(media) = project.media_by_id(&clip.media_id) {
+    if let Some(previous) = previous
+        && let Some(media) = project.media_by_id(&clip.media_id) {
             let (sw,sh) = (media.width.unwrap_or(0) as f64,media.height.unwrap_or(0) as f64);
             let video = project.active().video;
             if sw > 0.0 && sh > 0.0 && previous.radius > 0.0 {
@@ -961,7 +961,6 @@ fn authored_mask(project: &Project, clip: &Clip) -> bool {
                 return mask != expected.tidy();
             }
         }
-    }
     true
 }
 
@@ -1185,6 +1184,7 @@ pub fn apply_with_confirmation(project: &mut Project, mint: &mut IdMint, config:
         // decoration is independent of editable content transforms.
         // Clip geometry to the canvas so extreme user aperture edits do not
         // manufacture invalid or zero-sized shape layers.
+        {
         let mut decorate = |role: &str, before: bool, rect: Rect, fill: &str,
                             radius: f64, opacity: f64, rotation: f64| {
             let x = rect.x.max(0.0);
@@ -1297,10 +1297,11 @@ pub fn apply_with_confirmation(project: &mut Project, mint: &mut IdMint, config:
             }
             _ => {}
         }
-        drop(decorate);
+        }
         // These source derivatives use the same media ID and current playback
         // window. Never copy audio, authored effects, transitions or motion.
         // They are ordinary, owned visual clips in both renderers.
+        {
         let mut derive_source = |role: &str| -> Clip {
             let lane = track(&mut staged, mint, &original.track_id, role, true);
             let mut piece = Clip::blank(mint.next("c"), &lane, original.kind,
@@ -1353,7 +1354,7 @@ pub fn apply_with_confirmation(project: &mut Project, mint: &mut IdMint, config:
                 layers.push(tagged(echo, &id, role));
             }
         }
-        drop(derive_source);
+        }
         // Native decorative shapes stay tied to this same source and are
         // replaced atomically on reapply. No separate media slot is created.
         if config.shadow_opacity > 0.0 {
@@ -1442,8 +1443,8 @@ pub fn apply_with_confirmation(project: &mut Project, mint: &mut IdMint, config:
         // Migrate only unchanged legacy generated placement. Later manual
         // values remain the content's values, while the immutable restoration
         // snapshot remains available for Undo/removal compatibility.
-        if !original.extra.contains_key(crate::canvas_viewport::KEY) {
-            if let Some(previous)=original.extra.get("canvasPreset").cloned().and_then(|v|serde_json::from_value::<Config>(v).ok()) {
+        if !original.extra.contains_key(crate::canvas_viewport::KEY)
+            && let Some(previous)=original.extra.get("canvasPreset").cloned().and_then(|v|serde_json::from_value::<Config>(v).ok()) {
                 let old_scale=(previous.foreground.width*w/fw).min(previous.foreground.height*h/fh);
                 let old_x=previous.foreground.x+previous.foreground.width/2.0-0.5;
                 let old_y=previous.foreground.y+previous.foreground.height/2.0-0.5;
@@ -1452,7 +1453,6 @@ pub fn apply_with_confirmation(project: &mut Project, mint: &mut IdMint, config:
                 if (original.offset_y-old_y).abs()<1e-9 {foreground.offset_y=base.offset_y;}
                 if previous.preset>=4 && (original.rotation-previous.rotation).abs()<1e-9 {foreground.rotation=base.rotation;}
             }
-        }
         foreground.background=Some(Background::None);
         // The fixed viewport defines the preset aperture. Existing explicit
         // mask-conflict confirmation remains independent of motion keys.
@@ -1554,7 +1554,7 @@ pub fn clear(project: &mut Project, targets: Vec<String>, locked: Vec<String>) -
         if foreground.background == Some(Background::None) {
             foreground.background = base.background.clone();
         }
-        if restore_mask { foreground.mask = base.mask.clone(); }
+        if restore_mask { foreground.mask = base.mask; }
         if let Some((scale,x,y,cfg)) = legacy {
             use crate::model::KeyProperty;
             if !foreground.is_keyed(KeyProperty::Scale) && (foreground.scale-scale).abs()<1e-9 {foreground.scale=base.scale;}
@@ -2419,7 +2419,7 @@ mod tests {
         let clip=project.active_mut().clip_mut("c1").unwrap();
         clip.set_key(KeyProperty::Scale,0.0,1.0,KeyEase::LINEAR);
         clip.set_key(KeyProperty::Scale,0.75,2.5,KeyEase::LINEAR);
-        clip.offset_x=0.12;clip.offset_y=-0.08;clip.rotation=22.0;
+        clip.offset_x=0.12;clip.offset_y = -0.08;clip.rotation=22.0;
         let keys=clip.keys.clone();
         apply(&mut project,&mut mint,Config::preset(6).unwrap(),vec!["c1".into()],vec![]).unwrap();
         apply(&mut project,&mut mint,Config::preset(6).unwrap(),vec!["c1".into()],vec![]).unwrap();

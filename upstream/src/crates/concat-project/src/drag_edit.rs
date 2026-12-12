@@ -112,9 +112,8 @@ pub fn validate_group_motion(before: &Project, after: &Project) -> Result<(), Co
         if let Some(new) = after_by_id.get(old.id.as_str()) {
             let delta = new.start-old.start;
             for group in group_ancestors(old).into_iter().chain(group_of(old)) {
-                if let Some(first)=offsets.insert(group,delta) {
-                    if (first-delta).abs()>EPS {return Err(refuse("This edit would separate a clip group; ungroup first"));}
-                }
+                if let Some(first)=offsets.insert(group,delta)
+                    && (first-delta).abs()>EPS {return Err(refuse("This edit would separate a clip group; ungroup first"));}
             }
         }
     }
@@ -173,11 +172,10 @@ fn parents(clip: &Clip) -> Vec<&str> {
         ids.push(id);
     }
     for key in LINKS {
-        if let Some(id) = clip.extra.get(key).and_then(serde_json::Value::as_str) {
-            if !ids.contains(&id) {
+        if let Some(id) = clip.extra.get(key).and_then(serde_json::Value::as_str)
+            && !ids.contains(&id) {
                 ids.push(id);
             }
-        }
     }
     ids
 }
@@ -650,8 +648,8 @@ fn calculate(
         // Any linked stationary material affected by the ripple needs all its lanes in scope.
         for clip in &staged.active().clips {
             for parent_id in parents(clip) {
-                if let Some(source) = staged.active().clip(parent_id) {
-                    if destination_tracks.contains(&clip.track_id)
+                if let Some(source) = staged.active().clip(parent_id)
+                    && destination_tracks.contains(&clip.track_id)
                         != destination_tracks.contains(&source.track_id)
                         && (end(clip) > destination_start + EPS
                             || end(source) > destination_start + EPS)
@@ -660,7 +658,6 @@ fn calculate(
                             "Ripple would desynchronize a linked track outside the selected drag scope",
                         ));
                     }
-                }
             }
         }
         let split: Vec<Clip> = staged
@@ -733,12 +730,11 @@ fn calculate(
         }
         clip.track_id = target.track_id.clone();
         clip.start = destination_start + (target.start - requested_start);
-        if request.duplicate {
-            if let Some(original)=clip.extra.get_mut("canvasOriginal").and_then(serde_json::Value::as_object_mut){
+        if request.duplicate
+            && let Some(original)=clip.extra.get_mut("canvasOriginal").and_then(serde_json::Value::as_object_mut){
                 original.insert("id".into(),serde_json::json!(clip.id));
                 original.insert("trackId".into(),serde_json::json!(clip.track_id));
             }
-        }
         selected_ids.push(clip.id.clone());
         staged.active_mut().clips.push(Arc::new(clip));
     }
@@ -767,8 +763,7 @@ fn calculate(
         for old_parent_id in parents(old) {
             if let (Some(after), Some(old_parent)) =
                 (staged.active().clip(&old.id), timeline.clip(old_parent_id))
-            {
-                if parents(after).contains(&old_parent_id) {
+                && parents(after).contains(&old_parent_id) {
                     let new_parent = staged
                         .active()
                         .clip(old_parent_id)
@@ -779,7 +774,6 @@ fn calculate(
                         return Err(refuse("Drag would desynchronize stationary linked media"));
                     }
                 }
-            }
         }
     }
     // A drop on either boundary of its own slot can remove/reinsert the

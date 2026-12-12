@@ -666,7 +666,29 @@ pub fn generate_with_intro_pool(
             }
         }
         let mut candidates = if video { videos } else { images };
-        // Exhaust the unused pool before allowing any source to be reused.
+        // Pick keyword groups before assets. Library size must not silently
+        // multiply a group's selected percentage, nor should anti-repeat usage.
+        let available_groups: std::collections::HashSet<_> = candidates
+            .iter()
+            .map(|i| sources[*i].group.as_str())
+            .collect();
+        let mut groups = std::collections::BTreeMap::<&str, f64>::new();
+        for (_, source) in sources.iter().enumerate().filter(|(i, s)| {
+            in_pool(*i) && s.video == video && available_groups.contains(s.group.as_str())
+        }) {
+            *groups.entry(&source.group).or_default() += source.weight;
+        }
+        let mut group_ticket = rng.unit() * groups.values().sum::<f64>();
+        let mut selected_group = *groups.keys().last().ok_or("No selected keyword group")?;
+        for (group, weight) in groups {
+            group_ticket -= weight;
+            if group_ticket < 0. {
+                selected_group = group;
+                break;
+            }
+        }
+        candidates.retain(|i| sources[*i].group == selected_group);
+        // Exhaust unused assets within the selected keyword group before reuse.
         let unused: Vec<_> = candidates
             .iter()
             .copied()
@@ -691,28 +713,6 @@ pub fn generate_with_intro_pool(
                 candidates.retain(|i| uses[*i] == min_uses);
             }
         }
-        // Pick keyword groups before assets. Library size must not silently
-        // multiply a group's selected percentage, nor should anti-repeat usage.
-        let available_groups: std::collections::HashSet<_> = candidates
-            .iter()
-            .map(|i| sources[*i].group.as_str())
-            .collect();
-        let mut groups = std::collections::BTreeMap::<&str, f64>::new();
-        for (_, source) in sources.iter().enumerate().filter(|(i, s)| {
-            in_pool(*i) && s.video == video && available_groups.contains(s.group.as_str())
-        }) {
-            *groups.entry(&source.group).or_default() += source.weight;
-        }
-        let mut group_ticket = rng.unit() * groups.values().sum::<f64>();
-        let mut selected_group = *groups.keys().last().ok_or("No selected keyword group")?;
-        for (group, weight) in groups {
-            group_ticket -= weight;
-            if group_ticket < 0. {
-                selected_group = group;
-                break;
-            }
-        }
-        candidates.retain(|i| sources[*i].group == selected_group);
         let sum: f64 = candidates.iter().map(|i| sources[*i].weight).sum();
         let mut ticket = rng.unit() * sum;
         let mut picked = *candidates.last().ok_or("No source available")?;
@@ -787,10 +787,10 @@ pub fn generate_with_intro_pool(
             image_run = 0;
         }
     }
-    if let Some(target) = target {
-        if video_us.abs_diff(target) > body_us / 200 {
-            plan.warnings.push(format!("Overall video target {:.1}% could not be met within shot/source/run constraints; actual {:.1}%",target as f64/body_us as f64*100.0,video_us as f64/body_us as f64*100.0));
-        }
+    if let Some(target) = target
+        && video_us.abs_diff(target) > body_us / 200
+    {
+        plan.warnings.push(format!("Overall video target {:.1}% could not be met within shot/source/run constraints; actual {:.1}%",target as f64/body_us as f64*100.0,video_us as f64/body_us as f64*100.0));
     }
     Ok(plan)
 }
@@ -810,25 +810,26 @@ mod tests {
             .collect()
     }
     fn repeat_profile(limit: usize) -> Profile {
-        let mut profile = Profile::default();
-        profile.curve = vec![
-            Anchor {
-                at: 0.0,
-                video: 1.0,
-            },
-            Anchor {
-                at: 1.0,
-                video: 1.0,
-            },
-        ];
-        profile.image_seconds = [1.0, 1.0];
-        profile.video_seconds = [1.0, 1.0];
-        profile.max_videos = 0;
-        profile.max_images = 0;
-        profile.overall_video_percent = Some(100);
-        profile.repeat_limit = limit;
-        profile.seed = 42;
-        profile
+        Profile {
+            curve: vec![
+                Anchor {
+                    at: 0.0,
+                    video: 1.0,
+                },
+                Anchor {
+                    at: 1.0,
+                    video: 1.0,
+                },
+            ],
+            image_seconds: [1.0, 1.0],
+            video_seconds: [1.0, 1.0],
+            max_videos: 0,
+            max_images: 0,
+            overall_video_percent: Some(100),
+            repeat_limit: limit,
+            seed: 42,
+            ..Default::default()
+        }
     }
     fn video_pool(count: usize) -> Vec<Source> {
         (0..count)
@@ -844,9 +845,11 @@ mod tests {
     #[test]
     fn dedicated_intro_pool_isolated_from_body_even_with_same_keyword() {
         let s = sources();
-        let mut p = Profile::default();
-        p.video_intro_seconds = 20;
-        p.overall_video_percent = Some(50);
+        let mut p = Profile {
+            video_intro_seconds: 20,
+            overall_video_percent: Some(50),
+            ..Default::default()
+        };
         let a = generate_with_intro_pool(&s, 90_000_000, &p, Some(50)).unwrap();
         assert_eq!(
             a.shots,
@@ -874,10 +877,12 @@ mod tests {
     #[test]
     fn video_only_intro_exact_boundary_and_remaining_ratio() {
         let s = sources();
-        let mut p = Profile::default();
-        p.video_intro_seconds = 30;
-        p.overall_video_percent = Some(0);
-        p.max_videos = 1;
+        let mut p = Profile {
+            video_intro_seconds: 30,
+            overall_video_percent: Some(0),
+            max_videos: 1,
+            ..Default::default()
+        };
         let a = generate(&s, 120_000_000, &p).unwrap();
         assert_eq!(a.shots, generate(&s, 120_000_000, &p).unwrap().shots);
         let mut end = 0;
@@ -903,8 +908,10 @@ mod tests {
     }
     #[test]
     fn deterministic_exact_fit_and_opening_bias() {
-        let mut p = Profile::default();
-        p.repeat_limit = 100;
+        let p = Profile {
+            repeat_limit: 100,
+            ..Default::default()
+        };
         let s = sources();
         let a = generate(&s, 1_200_000_000, &p).unwrap();
         assert_eq!(a.shots, generate(&s, 1_200_000_000, &p).unwrap().shots);
@@ -1025,10 +1032,12 @@ mod tests {
     fn overall_duration_target_rescales_curve_and_honors_extremes() {
         let pool = sources();
         for ratio in [0, 30, 65, 100] {
-            let mut p = Profile::default();
-            p.overall_video_percent = Some(ratio);
-            p.max_videos = 0;
-            p.max_images = 0;
+            let p = Profile {
+                overall_video_percent: Some(ratio),
+                max_videos: 0,
+                max_images: 0,
+                ..Default::default()
+            };
             let plan = generate(&pool, 600_000_000, &p).unwrap();
             let actual = plan.stats(&pool).video_us as f64 / 600_000_000.0;
             assert!(
@@ -1043,18 +1052,20 @@ mod tests {
     #[test]
     fn extreme_ratios_and_single_media_kinds() {
         for ratio in [0.0, 0.2, 0.5, 1.0] {
-            let mut p = Profile::default();
-            p.max_videos = 0;
-            p.curve = vec![
-                Anchor {
-                    at: 0.0,
-                    video: ratio,
-                },
-                Anchor {
-                    at: 1.0,
-                    video: ratio,
-                },
-            ];
+            let p = Profile {
+                max_videos: 0,
+                curve: vec![
+                    Anchor {
+                        at: 0.0,
+                        video: ratio,
+                    },
+                    Anchor {
+                        at: 1.0,
+                        video: ratio,
+                    },
+                ],
+                ..Default::default()
+            };
             let s = sources();
             let a = generate(&s, 600_000_000, &p).unwrap();
             let stats = a.stats(&s);
@@ -1121,15 +1132,17 @@ mod pin_tests {
                 weight: 1.0,
             },
         ];
-        let mut p = Profile::default();
-        p.max_videos = 0;
-        p.repeat_limit = 100;
-        p.pins = vec![Pin {
-            source_id: "video".into(),
-            start_us: 10_000_000,
-            duration_us: 3_000_000,
-            trim_us: 7_000_000,
-        }];
+        let mut p = Profile {
+            max_videos: 0,
+            repeat_limit: 100,
+            pins: vec![Pin {
+                source_id: "video".into(),
+                start_us: 10_000_000,
+                duration_us: 3_000_000,
+                trim_us: 7_000_000,
+            }],
+            ..Default::default()
+        };
         for seed in 1..4 {
             p.seed = seed;
             let plan = generate(&sources, 60_000_000, &p).unwrap();
