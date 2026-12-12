@@ -1105,7 +1105,7 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
         for value in values{
             let field=value.as_str().filter(|field|allowed.contains(field))
                 .ok_or_else(||invalid("fields contains an unsupported section name"))?;
-            if output.iter().any(|existing|existing==field){
+            if output.iter().any(|existing|existing.as_str()==field){
                 return Err(invalid("fields values must be unique"));
             }
             output.push(field.to_owned());
@@ -1113,7 +1113,7 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
         Ok(output)
     }).transpose()?;
     let wants=|field:&str|requested_fields.as_ref()
-        .map_or(true,|fields|fields.iter().any(|value|value==field));
+        .map_or(true,|fields|fields.iter().any(|value|value.as_str()==field));
 
     let alpha_status=|clip:&concat_project::model::Clip|->Value{
         if clip.media_id.is_empty(){
