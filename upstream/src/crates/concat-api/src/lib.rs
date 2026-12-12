@@ -541,6 +541,9 @@ impl Api {
                     concat_project::model::MediaKind::Image => {
                         let video = summary.video.as_ref()
                             .ok_or_else(|| ApiError::failed("Image has no decodable picture stream"))?;
+                        if video.width == 0 || video.height == 0 {
+                            return Err(ApiError::failed("Image reports invalid picture dimensions"));
+                        }
                         let max_side = height.saturating_mul(2);
                         let width = if video.width >= video.height {
                             max_side

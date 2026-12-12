@@ -1068,9 +1068,36 @@ pub fn schema(name: &str) -> Value {
     }
     if shared_builder_action(name) {
         if name == "c_builder_headless_inspect" {
-            return json!({"type":"object","properties":{"story":{"type":"string","description":"Exact MP3/JSON filename stem; omit if only one pair."},"projectFolder":{"type":"string","minLength":1,"maxLength":4096,"description":"Optional project package root containing Narration, Supporting clips, intro, Music, and the main JSON. Mutually exclusive with story; must be within authorized MCP roots."},"offset":{"type":"integer","minimum":0}},"additionalProperties":false});
+            return json!({"type":"object","properties":{
+                "story":{"type":"string","description":"Exact MP3/JSON filename stem; omit if only one pair."},
+                "projectFolder":{"type":"string","minLength":1,"maxLength":4096,"description":"Optional project package root containing Narration, Supporting clips, intro, Music, and the main JSON. Mutually exclusive with story; must be within authorized MCP roots."},
+                "offset":{"type":"integer","minimum":0,"description":"Page through the legacy intro-video list in batches of 100."},
+                "mediaOffset":{"type":"integer","minimum":0,"description":"Page through the complete image/video/audio inventory in batches of 50."},
+                "narrationOffset":{"type":"integer","minimum":0,"description":"Page through timestamped narration segments in batches of 100."}
+            },"additionalProperties":false});
         }
-        return json!({"type":"object","properties":{"expectedRevision":{"type":"string"},"introSeconds":{"type":"integer","minimum":0},"introVideoIds":{"type":"array","maxItems":100,"items":{"type":"integer","minimum":0}},"confirm":{"type":"boolean","enum":[true]},"profile":{"type":"object","description":"Optional complete native profile; intro fields are replaced by this plan."},"musicSettings":background_music_settings_schema()},"required":["expectedRevision","introSeconds","introVideoIds","confirm"],"additionalProperties":false});
+        return json!({"type":"object","properties":{
+            "expectedRevision":{"type":"string","minLength":64,"maxLength":64},
+            "introSeconds":{"type":"integer","minimum":0,"default":0,"description":"Legacy keyword planner only; ignored when timelinePlan is supplied."},
+            "introVideoIds":{"type":"array","maxItems":100,"items":{"type":"integer","minimum":0},"default":[],"description":"Legacy keyword planner only; ignored when timelinePlan is supplied."},
+            "confirm":{"type":"boolean","enum":[true]},
+            "profile":{"type":"object","description":"Optional legacy keyword-planner profile; ignored when timelinePlan is supplied."},
+            "musicSettings":background_music_settings_schema(),
+            "timelinePlan":{"type":"object","description":"Complete ChatGPT-authored native Concat timeline. Start from timelineTemplate and use exact paths/assetIds from the inspected inventory. When supplied, bypasses keyword scoring and imports every track, clip, caption, transition, effect, animation, SFX and music placement from document.",
+                "required":["schema","version","source","document"],
+                "properties":{
+                    "schema":{"const":"concat.cbuilder.timeline-plan"},
+                    "version":{"const":1},
+                    "source":{"type":"object","required":["builderRevision","assetIds"],"properties":{
+                        "builderRevision":{"type":"string","minLength":64,"maxLength":64},
+                        "assetIds":{"type":"array","maxItems":1000,"uniqueItems":true,"items":{"type":"string","pattern":"^asset-[0-9a-f]{24}$"},"description":"Exactly the non-narration inventory assets referenced by document.media; no unused IDs."},
+                        "story":{"type":"string"}
+                    },"additionalProperties":false},
+                    "document":{"type":"object","description":"Complete native Concat document JSON. Preserve every narration source and its full source range."},
+                    "editorialNotes":{"type":"string","maxLength":12000}
+                },"additionalProperties":false}
+            }
+        },"required":["expectedRevision","confirm"],"additionalProperties":false});
     }
     if narration_action(name) {
         let mut props = json!({"path":{"type":"string","minLength":1,"maxLength":4096}});

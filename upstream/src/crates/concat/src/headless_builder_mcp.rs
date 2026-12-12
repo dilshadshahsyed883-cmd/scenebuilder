@@ -12,13 +12,23 @@ use std::thread::JoinHandle;
 
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
-struct Inspect {story:Option<String>,project_folder:Option<String>,#[serde(default)] offset:usize}
+struct Inspect {
+    story:Option<String>,
+    project_folder:Option<String>,
+    #[serde(default)] offset:usize,
+    #[serde(default)] media_offset:usize,
+    #[serde(default)] narration_offset:usize,
+}
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 struct Generate {
-    expected_revision:String, intro_seconds:u32, intro_video_ids:Vec<usize>,
-    confirm:bool, profile:Option<concat_project::planning::Profile>,
+    expected_revision:String,
+    #[serde(default)] intro_seconds:u32,
+    #[serde(default)] intro_video_ids:Vec<usize>,
+    confirm:bool,
+    profile:Option<concat_project::planning::Profile>,
     music_settings:Option<crate::c_builder::BackgroundMusicSettings>,
+    timeline_plan:Option<Value>,
 }
 pub(crate) struct SharedBuilder {inner:Box<dyn Backend>, snapshot:Option<Snapshot>, narration:Option<LocalNarration>, groq:Option<GroqJob>, groq_terminal:Option<GroqTerminal>, batch:Option<GroqBatch>, #[cfg(windows)] zip:Option<ZipJob>}
 impl SharedBuilder {
@@ -37,13 +47,13 @@ impl SharedBuilder {
         let desktop=self.desktop()?;
         let package_root=request.project_folder.as_ref().map(|path|self.allowed_path(std::path::Path::new(path))).transpose()?;
         if request.story.is_some()&&package_root.is_some(){return Err(ApiError::invalid("Choose story or projectFolder, not both"));}
-        if request.offset>0{
+        if request.offset>0||request.media_offset>0||request.narration_offset>0{
             let s=self.snapshot.as_ref().ok_or_else(||ApiError::invalid("Inspect the first inventory page first"))?;
             if request.story.as_deref().is_some_and(|name|name!=s.story()){
                 return Err(ApiError::invalid("Inventory page story changed"));
             }
             if package_root.as_deref().is_some_and(|root|s.package_root()!=Some(root)){return Err(ApiError::invalid("Inventory project folder changed"));}
-            return s.page(request.offset).map_err(ApiError::invalid);
+            return s.page(request.offset,request.media_offset,request.narration_offset).map_err(ApiError::invalid);
         }
         self.snapshot=None;
         let (snapshot,value)=match package_root.as_deref(){
@@ -57,7 +67,7 @@ impl SharedBuilder {
         if !args.confirm{return Err(ApiError::new(ErrorCode::Refused,"Confirm native project creation first"));}
         self.desktop()?;
         let s=self.snapshot.as_ref().ok_or_else(||ApiError::invalid("Inspect narration and intro inventory first"))?;
-        let result=s.generate(&args.expected_revision,args.intro_seconds,&args.intro_video_ids,args.profile,args.music_settings).map_err(ApiError::failed)?;
+        let result=s.generate(&args.expected_revision,args.intro_seconds,&args.intro_video_ids,args.profile,args.music_settings,args.timeline_plan).map_err(ApiError::failed)?;
         self.snapshot=None;Ok(result)
     }
 }

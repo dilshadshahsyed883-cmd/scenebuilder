@@ -38,7 +38,10 @@ mod c_builder;
 mod c_builder_input;
 mod c_builder_package;
 mod c_builder_intelligence;
-mod c_builder_used;#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod c_builder_used;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod c_builder_timeline;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod c_builder_headless;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod headless_builder_mcp;
