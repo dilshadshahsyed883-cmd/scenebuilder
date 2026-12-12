@@ -905,7 +905,8 @@ mod tests{
     #[test] fn exact_selected_intro_and_body_use_existing_engine(){
         let body=vec![asset("/body.jpg","image")];
         let pool=vec![asset("/wanted.mp4","video"),asset("/unwanted.mp4","video")];
-        let (profile,selected)=intro_plan(Profile::default(),30.,5,&[0],&pool).unwrap();
+        let (mut profile,selected)=intro_plan(Profile::default(),30.,5,&[0],&pool).unwrap();
+        profile.repeat_limit=20;
         let (shots,_)=c_builder::plan_profile_with_intro(&body,Some(&selected),30.,"","",&profile).unwrap();
         verify_pools(&shots,5,&selected,&body).unwrap();
         assert!(shots.iter().filter(|s|s.start_us<5_000_000).all(|s|s.asset.path=="/wanted.mp4"));
