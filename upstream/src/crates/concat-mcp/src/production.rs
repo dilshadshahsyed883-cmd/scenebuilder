@@ -1129,6 +1129,7 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
     let multiple_visible_contributors=stack_values.len()>1;
     let same_track_overlaps:Vec<Value>=stack_values.iter()
         .filter(|layer|layer["trackId"]==target.track_id&&layer["clipId"]!=clip_id).cloned().collect();
+    let stack_confidence=if same_track_overlaps.is_empty() {"unambiguous"} else {"same_track_overlap_requires_preview"};
     let target_layer=layer_of(target,target_track_index);
     let crop=target.crop.map(|crop|serde_json::to_value(crop).unwrap_or(Value::Null)).unwrap_or(Value::Null);
     let transition=serde_json::to_value(&target.transition_in).unwrap_or(Value::Null);
@@ -1143,7 +1144,7 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
         "visibleLayerStackBottomToTop":stack_values,
         "underlyingVisibleLayers":underlying,
         "upperVisibleLayers":above,
-        "sameTrackOverlaps":same_track_overlaps,
+        "sameTrackOverlaps":same_track_overlaps,"stackConfidence":stack_confidence,
         "underlyingVisibleLayerCount":underlying_count,
         "multipleVisibleContributors":multiple_visible_contributors,
         "isolationPlan":{
