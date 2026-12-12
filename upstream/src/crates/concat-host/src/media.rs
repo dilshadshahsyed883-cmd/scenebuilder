@@ -1235,6 +1235,7 @@ mod tests {
                 width: 1440,
                 height: 1080,
                 frame_rate: concat_core::time::FrameRate::from_int(25),
+                frame_count: None,
                 color_range: None,
                 signal: Signal::Sdr,
             }),
