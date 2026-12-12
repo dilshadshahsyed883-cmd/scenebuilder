@@ -1828,6 +1828,14 @@ fn recovered(losses: u32, hdr: bool) -> Result<WgpuCompositor, String> {
     Ok(compositor)
 }
 
+/// Time spent creating the process-wide preview renderer, once it is initialized.
+/// None means it has not been initialized yet, or no renderer could be created.
+static PREVIEW_RENDERER_STARTUP_MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+
+pub fn preview_renderer_startup_ms() -> Option<u64> {
+    PREVIEW_RENDERER_STARTUP_MS.get().copied().flatten()
+}
+
 /// A compositor for the frames drawn without a window: the API's and the
 /// command line's previews. Made once and kept, since making a device is
 /// far slower than drawing one small frame on it.
@@ -1839,7 +1847,10 @@ fn headless<T>(draw: impl FnOnce(&mut WgpuCompositor) -> T) -> Result<T, String>
     // in the log above this line, adapter by adapter.
     let slot = HEADLESS
         .get_or_init(|| {
+            let startup = std::time::Instant::now();
             let made = WgpuCompositor::new();
+            let elapsed = startup.elapsed().as_millis() as u64;
+            let _ = PREVIEW_RENDERER_STARTUP_MS.set(made.as_ref().map(|_| elapsed));
             match &made {
                 Some(gpu) => {
                     let adapter = gpu.adapter_info();

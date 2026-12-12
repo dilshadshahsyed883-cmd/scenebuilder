@@ -42,6 +42,8 @@ pub struct Host {
     pub speech: Arc<Speech>,
     /// Titles painted to pictures, and the cache of them.
     pub titles: Arc<concat_host::Titles>,
+    /// Revision-pinned Live MCP preview jobs.
+    pub preview_jobs: concat_api::PreviewJobs,
     /// The cutout models, and the masks they find for the project's media.
     pub cutouts: Arc<concat_host::Cutouts>,
     /// The stabilization analysis, and the camera movement it measures.
@@ -72,6 +74,7 @@ impl Host {
         let _ = std::fs::create_dir_all(&dirs.config);
         Ok(Host {
             titles: Arc::new(concat_host::Titles::new(&dirs)),
+            preview_jobs: concat_api::PreviewJobs::default(),
             cutouts: Arc::new(concat_host::Cutouts::new(&dirs.data)),
             stabilizers: Arc::new(concat_host::Stabilizers::new()),
             brushes: Arc::new(concat_host::Brushes::new(&dirs.data)),
@@ -508,7 +511,9 @@ fn check_live_access(state: u64, request: &concat_api::Request) -> Result<(), co
     match request {
         Request::ProjectList | Request::ProjectRecentList | Request::ProjectOpen { .. } |
         Request::ProjectGet { .. } | Request::ProjectDocument { .. } | Request::LiveInspect { .. } |
-        Request::PreviewFrame { output: None, .. } => Ok(()),
+        Request::PreviewFrame { output: None, .. } | Request::PreviewFramesStart { .. } |
+        Request::PreviewFramesStatus { .. } | Request::PreviewFramesCancel { .. } |
+        Request::PreviewFramesResume { .. } => Ok(()),
         Request::ProjectDelete { .. } | Request::ProjectRemoveFromRecent { .. } |
         Request::ProjectSave { name: None, .. } | Request::ProjectSetVideo { .. } |
         Request::EditApply { .. } | Request::LiveBulk { .. } | Request::EditUndo { .. } | Request::EditRedo { .. } |
@@ -695,7 +700,9 @@ pub(crate) fn live_request(
             } else if epoch != project_epoch() {
                 Err(ApiError::new(ErrorCode::Refused, "Active project changed; read project_list again"))
             } else if let Ok(mut studio) = shell.studio.try_borrow_mut() {
-                let inspection = matches!(&request, Request::LiveInspect { .. } | Request::PreviewFrame { .. });
+                let inspection = matches!(&request, Request::LiveInspect { .. } | Request::PreviewFrame { .. } |
+                    Request::PreviewFramesStart { .. } | Request::PreviewFramesStatus { .. } |
+                    Request::PreviewFramesCancel { .. } | Request::PreviewFramesResume { .. });
                 let result = if prepared_speech.is_some() {
                     studio.live_request_prepared(request, prepared_speech)
                 } else { studio.live_request(request) };

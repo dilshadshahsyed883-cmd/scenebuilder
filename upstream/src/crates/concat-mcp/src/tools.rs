@@ -69,6 +69,8 @@ pub enum Action {
     PreviewFrame,
     /// Bounded, ordered native composited frame samples.
     PreviewFrames,
+    /// Status and retained partial images for an asynchronous preview job.
+    PreviewFramesStatus,
 }
 
 /// How a reply is shown to the agent.
@@ -372,7 +374,7 @@ pub fn catalogue() -> Vec<Tool> {
         Tool { name: "narration_sync_plan", title: "Plan narration-synchronized animation and sound", description: "Live or headless. Read verified cue timestamps; choose intent-specific existing animation and sound presets, align SFX to cue start and animation to nearby clip edges; compile a revision-bound recipe. Prepare/import suggested sounds before replanning. Read-only.", read_only: true, destructive: false, idempotent: true, action: Action::Production("narration_sync_plan") },
         Tool { name: "recipe_plan", title: "Plan versioned editing recipe", description: "Live or headless. Compile explicit native operations into a revision-bound atomic batch; headless supports replay-stable random and starred presets, native commands, text, color and pacing. Reject locked or generated targets. Schema and scope validation only; does not execute or verify GPU compatibility.", read_only: true, destructive: false, idempotent: true, action: Action::Production("recipe_plan") },
         Tool { name: "timeline_validate", title: "Validate timeline structure", description: "Report picture lane gaps/overlaps, media references, compound hierarchy, parent geometry and parent-transition windows, plus audio/visual endpoints; not perceptual sync.", read_only: true, destructive: false, idempotent: true, action: Action::Production("timeline_validate") },
-        Tool { name: "batch_edit", title: "Atomic production batch", description: "Live or headless: up to 1024 scoped operations, 8192 native work units per batch and 512 native commands per native_commands group. expectedRevision is required for every dry-run and commit. Stable batchId and operationId values provide in-session idempotent retry/resume receipts; omitted IDs are generated deterministically, ID reuse with a different payload is refused, and stale work after intervening edits is never replayed. Failures return structured per-operation statuses, requested/changed/skipped/refused counts and the exact operation IDs safe to retry after rollback. Live-only bulk_audio supports gain, volume keyframes and fades on audio clips; Headless does not advertise or execute it. Text and native_commands share kind/track/time/selection filters; compound children require explicit compoundGroupId for text edits/removals and native commands. Optional minimumFontSizePx audits authored Text clips and excludes text baked into footage. Compound parent operations remain one native command group with explicit groupId and no child scope. Headless requires expectedCandidateRevision for each commit after a successful dry-run. Live requires expectedCandidateRevision for compound parent/scoped and GPU-preflight-gated commits. A successful Live batch remains one undo step.", read_only: false, destructive: true, idempotent: true, action: Action::Production("batch_edit") },
+        Tool { name: "batch_edit", title: "Atomic production batch", description: "Live or headless: up to 1024 scoped operations, 8192 native work units per batch and 512 native commands per native_commands group. Optional batchId and unique operationId values correlate dry-run, commit and recovery reports; supply expectedRevision whenever using stable IDs. Reports identify validated, applied and skipped operations; a refusal names the failed operation and rolls back the atomic transaction. Optional minimumFontSizePx validates every authored Text clip against active timeline height and excludes text baked into footage. IDs are correlation only, not durable deduplication: after a lost connection re-read the timeline before retrying. Compound parent: one setCompoundStyle/setCompoundGeometry/retimeCompound/applyCompoundMotion/applyCompoundEffect/setParentTransition per native_commands group, explicit groupId or parent surface IDs, no child scope. Child: native_commands with compoundGroupId. Headless requires expectedRevision for every dry-run/commit and expectedCandidateRevision for each commit after a successful dry-run. Live requires expectedRevision for stable IDs, minimumFontSizePx, compound parent/scoped and GPU-preflight-gated commits; expectedCandidateRevision is required for compound parent/scoped and GPU-preflight-gated commits.", read_only: false, destructive: true, idempotent: false, action: Action::Production("batch_edit") },
          Tool { name: "smart_template_library", title: "Manage portable editing templates", description: "Live and headless. Discover editing-template in preset_catalogue with includeSettings:true, then submit its recipe to recipe_plan. Save/update full native recipes, rename/delete custom templates, or set favorite. For settings-only Project Templates use style_save/style_apply with name; style_update/style_rename/style_delete/style_favorite with id (rename also name). Discover project-style family. Style apply edits only compatible destination settings. Confirm and current project revision required.", read_only: false, destructive: true, idempotent: false, action: Action::Production("smart_template_library") },
         Tool { name: "caption_preset_library", title: "Manage custom caption presets", description: "Live or Headless. Discover custom captions with preset_catalogue family caption. Save/update from sourceClipId; rename/delete by custom ID; apply to explicit clipIds replaces style, position and normalized native animation keys while preserving speech timing and text; apply requires visible, unlocked caption tracks. Generated captions and locked/hidden targets are protected. Requires confirm:true and expectedRevision. No GPU job or transcript request.", read_only: false, destructive: true, idempotent: false, action: Action::Production("caption_preset_library") },
         Tool { name: "overlay_preset_library", title: "Manage overlay presets, tags and collections", description: "Live or headless. Save/update from explicit native overlay groupId, or set typography:true with an authored text clip or composition ID; rename/delete by custom:id; favorite sets or toggles a library item; mode=tags sets up to 32 user tags on an exact overlay or png:<asset-id>. Create reusable named collections with collection_create; add/remove stable asset IDs with collection_add/collection_remove; rename/delete with collection_rename/collection_delete. Discover collections and filter members with preset_catalogue collection. Membership is deduplicated and persisted in the shared library. Requires confirm:true and expectedRevision. Saving/updating from a group requires visible, unlocked members; other modes only manage the shared library and do not edit the timeline.", read_only: false, destructive: true, idempotent: false, action: Action::Production("overlay_preset_library") },
@@ -671,12 +673,42 @@ pub fn catalogue() -> Vec<Tool> {
         Tool {
             name: "preview_frames",
             title: "Preview sequential frames",
-            description: "Live and Headless. Return ordered composited PNG samples at explicit timeline seconds. Up to 32 requested timestamps; renders at most 8 per call by default (batchLimit 1–8). Supply requestId and stable frameIds to correlate results. Resume unprocessed frames with startIndex; retry only retryFrameIds using their matching times and frameIds. Per-frame errors and cancellation preserve completed frames. Each frame is at most 1280 pixels per side and the response is bounded. No cache: each call samples the current project state.",
+            description: "Live and Headless. Start a revision-pinned batch and wait for its ordered composited PNG samples. Up to 32 timestamps; 8 frames per call by default (batchLimit 1–32), concurrency 1–2. Every frame uses one immutable project snapshot. Returns partial results, stable frame IDs, retry/pending IDs and render/cache metrics.",
             read_only: true,
             destructive: false,
             idempotent: true,
             action: Action::PreviewFrames,
         },
+        method(
+            "preview_frames_start",
+            "Start asynchronous preview batch",
+            "Start a revision-pinned preview job and return its stable job ID immediately. Poll preview_frames_status for progress and partial images; use preview_frames_cancel to stop while retaining completed frames.",
+            "preview.frames.start",
+            Raw,
+        ).reading(),
+        Tool {
+            name: "preview_frames_status",
+            title: "Preview batch status",
+            description: "Read job state, progress, per-frame results and retained PNGs. Set includeFrames:false to poll metadata only, or afterIndex to fetch only newer frame images. Jobs and partial results are retained for 30 minutes while the project remains open; at most eight jobs are retained per manager.",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            action: Action::PreviewFramesStatus,
+        },
+        method(
+            "preview_frames_cancel",
+            "Cancel preview batch",
+            "Cancel a running preview job. Frames already completed remain available through preview_frames_status and can be resumed.",
+            "preview.frames.cancel",
+            Raw,
+        ).idempotent(),
+        method(
+            "preview_frames_resume",
+            "Resume or retry preview batch",
+            "Create a new job from a retained job: mode=failed retries only failed frames, mode=pending renders unfinished frames, and mode=all reuses valid cache entries where possible. Previously successful frames are marked reused and remain available from sourceJob. Refuses stale project revisions.",
+            "preview.frames.resume",
+            Raw,
+        ),
     ]
 }
 
@@ -970,6 +1002,7 @@ fn input_schema(schemas: &Schemas, tool: &Tool) -> Option<Value> {
             Some(schema)
         }
         Action::PreviewFrame => schemas.method("preview.frame"),
+        Action::PreviewFramesStatus => schemas.method("preview.frames.status"),
         Action::PreviewFrames => Some(json!({
             "type": "object", "additionalProperties": false,
             "properties": {
@@ -979,7 +1012,8 @@ fn input_schema(schemas: &Schemas, tool: &Tool) -> Option<Value> {
                 "requestId": {"type":"string","minLength":1,"maxLength":128,"description":"Stable caller-supplied identifier for correlating a preview batch and its retries."},
                 "frameIds": {"type":"array","minItems":1,"maxItems":SAMPLE_MAX_FRAMES,"items":{"type":"string","minLength":1,"maxLength":128},"description":"Optional unique IDs aligned one-to-one with times; reuse the same IDs when retrying selected frames."},
                 "startIndex": {"type":"integer","minimum":0,"maximum":SAMPLE_MAX_FRAMES-1,"default":0,"description":"First timestamp index to process when resuming the original ordered times array."},
-                "batchLimit": {"type":"integer","minimum":1,"maximum":SAMPLE_MAX_BATCH,"default":SAMPLE_DEFAULT_BATCH,"description":"Maximum frames rendered in this request; keeps preview calls bounded."}
+                "batchLimit": {"type":"integer","minimum":1,"maximum":SAMPLE_MAX_BATCH,"default":SAMPLE_DEFAULT_BATCH,"description":"Maximum frames rendered in this request; keeps preview calls bounded."},
+                "concurrency": {"type":"integer","minimum":1,"maximum":2,"default":2,"description":"Maximum simultaneous frame workers for this batch. The shared manager serializes batches and caps total workers at two to protect the live editor."}
             }, "required":["path","times"]
         })),
         Action::Mask => {
@@ -1098,6 +1132,10 @@ fn run(tool: &Tool, arguments: Value, context: Context<'_>) -> Result<Outcome, A
         Action::ExportWait => export_wait(arguments, backend, context.cancelled, context.progress),
         Action::PreviewFrame => preview(arguments, backend),
         Action::PreviewFrames => preview_frames(arguments, backend, context.cancelled, context.progress),
+        Action::PreviewFramesStatus => {
+            let result = backend.call(request("preview.frames.status", arguments)?)?;
+            preview_frames_status_outcome(result)
+        }
         Action::Mask => {
             let result = backend.call(mask(arguments)?)?;
             Ok(Outcome::json(summary::view(&result)))
@@ -1336,9 +1374,9 @@ fn preview(mut arguments: Value, backend: &mut dyn Backend) -> Result<Outcome, A
 
 const SAMPLE_MAX_FRAMES: usize = 32;
 const SAMPLE_DEFAULT_BATCH: usize = 8;
-const SAMPLE_MAX_BATCH: usize = 8;
+const SAMPLE_MAX_BATCH: usize = 32;
 const SAMPLE_MAX_SIDE: u32 = 1280;
-const SAMPLE_MAX_BYTES: usize = 16 * 1024 * 1024;
+const SAMPLE_MAX_CONCURRENCY: usize = 2;
 
 struct PreviewFrameBatch<'a> {
     path: &'a str,
@@ -1348,12 +1386,13 @@ struct PreviewFrameBatch<'a> {
     side: u32,
     start_index: usize,
     batch_limit: usize,
+    concurrency: usize,
 }
 
 fn preview_frame_samples(arguments: &Value) -> Result<PreviewFrameBatch<'_>, ApiError> {
     let fields = arguments.as_object().ok_or_else(|| ApiError::invalid("arguments must be an object"))?;
     if fields.keys().any(|key| !matches!(key.as_str(),
-        "path" | "times" | "maxSide" | "requestId" | "frameIds" | "startIndex" | "batchLimit")) {
+        "path" | "times" | "maxSide" | "requestId" | "frameIds" | "startIndex" | "batchLimit" | "concurrency")) {
         return Err(ApiError::invalid("unknown preview_frames argument"));
     }
     let path = fields.get("path").and_then(Value::as_str).filter(|p| !p.is_empty())
@@ -1404,15 +1443,19 @@ fn preview_frame_samples(arguments: &Value) -> Result<PreviewFrameBatch<'_>, Api
     let batch_limit = match fields.get("batchLimit") {
         None => SAMPLE_DEFAULT_BATCH,
         Some(value) => value.as_u64().filter(|limit| (1..=SAMPLE_MAX_BATCH as u64).contains(limit))
-            .ok_or_else(|| ApiError::invalid("batchLimit must be an integer between 1 and 8"))? as usize,
+            .ok_or_else(|| ApiError::invalid("batchLimit must be an integer between 1 and 32"))? as usize,
     };
-    Ok(PreviewFrameBatch { path, request_id, times, frame_ids, side, start_index, batch_limit })
+    let concurrency = match fields.get("concurrency") {
+        None => 2,
+        Some(value) => value.as_u64().filter(|workers| (1..=SAMPLE_MAX_CONCURRENCY as u64).contains(workers))
+            .ok_or_else(|| ApiError::invalid("concurrency must be 1 or 2"))? as usize,
+    };
+    Ok(PreviewFrameBatch { path, request_id, times, frame_ids, side, start_index, batch_limit, concurrency })
 }
 
-/// Reuse the same native frame path and permissions for both backends. A
-/// frame failure is local to that frame: successful samples remain usable,
-/// and callers can retry only the returned retryFrameIds. No cache is used,
-/// so a new request always samples the current project state.
+/// Synchronous compatibility wrapper over the durable asynchronous job API.
+/// Polling never returns PNG payloads until the final response, and cancel
+/// leaves every already completed frame attached to the job.
 fn preview_frames(
     arguments: Value,
     backend: &mut dyn Backend,
@@ -1420,153 +1463,128 @@ fn preview_frames(
     progress: Option<&dyn Fn(f64, f64, String)>,
 ) -> Result<Outcome, ApiError> {
     let batch = preview_frame_samples(&arguments)?;
-    let PreviewFrameBatch { path, request_id, times, frame_ids, side, start_index, batch_limit } = batch;
+    let PreviewFrameBatch {
+        path, request_id, times, frame_ids, side, start_index, batch_limit, concurrency,
+    } = batch;
     let selected_end = start_index.saturating_add(batch_limit).min(times.len());
-    let mut content = Vec::new();
-    let mut frames = Vec::new();
-    let mut frame_results = Vec::new();
-    let mut retry_frame_ids = Vec::new();
-    let mut pending_frame_ids = Vec::new();
-    let mut bytes = 0usize;
-    let mut attempted = 0usize;
-    let mut next_offset = start_index;
-    let mut was_cancelled = false;
-    let mut budget_limited = false;
+    if cancelled.load(Ordering::Acquire) {
+        return Ok(Outcome::json(cancelled_preview_summary(
+            request_id, &times, &frame_ids, start_index, selected_end, batch_limit,
+        )));
+    }
+    let started = backend.call(Request::PreviewFramesStart {
+        path: path.to_owned(),
+        times,
+        request_id,
+        frame_ids: Some(frame_ids),
+        max_side: Some(side),
+        start_index: Some(start_index),
+        batch_limit: Some(batch_limit),
+        concurrency: Some(concurrency),
+    })?;
+    let job = started.get("job").and_then(Value::as_str)
+        .ok_or_else(|| ApiError::failed("preview.frames.start did not return a job identifier"))?
+        .to_owned();
 
-    let dimensions = if cancelled.load(Ordering::Relaxed) {
-        None
-    } else {
-        let view = backend.call(request("project.get", json!({"path":path}))?)?;
-        let width = view.pointer("/settings/width").and_then(Value::as_f64)
-            .filter(|v| *v > 0.0).unwrap_or(1920.0);
-        let height = view.pointer("/settings/height").and_then(Value::as_f64)
-            .filter(|v| *v > 0.0).unwrap_or(1080.0);
-        let scale = (f64::from(side) / width.max(height)).min(1.0);
-        Some((
-            ((width * scale).round() as u32).max(1),
-            ((height * scale).round() as u32).max(1),
-        ))
-    };
-
-    if let Some((width, height)) = dimensions {
-        for index in start_index..selected_end {
-            if cancelled.load(Ordering::Relaxed) {
-                was_cancelled = true;
-                next_offset = index;
-                break;
-            }
-            let time = times[index];
-            let frame_id = &frame_ids[index];
-            let result = backend.call(request("preview.frame", json!({
-                "path":path,"time":time,"width":width,"height":height
-            }))?);
-            attempted += 1;
-            next_offset = index + 1;
-            match result {
-                Err(error) => {
-                    let message = error.message;
-                    retry_frame_ids.push(frame_id.clone());
-                    frame_results.push(json!({
-                        "index":index,"frameId":frame_id,"time":time,
-                        "status":"failed","error":message
-                    }));
-                    content.push(json!({"type":"text","text":format!(
-                        "Frame {frame_id} at {time:.3} s failed: {message}"
-                    )}));
-                }
-                Ok(result) => {
-                    let Some(png) = result.get("png").and_then(Value::as_str) else {
-                        let message = "native preview did not return an inline PNG";
-                        retry_frame_ids.push(frame_id.clone());
-                        frame_results.push(json!({
-                            "index":index,"frameId":frame_id,"time":time,
-                            "status":"failed","error":message
-                        }));
-                        content.push(json!({"type":"text","text":format!(
-                            "Frame {frame_id} at {time:.3} s failed: {message}"
-                        )}));
-                        if let Some(report) = progress {
-                            report(attempted as f64, (selected_end - start_index) as f64,
-                                format!("Preview frame {attempted}"));
-                        }
-                        continue;
-                    };
-                    if bytes.saturating_add(png.len()) > SAMPLE_MAX_BYTES {
-                        let message = "response payload budget reached; retry this frame alone or reduce maxSide";
-                        retry_frame_ids.push(frame_id.clone());
-                        frame_results.push(json!({
-                            "index":index,"frameId":frame_id,"time":time,
-                            "status":"failed","error":message
-                        }));
-                        content.push(json!({"type":"text","text":format!(
-                            "Frame {frame_id} at {time:.3} s not returned: {message}"
-                        )}));
-                        budget_limited = true;
-                        if let Some(report) = progress {
-                            report(attempted as f64, (selected_end - start_index) as f64,
-                                format!("Preview frame {attempted}"));
-                        }
-                        break;
-                    }
-                    bytes = bytes.saturating_add(png.len());
-                    frames.push(json!({
-                        "index":index,"frameId":frame_id,"time":time,
-                        "width":result["width"],"height":result["height"]
-                    }));
-                    frame_results.push(json!({
-                        "index":index,"frameId":frame_id,"time":time,
-                        "status":"succeeded","width":result["width"],"height":result["height"]
-                    }));
-                    content.push(json!({"type":"text","text":format!(
-                        "Frame {frame_id} (index {index}) at {time:.3} s"
-                    )}));
-                    content.push(json!({"type":"image","data":png,"mimeType":"image/png"}));
-                }
-            }
-            if let Some(report) = progress {
-                report(attempted as f64, (selected_end - start_index) as f64,
-                    format!("Preview frame {attempted}"));
-            }
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            let _ = backend.call(Request::PreviewFramesCancel { path: path.to_owned(), job: job.clone() });
+            break;
         }
-    } else {
-        was_cancelled = true;
+        let status = backend.call(Request::PreviewFramesStatus {
+            path: path.to_owned(),
+            job: job.clone(),
+            after_index: Some(0),
+            include_frames: Some(false),
+        })?;
+        let completed = status.get("selectedCompletedCount").or_else(|| status.get("completedCount")).and_then(Value::as_f64).unwrap_or(0.0);
+        let selected = status.get("selectedCount").and_then(Value::as_f64)
+            .unwrap_or((selected_end - start_index) as f64);
+        if let Some(report) = progress {
+            report(completed.min(selected), selected, format!("Preview job {job}: {completed:.0}/{selected:.0} frames"));
+        }
+        if status.get("state").and_then(Value::as_str) != Some("running") {
+            break;
+        }
+        std::thread::sleep(POLL);
     }
 
-    if cancelled.load(Ordering::Relaxed) {
-        was_cancelled = true;
-    }
-    for index in next_offset..times.len() {
-        let frame_id = &frame_ids[index];
-        pending_frame_ids.push(frame_id.clone());
-        frame_results.push(json!({
-            "index":index,"frameId":frame_id,"time":times[index],"status":"pending"
-        }));
-    }
-    let remaining_times = &times[next_offset..];
-    let failed_count = retry_frame_ids.len();
-    let pending_count = pending_frame_ids.len();
-    let summary = json!({
+    let status = backend.call(Request::PreviewFramesStatus {
+        path: path.to_owned(),
+        job,
+        after_index: Some(0),
+        include_frames: Some(true),
+    })?;
+    preview_frames_status_outcome(status)
+}
+
+fn cancelled_preview_summary(
+    request_id: Option<String>,
+    times: &[f64],
+    frame_ids: &[String],
+    start_index: usize,
+    selected_end: usize,
+    batch_limit: usize,
+) -> Value {
+    let frame_results: Vec<Value> = times.iter().enumerate().map(|(index, time)| json!({
+        "index":index,
+        "frameId":frame_ids[index],
+        "time":time,
+        "status":if index < start_index { "skipped" } else { "pending" }
+    })).collect();
+    let pending_ids: Vec<String> = frame_ids.iter().skip(start_index).cloned().collect();
+    json!({
         "requestId":request_id,
-        "frames":frames,
+        "frames":[],
         "frameResults":frame_results,
-        "retryFrameIds":retry_frame_ids,
-        "pendingFrameIds":pending_frame_ids,
-        "remainingTimes":remaining_times,
-        "nextOffset":(next_offset < times.len()).then_some(next_offset),
+        "retryFrameIds":[],
+        "pendingFrameIds":pending_ids,
+        "remainingTimes":times.iter().skip(start_index).copied().collect::<Vec<_>>(),
+        "nextOffset":start_index,
         "totalFrames":times.len(),
         "batchStart":start_index,
         "batchEnd":selected_end,
         "batchLimit":batch_limit,
-        "successCount":frames.len(),
-        "failedCount":failed_count,
-        "pendingCount":pending_count,
-        "cancelled":was_cancelled,
-        "budgetLimited":budget_limited,
-        "batchComplete":next_offset >= selected_end && !was_cancelled && !budget_limited,
-        "complete":failed_count == 0 && pending_count == 0
-    });
-    content.push(json!({"type":"text","text":summary.to_string()}));
-    Ok(Outcome { content, structured: Some(summary), is_error: false })
+        "successCount":0,
+        "failedCount":0,
+        "pendingCount":times.len().saturating_sub(start_index),
+        "cancelled":true,
+        "budgetLimited":false,
+        "batchComplete":false,
+        "complete":false
+    })
+}
+
+/// Converts retained PNGs into MCP image blocks while keeping structured
+/// metadata compact and preserving the original requested frame order.
+fn preview_frames_status_outcome(mut result: Value) -> Result<Outcome, ApiError> {
+    let mut content = Vec::new();
+    if let Some(frame_results) = result.get_mut("frameResults").and_then(Value::as_array_mut) {
+        for frame in frame_results {
+            let png = frame.get("png").and_then(Value::as_str).map(str::to_owned);
+            if let Some(png) = png {
+                let frame_id = frame.get("frameId").and_then(Value::as_str).unwrap_or("frame");
+                let time = frame.get("time").and_then(Value::as_f64).unwrap_or(0.0);
+                let width = frame.get("width").and_then(Value::as_u64).unwrap_or(0);
+                let height = frame.get("height").and_then(Value::as_u64).unwrap_or(0);
+                content.push(json!({"type":"text","text":format!(
+                    "Frame {frame_id} at {time:.3} s ({width}×{height})"
+                )}));
+                content.push(json!({"type":"image","data":png,"mimeType":"image/png"}));
+                if let Some(fields) = frame.as_object_mut() {
+                    fields.remove("png");
+                }
+            }
+        }
+    }
+    let job = result.get("job").and_then(Value::as_str).unwrap_or("unknown");
+    let state = result.get("state").and_then(Value::as_str).unwrap_or("unknown");
+    let completed = result.get("selectedCompletedCount").or_else(|| result.get("completedCount")).and_then(Value::as_u64).unwrap_or(0);
+    let total = result.get("selectedCount").and_then(Value::as_u64).unwrap_or(0);
+    content.push(json!({"type":"text","text":format!(
+        "Preview job {job}: {state}; {completed}/{total} selected frames completed."
+    )}));
+    Ok(Outcome { content, structured: Some(result), is_error: false })
 }
 
 #[cfg(test)]
@@ -1776,6 +1794,10 @@ mod tests {
                 json!({ "path": "/tmp/Cut", "time": 1.5, "width": 320, "height": 180 }),
             ),
             ("preview_frames", json!({"path":"/tmp/Cut","times":[0.0,0.5,1.0],"maxSide":320})),
+            ("preview_frames_start", json!({"path":"/tmp/Cut","times":[0.0,0.5],"maxSide":320})),
+            ("preview_frames_status", json!({"path":"/tmp/Cut","job":"preview-00000001","includeFrames":false})),
+            ("preview_frames_cancel", json!({"path":"/tmp/Cut","job":"preview-00000001"})),
+            ("preview_frames_resume", json!({"path":"/tmp/Cut","job":"preview-00000001","mode":"failed"})),
         ]
     }
 
@@ -1938,9 +1960,15 @@ mod tests {
                     request("export.status", sample)
                 }
                 Action::PreviewFrame => request("preview.frame", sample.clone()),
+                Action::PreviewFramesStatus => request("preview.frames.status", sample.clone()),
                 Action::PreviewFrames => {
                     let batch = preview_frame_samples(&sample).expect("valid frame sample");
-                    request("preview.frame", json!({"path":batch.path,"time":batch.times[batch.start_index],"width":320,"height":180}))
+                    Ok(Request::PreviewFramesStart {
+                        path: batch.path.to_owned(), times: batch.times,
+                        request_id: batch.request_id, frame_ids: Some(batch.frame_ids),
+                        max_side: Some(batch.side), start_index: Some(batch.start_index),
+                        batch_limit: Some(batch.batch_limit), concurrency: Some(batch.concurrency),
+                    })
                 }
                 Action::Mask => mask(sample.clone()),
             };
@@ -2008,7 +2036,9 @@ mod tests {
             json!({"path":"/p","times":[0,1],"frameIds":["only-one"]}),
             json!({"path":"/p","times":[0,1],"startIndex":2}),
             json!({"path":"/p","times":[0,1],"batchLimit":0}),
-            json!({"path":"/p","times":[0,1],"batchLimit":9}),
+            json!({"path":"/p","times":[0,1],"batchLimit":33}),
+            json!({"path":"/p","times":[0,1],"concurrency":0}),
+            json!({"path":"/p","times":[0,1],"concurrency":3}),
         ] {
             assert!(preview_frame_samples(&invalid).is_err(), "{invalid}");
         }
@@ -2017,20 +2047,54 @@ mod tests {
     struct PreviewFixtureBackend {
         fail_at: Option<f64>,
         calls: usize,
+        batch: Option<(Vec<f64>, Vec<String>, Option<String>)>,
     }
 
     impl Backend for PreviewFixtureBackend {
         fn call(&mut self, request: Request) -> Result<Value, ApiError> {
             self.calls += 1;
             match request {
-                Request::ProjectGet { .. } => Ok(json!({"settings":{"width":1920,"height":1080}})),
-                Request::PreviewFrame { time, .. } => {
-                    if self.fail_at.is_some_and(|failed| (failed - time).abs() < 0.0001) {
-                        Err(ApiError::failed("simulated preview timeout"))
-                    } else {
-                        Ok(json!({"png":"AQID","width":320,"height":180}))
-                    }
+                Request::PreviewFramesStart { times, frame_ids, request_id, .. } => {
+                    let ids = frame_ids.unwrap_or_else(|| (0..times.len()).map(|index| format!("frame-{index}")).collect());
+                    self.batch = Some((times.clone(), ids, request_id));
+                    Ok(json!({"job":"preview-1","selectedCount":times.len(),"state":"running"}))
                 }
+                Request::PreviewFramesStatus { .. } => {
+                    let (times, ids, request_id) = self.batch.clone()
+                        .ok_or_else(|| ApiError::invalid("preview job was not started"))?;
+                    let mut frame_results = Vec::new();
+                    let mut frames = Vec::new();
+                    let mut retry_ids = Vec::new();
+                    for (index, time) in times.iter().enumerate() {
+                        if self.fail_at.is_some_and(|failed| (failed - *time).abs() < 0.0001) {
+                            retry_ids.push(ids[index].clone());
+                            frame_results.push(json!({
+                                "index":index,"frameId":ids[index],"time":time,
+                                "status":"failed","error":"simulated preview timeout"
+                            }));
+                        } else {
+                            frames.push(json!({
+                                "index":index,"frameId":ids[index],"time":time,
+                                "width":320,"height":180
+                            }));
+                            frame_results.push(json!({
+                                "index":index,"frameId":ids[index],"time":time,
+                                "status":"succeeded","width":320,"height":180,"png":"AQID"
+                            }));
+                        }
+                    }
+                    let failed = retry_ids.len();
+                    Ok(json!({
+                        "job":"preview-1","requestId":request_id,"state":"completed",
+                        "selectedCount":times.len(),"completedCount":times.len(),"progress":1.0,
+                        "totalFrames":times.len(),"batchStart":0,"batchEnd":times.len(),"batchLimit":times.len(),
+                        "frames":frames,"frameResults":frame_results,"retryFrameIds":retry_ids,
+                        "pendingFrameIds":[],"remainingTimes":[],"nextOffset":null,
+                        "successCount":times.len()-failed,"failedCount":failed,"pendingCount":0,
+                        "cancelled":false,"budgetLimited":false,"batchComplete":true,"complete":failed==0
+                    }))
+                }
+                Request::PreviewFramesCancel { .. } => Ok(json!({})),
                 _ => Err(ApiError::invalid("unexpected preview fixture request")),
             }
         }
@@ -2042,7 +2106,7 @@ mod tests {
 
     #[test]
     fn preview_batch_preserves_successes_and_exposes_targeted_retries() {
-        let mut backend = PreviewFixtureBackend { fail_at:Some(0.5), calls:0 };
+        let mut backend = PreviewFixtureBackend { fail_at:Some(0.5), calls:0, batch:None };
         let cancelled = AtomicBool::new(false);
         let outcome = preview_frames(json!({
             "path":"/p","times":[0.0,0.5,1.0],"requestId":"doc-30s",
@@ -2062,7 +2126,7 @@ mod tests {
 
     #[test]
     fn cancelled_preview_returns_completed_state_without_losing_retry_context() {
-        let mut backend = PreviewFixtureBackend { fail_at:None, calls:0 };
+        let mut backend = PreviewFixtureBackend { fail_at:None, calls:0, batch:None };
         let cancelled = AtomicBool::new(true);
         let outcome = preview_frames(json!({
             "path":"/p","times":[0.0,0.5],"requestId":"cancelled-batch",
