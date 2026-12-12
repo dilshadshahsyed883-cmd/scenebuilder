@@ -4361,17 +4361,26 @@ mod tests{
         assert!(editor.project().media_by_id(&video_slot_id).unwrap().placeholder);
         let document=editor.session.document();
         for slot_id in [&image_slot_id,&video_slot_id]{
-            let row=document["media"].as_array().unwrap().iter().find(|item|item["id"]==*slot_id).unwrap();
+            let row=document["media"].as_array().unwrap().iter()
+                .find(|item|item["id"].as_str()==Some(slot_id.as_str())).unwrap();
             assert!(row["path"].as_str().unwrap().starts_with("template-slots/"));
         }
 
         let image_path=root.path().join("replacement.png");
         let video_path=root.path().join("replacement.mp4");
-        std::fs::write(&image_path,b"PNG fixture bytes").unwrap();
+        let mut png_bytes=Vec::new();
+        {
+            let mut encoder=png::Encoder::new(&mut png_bytes,1,1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer=encoder.write_header().unwrap();
+            writer.write_image_data(&[0,0,0,0]).unwrap();
+        }
+        std::fs::write(&image_path,png_bytes).unwrap();
         std::fs::write(&video_path,b"video fixture bytes").unwrap();
         let image_id=editor.session.apply(Command::AddMedia{item:NewMedia{
             path:image_path.to_string_lossy().into_owned(),name:"replacement.png".into(),duration:None,
-            kind:MediaKind::Image,width:Some(1920),height:Some(1080),frame_rate:None,frame_rate_fraction:None,
+            kind:MediaKind::Image,width:Some(1),height:Some(1),frame_rate:None,frame_rate_fraction:None,
             video_codec:Some("png".into()),audio_codec:None,has_audio:false,audio_tracks:Vec::new(),
             origin:None,color_space:Default::default(),
         }}).unwrap().created_id.unwrap();
