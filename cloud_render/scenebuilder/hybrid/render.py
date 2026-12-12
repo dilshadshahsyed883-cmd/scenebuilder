@@ -25,15 +25,15 @@ from .captions import CaptionRenderer
 from .codec import Nvdec, Nvenc, nv12_from_rgba
 from .scaling import fit_rgba_to_canvas
 from .compositor import Layer, composite
-from .contract import FrameRate, cuda, rgba
+from .contract import FrameRate, cuda
 from .filters import (FilterSettings, apply as filter_picture, apply_contrast,
                       apply_exposure, apply_saturation, CINEMATIC_LUT_IDS, apply_cinematic_lut,
                       CINEMATIC_EFFECT_PARAMS, apply_cinematic_effect)
 from .adjust import Adjust, apply_adjust
-from .project import CONTRAST, EXPOSURE, SATURATION, VIGNETTE, FPS, HEIGHT, WIDTH, NativeColorEffect, MotionBlur, AnimationBlur, GaussianBlur, NativeCut, load_project
+from .project import CONTRAST, EXPOSURE, SATURATION, VIGNETTE, FPS, HEIGHT, WIDTH, NativeColorEffect, MotionBlur, AnimationBlur, GaussianBlur, NativeCut, Picture, load_project
 from .motion_blur import apply_motion_blur, apply_animation_blur
 from .performance import StageProfiler
-from .transitions import render_transition, temporal_sample_weights
+from .transitions import render_transition, temporal_sample_weights, temporal_blend_frames
 
 LOG = logging.getLogger(__name__)
 RATE = FrameRate(FPS)
@@ -804,9 +804,7 @@ def timeline_frames(plan, temporary, log, profiler=None):
             index, transition.shutter_angle, transition.shutter_samples, plan.frames)
         if len(weights) == 1:
             return canvas
-        cp = cuda()
-        premultiplied = cp.zeros((canvas.shape[0], canvas.shape[1], 3), dtype=cp.float32)
-        accumulated_alpha = cp.zeros((canvas.shape[0], canvas.shape[1], 1), dtype=cp.float32)
+        sampled_frames = []
         with profiler.stage("transition_temporal_blur", index):
             for sample_frame, weight in weights:
                 if sample_frame == index:
@@ -821,16 +819,8 @@ def timeline_frames(plan, temporary, log, profiler=None):
                         overrides=sample_overrides, budget=[4096],
                         excluded_ids=excluded_ids, excluded_cuts=excluded_cuts,
                         temporal_enabled=False)
-                sample = rgba(sample)
-                weighted_alpha = sample[..., 3:4] * cp.float32(weight)
-                premultiplied += sample[..., :3] * weighted_alpha
-                accumulated_alpha += weighted_alpha
-        output = cp.empty_like(canvas)
-        output[..., :3] = cp.where(
-            accumulated_alpha > 1e-8,
-            premultiplied / cp.maximum(accumulated_alpha, 1e-8), 0.0)
-        output[..., 3:4] = accumulated_alpha
-        return output
+                sampled_frames.append((sample, weight))
+        return temporal_blend_frames(sampled_frames)
 
 
     def render_parent_surface(group_id, sample_index, placement_index, excluded_ids,
