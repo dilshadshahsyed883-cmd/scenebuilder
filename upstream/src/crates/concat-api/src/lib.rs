@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Jareer and Concat contributors
+#![recursion_limit = "256"]
 
 //! The Concat API: the one dispatcher every way of driving the editor
 //! without its window goes through.
