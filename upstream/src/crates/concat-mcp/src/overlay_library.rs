@@ -489,7 +489,7 @@ mod collection_tests{
         let add=json!({"mode":"collection_add","id":"collection:Documentary Pack","assetId":"png:torn-paper","confirm":true});
         edit(dir.path(),&add,None).unwrap();edit(dir.path(),&add,None).unwrap();
         let lib=load(dir.path()).unwrap();assert_eq!(lib.collections["Documentary Pack"],vec!["png:torn-paper"]);
-        let mut rows=vec![json!({"id":"torn-paper"}),json!({"id":"masking-tape"})];
+        let mut rows=vec![json!({"id":"torn-paper","mediaKind":"image"}),json!({"id":"masking-tape","mediaKind":"image"})];
         filter_collection(&mut rows,&lib,"overlay-asset","Documentary Pack").unwrap();assert_eq!(rows.len(),1);assert_eq!(rows[0]["id"],"torn-paper");
         let rename=json!({"mode":"collection_rename","id":"collection:Documentary Pack","name":"Film Pack","confirm":true});
         assert_eq!(edit(dir.path(),&rename,None).unwrap()["id"],"collection:Film Pack");

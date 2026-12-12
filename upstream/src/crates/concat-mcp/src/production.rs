@@ -1312,7 +1312,7 @@ pub fn schema(name: &str) -> Value {
                 let mut item=schema(action);
                 if let Some(fields)=item["properties"].as_object_mut(){fields.remove("path");fields.remove("expectedRevision");fields.insert("action".into(),json!({"type":"string","const":action}));}
                 if action!="bulk_canvas" {item["properties"]["compoundGroupId"]=json!({"type":"string","minLength":1,"maxLength":128,"description":"Explicit compound child scope; preserves parent appearance and excludes outside clips."});}
-                if let Some(required)=item["required"].as_array_mut(){required.retain(|v|v.as_str()!=Some("path"));required.push(json!("action"));}
+                if let Some(required)=item["required"].as_array_mut(){required.retain(|v|v.as_str()!=Some("path")&&v.as_str()!=Some("expectedRevision"));required.push(json!("action"));}
                 item
             }).collect();
             choices.push(json!({"type":"object","properties":{"action":{"type":"string","const":"sfx_add"},"mediaId":{"type":"string","minLength":1,"maxLength":128},"trackId":{"type":"string","minLength":1,"maxLength":128},"start":{"type":"number","minimum":0,"maximum":14400},"volume":{"type":"number","minimum":0,"maximum":2}},"required":["action","mediaId","trackId","start","volume"],"additionalProperties":false}));
@@ -1984,7 +1984,8 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
         }
     }
     let batch_contract = schema("batch_edit");
-    let validation_batch = json!({"path":args["path"],"operations":recipe["operations"]});
+    let expected_revision = args.get("expectedRevision").cloned().unwrap_or_else(|| json!(revision(&view["project"])));
+    let validation_batch = json!({"path":args["path"],"expectedRevision":expected_revision,"operations":recipe["operations"]});
     crate::schema::check(
         &batch_contract,
         &validation_batch,
@@ -4034,12 +4035,13 @@ mod tests {
     }
     #[test]
     fn builder_music_controls_share_one_bounded_optional_contract() {
+        let valid_revision = "0".repeat(64);
         for name in ["c_builder_execute", "c_builder_headless_generate"] {
             let contract = schema(name);
             let mut args = if name == "c_builder_execute" {
-                json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":true})
+                json!({"expectedRevision":valid_revision.clone(),"profile":{},"confirmArchiveUsed":true})
             } else {
-                json!({"expectedRevision":"r","introSeconds":0,"introVideoIds":[],"confirm":true})
+                json!({"expectedRevision":valid_revision.clone(),"introSeconds":0,"introVideoIds":[],"confirm":true})
             };
             assert!(crate::schema::check(&contract, &args, &contract, "builder").is_ok());
             args["musicSettings"] =
