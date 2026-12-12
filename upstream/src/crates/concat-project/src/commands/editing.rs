@@ -439,15 +439,18 @@ pub(super) fn apply(
             tracks,
             locked_tracks,
             linked_audio,
+            provenance,
         } => {
-            let media_id = if let Some(existing) = staged.media.iter().find(|m| m.path == item.path)
-            {
-                existing.id.clone()
-            } else {
-                super::apply(&mut staged, mint, Command::AddMedia { item })?
-                    .created_id
-                    .ok_or(CommandError::MediaGone)?
+            let media_path = item.path.clone();
+            let add_command = match provenance {
+                Some(provenance) => Command::AddMediaWithProvenance { item, provenance },
+                None => Command::AddMedia { item },
             };
+            super::apply(&mut staged, mint, add_command)?;
+            let media_id = staged.media.iter()
+                .find(|media| media.path == media_path)
+                .map(|media| media.id.clone())
+                .ok_or(CommandError::MediaGone)?;
             apply(
                 &mut staged,
                 mint,
