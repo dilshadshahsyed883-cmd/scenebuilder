@@ -161,7 +161,7 @@ impl Pattern {
             10 => {
                 let gx=(u*240.).floor();let gy=(v*240.).floor();
                 let grain=fract((gx*37.+gy*17.+gx*gy*13.).rem_euclid(251.)/251.);
-                let tear=(y+0.08*(x*12.).sin()+0.02*(x*frequency).sin());
+                let tear=y+0.08*(x*12.).sin()+0.02*(x*frequency).sin();
                 (0.22+0.30*smooth(-0.02,0.02,tear)+0.24*grain*self.density).clamp(0.,1.)
             }
             11 => {

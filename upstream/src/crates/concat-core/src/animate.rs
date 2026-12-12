@@ -281,7 +281,9 @@ pub struct MaskTracks {
     pub roundness: Track,
     /// The edge's softness.
     pub feather: Track,
+    /// The mask edge's outward expansion.
     pub expansion: Track,
+    /// The mask's opacity.
     pub opacity: Track,
 }
 

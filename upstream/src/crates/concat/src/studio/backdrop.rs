@@ -328,6 +328,8 @@ impl Studio {
             clip_id,
             framing,
             at,
+            focal_x: None,
+            focal_y: None,
         });
     }
 

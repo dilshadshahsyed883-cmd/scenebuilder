@@ -226,8 +226,10 @@ impl MediaBin {
                 }
                 spawn_in_project(
                     move || {
-                        let project = PathBuf::from(project_path).canonicalize()
-                            .map_err(|e| format!("Could not resolve project folder: {e}"))?;
+                        let project = match PathBuf::from(project_path).canonicalize() {
+                            Ok(project) => project,
+                            Err(error) => return vec![Err(format!("Could not resolve project folder: {error}"))],
+                        };
                         paths.iter().map(|path| {
                             let source = media::probe(&path.to_string_lossy())?;
                             let display_name = source.to_new_media().name;

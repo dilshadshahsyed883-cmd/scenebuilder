@@ -1720,7 +1720,7 @@ mod tests {
         let (mut api, _scratch, _events) = api();
         let base = api.version();
         assert_eq!(base.api_version, API_VERSION);
-        assert_eq!(base.capabilities, vec!["events".to_owned()]);
+        assert_eq!(base.capabilities, vec!["events".to_owned(), "preview-jobs".to_owned()]);
         assert!(!base.capabilities.iter().any(|name| name == "gpu"));
 
         api.add_capability("json-rpc");
@@ -1729,7 +1729,7 @@ mod tests {
         let served = serde_json::to_value(ok(api.dispatch(Request::Version))).expect("JSON");
         assert_eq!(
             served["capabilities"],
-            json!(["events", "json-rpc", "grpc"]),
+            json!(["events", "preview-jobs", "json-rpc", "grpc"]),
             "each name once, in the order added"
         );
     }

@@ -18,6 +18,19 @@ jobs:
       contents: read
       actions: write
     uses: ./.github/workflows/concat-complete-verification.yml
+  additional-source:
+    name: Source suite ${{ matrix.suite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [canvas_native, caption_presets, gpu_captions, gpu_concurrency, gpu_png, groq_editor]
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/concat-planned-source.yml
+    with:
+      suite: ${{ matrix.suite }}
+      orchestrate: false
   native:
     name: Native workspace ${{ matrix.stage }}
     runs-on: ubuntu-24.04
@@ -86,7 +99,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
   result:
-    needs: [source, native, windows, gpu, compatibility]
+    needs: [source, additional-source, native, windows, gpu, compatibility]
     if: always()
     runs-on: ubuntu-24.04
     steps:

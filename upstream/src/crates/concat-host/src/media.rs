@@ -288,7 +288,7 @@ fn project_media_digest(path: &Path) -> Result<(u64, String), String> {
     let mut file =
         File::open(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
     let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 1024 * 1024];
+    let mut buffer = vec![0u8; 1024 * 1024];
     let mut total = 0u64;
     loop {
         let read = file
@@ -464,7 +464,7 @@ pub fn copy_to_project(project_dir: &Path, source: &str) -> Result<ProjectMediaC
     };
     let mut input = File::open(&source).map_err(|e| format!("could not open source media: {e}"))?;
     let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 1024 * 1024];
+    let mut buffer = vec![0u8; 1024 * 1024];
     let mut total = 0u64;
     loop {
         let read = input
@@ -1497,6 +1497,29 @@ mod tests {
     }
 
     #[test]
+    fn project_media_copy_and_reuse_fit_a_small_worker_stack() {
+        std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                let scratch = tempfile::tempdir().expect("temporary root");
+                let info = projects::create(
+                    scratch.path().to_str().expect("root path"),
+                    "SmallStack", 1920, 1080, 30, 1,
+                ).expect("creates project");
+                let source = scratch.path().join("image.png");
+                std::fs::write(&source, b"import content").expect("writes source");
+                let project = Path::new(&info.path);
+                let path = source.to_str().expect("source path");
+                let first = copy_to_project(project, path).expect("first import");
+                let second = copy_to_project(project, path).expect("reuse hashes destination");
+                assert!(first.created_file);
+                assert!(!second.created_file);
+                assert_eq!(first.path, second.path);
+                assert_eq!(std::fs::read(second.path).expect("imported bytes"), b"import content");
+            }).expect("starts worker").join().expect("worker succeeds");
+    }
+
+    #[test]
     fn project_media_copy_is_content_addressed_and_idempotent() {
         let scratch = tempfile::tempdir().expect("temporary root");
         let info = projects::create(
@@ -1514,7 +1537,8 @@ mod tests {
         let copied = copy_to_project(Path::new(&info.path), source.to_str().expect("source path"))
             .expect("copies into project");
         assert!(copied.created_file);
-        assert!(copied.path.starts_with(Path::new(&info.path).join("media")));
+        let project_root = Path::new(&info.path).canonicalize().expect("canonical project root");
+        assert!(copied.path.starts_with(project_root.join("media")));
         assert_eq!(
             std::fs::read(&copied.path).expect("reads project copy"),
             b"original screenshot bytes"

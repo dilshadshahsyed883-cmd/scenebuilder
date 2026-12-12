@@ -1589,7 +1589,7 @@ impl Studio {
                     let item=self.project().media_by_id(&clip.media_id)?;
                     if [KeyProperty::Scale,KeyProperty::OffsetX,KeyProperty::OffsetY].into_iter().any(|k|clip.is_keyed(k))
                         || item.width.unwrap_or(0)==0 || item.height.unwrap_or(0)==0 { return None; }
-                    Some(Command::FrameClip {clip_id:clip.id.clone(),framing:if mode==4 {concat_project::model::Framing::Fit}else{concat_project::model::Framing::Fill},at:0.0})
+                    Some(Command::FrameClip {clip_id:clip.id.clone(),framing:if mode==4 {concat_project::model::Framing::Fit}else{concat_project::model::Framing::Fill},at:0.0,focal_x:None,focal_y:None})
                 } else {bulk_transform_command(clip, mode, scale, x, y, rotation)}
             })
             .collect();
