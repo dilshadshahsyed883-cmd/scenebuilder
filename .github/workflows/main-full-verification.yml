@@ -11,7 +11,7 @@ permissions:
   actions: read
 concurrency:
   group: main-full-verification-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   source:
     permissions:

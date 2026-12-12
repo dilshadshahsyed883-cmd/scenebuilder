@@ -447,7 +447,9 @@ pub(super) fn apply(
                 None => Command::AddMedia { item },
             };
             super::apply(&mut staged, mint, add_command)?;
-            let media_id = staged.media.iter()
+            let media_id = staged
+                .media
+                .iter()
                 .find(|media| media.path == media_path)
                 .map(|media| media.id.clone())
                 .ok_or(CommandError::MediaGone)?;
@@ -1256,7 +1258,7 @@ pub(super) fn apply(
             )
             .map_err(|e| refused(&e))?
             {
-                if artifact.cues.iter().all(|cue|!cue.words.is_empty()) {
+                if artifact.cues.iter().all(|cue| !cue.words.is_empty()) {
                     artifact.regroup(min, max).map_err(|e| refused(&e))?;
                     commands = artifact.commands().map_err(|e| refused(&e))?;
                 }
@@ -2920,4 +2922,3 @@ mod caption_preset_settings_tests {
         assert!(!project.extra.contains_key("captionPreset"));
     }
 }
-
