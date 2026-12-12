@@ -1998,6 +1998,185 @@ pub fn shared_overlay_asset_catalogue(config:&std::path::Path)->Result<Value,Api
     Ok(catalogue)
 }
 
+
+fn project_overlay_directory(project:&std::path::Path,name:&str)->Result<Option<std::path::PathBuf>,ApiError>{
+    let folder=project.join(name);
+    match std::fs::symlink_metadata(&folder){
+        Ok(meta) if !meta.is_dir()||meta.file_type().is_symlink()=>Err(refused("Unsafe project overlay asset directory")),
+        Ok(_)=>{if folder.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=folder{return Err(refused("Unsafe project overlay asset directory"));}Ok(Some(folder))},
+        Err(error) if error.kind()==std::io::ErrorKind::NotFound=>Ok(None),
+        Err(error)=>Err(ApiError::failed(error.to_string())),
+    }
+}
+fn add_available_in(row:&mut Value,availability:&str){
+    if !row["availableIn"].is_array(){row["availableIn"]=json!([]);}
+    if let Some(values)=row["availableIn"].as_array_mut(){if !values.iter().any(|value|value.as_str()==Some(availability)){values.push(json!(availability));}}
+}
+fn unavailable_project_overlay_asset_row(id:&str,path:&std::path::Path,kind:&str,status:&str,reason:&str,byte_size:Option<u64>)->Value{
+    let video=kind=="video";
+    json!({"id":id,"name":overlay_display_name(path,id),"category":format!("Unavailable — {status}"),"family":"overlay-asset",
+        "mediaKind":kind,"animated":video,"integrityStatus":status,"thumbnailStatus":"unavailable","thumbnailError":reason,
+        "thumbnailSource":"unavailable","byteSize":byte_size,"license":"Not recorded","source":"User-supplied project asset",
+        "origin":"User-supplied project asset","tags":["custom","user-supplied","project-local","unavailable",status],
+        "availability":"project-local","availableIn":["project-local"],"availableLocally":true,"localAvailability":"project-local",
+        "projectLocalAvailable":true,"projectLocalStatus":status,"livePreviewCompatibility":"unsupported",
+        "gpuExportCompatibility":"not-verified","layerKind":if video{"video"}else{"image"}})
+}
+fn project_overlay_asset_fingerprint(root:&std::path::Path,base:&Value)->Result<String,ApiError>{
+    use sha2::{Digest,Sha256};let mut parts=vec![base.to_string()];
+    for name in ["overlay-assets","media"]{if let Some(folder)=project_overlay_directory(root,name)?{
+        for entry in std::fs::read_dir(&folder).map_err(|e|ApiError::failed(e.to_string()))?{
+            let path=entry.map_err(|e|ApiError::failed(e.to_string()))?.path();
+            let Some(filename)=path.file_name().and_then(|value|value.to_str())else{continue;};
+            let meta=std::fs::symlink_metadata(&path).map_err(|e|ApiError::failed(e.to_string()))?;
+            let modified=meta.modified().ok().and_then(|time|time.duration_since(std::time::UNIX_EPOCH).ok()).map(|time|time.as_nanos()).unwrap_or_default();
+            parts.push(format!("{name}:{filename}:{}:{modified}:{}",meta.len(),meta.file_type().is_symlink()));
+        }
+    }}
+    parts.sort();Ok(format!("{:x}",Sha256::digest(parts.join("\n").as_bytes())))
+}
+pub fn portable_overlay_png_bytes(config:&std::path::Path,project:&std::path::Path,id:&str)->Result<Vec<u8>,ApiError>{
+    use concat_project::overlay_assets::{builtin_png,valid_asset_id};
+    if !valid_asset_id(id){return Err(invalid("Unknown overlay asset ID"));}
+    let root=project.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+    if let Some(folder)=project_overlay_directory(&root,"overlay-assets")?{
+        let path=folder.join(format!("{id}.png"));
+        match std::fs::symlink_metadata(&path){
+            Ok(meta) if !meta.is_file()||meta.file_type().is_symlink()=>return Err(refused("Unsafe project overlay asset file")),
+            Ok(_)=>{let bytes=overlay_png_bytes(&path)?;let matches=builtin_png(id).map_or_else(||overlay_hash(&bytes)==id,|expected|expected==bytes.as_slice());if matches{return Ok(bytes);}},
+            Err(error) if error.kind()==std::io::ErrorKind::NotFound=>{},
+            Err(error)=>return Err(ApiError::failed(error.to_string())),
+        }
+    }
+    if let Some(bytes)=builtin_png(id){return Ok(bytes.to_vec());}
+    let folder=video_asset_folder(config,false)?;
+    let source=shared_asset_path(&folder,&format!("{id}.png"))?.ok_or_else(||refused("Overlay PNG is missing from the project, bundled assets and shared library"))?;
+    if source.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=source{return Err(refused("Unsafe shared overlay asset path"));}
+    let bytes=overlay_png_bytes(&source)?;if overlay_hash(&bytes)!=id{return Err(refused("Shared overlay asset content hash mismatch"));}Ok(bytes)
+}
+fn project_local_overlay_video_path(project:&std::path::Path,id:&str)->Result<Option<std::path::PathBuf>,ApiError>{
+    let _=video_asset_filename(id)?;
+    let (hash,ext)=id.strip_prefix("video-").and_then(|value|value.rsplit_once('-')).ok_or_else(||invalid("Invalid portable video asset ID"))?;
+    let root=project.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+    let Some(folder)=project_overlay_directory(&root,"media")? else{return Ok(None);};
+    let suffix=format!("--{hash}.{ext}");
+    for entry in std::fs::read_dir(&folder).map_err(|e|ApiError::failed(e.to_string()))?{
+        let path=entry.map_err(|e|ApiError::failed(e.to_string()))?.path();
+        if !path.file_name().and_then(|value|value.to_str()).is_some_and(|name|name.ends_with(&suffix)){continue;}
+        let meta=std::fs::symlink_metadata(&path).map_err(|e|ApiError::failed(e.to_string()))?;
+        if !meta.is_file()||meta.file_type().is_symlink(){continue;}
+        let canonical=path.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+        if !canonical.starts_with(&folder){return Err(refused("Unsafe project-local overlay video path"));}
+        if video_asset_id_from_path(&canonical,ext).ok().as_deref()==Some(id){return Ok(Some(canonical));}
+    }Ok(None)
+}
+pub fn project_portable_overlay_video_path(config:&std::path::Path,project:&std::path::Path,id:&str)->Result<std::path::PathBuf,ApiError>{
+    if let Some(path)=project_local_overlay_video_path(project,id)?{
+        let text=path.to_str().ok_or_else(||invalid("Invalid project overlay video path"))?;
+        let summary=concat_host::media::probe(text).map_err(ApiError::failed)?;
+        if summary.video.is_some(){return Ok(path);}
+    }shared_portable_overlay_video_path(config,id)
+}
+pub fn project_overlay_asset_catalogue(config:&std::path::Path,project:&std::path::Path)->Result<Value,ApiError>{
+    let root=project.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+    if !root.is_dir(){return Err(refused("Overlay project directory is unavailable"));}
+    let base=shared_overlay_asset_catalogue(config)?;
+    let fingerprint=project_overlay_asset_fingerprint(&root,&base)?;
+    static PROJECT_CACHE:std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf,(String,Value)>>> = std::sync::OnceLock::new();
+    if let Ok(cache)=PROJECT_CACHE.get_or_init(||std::sync::Mutex::new(std::collections::HashMap::new())).lock(){
+        if let Some((saved,catalogue))=cache.get(&root){if saved==&fingerprint{return Ok(catalogue.clone());}}
+    }
+    let mut rows=base.as_array().cloned().unwrap_or_default();
+    for row in &mut rows{let source=row["availability"].as_str().unwrap_or("missing").to_owned();row["availableIn"]=if source=="missing"{json!([])}else{json!([source])};row["projectLocalAvailable"]=json!(false);}
+    if let Some(folder)=project_overlay_directory(&root,"overlay-assets")?{
+        for entry in std::fs::read_dir(&folder).map_err(|e|ApiError::failed(e.to_string()))?{
+            let path=entry.map_err(|e|ApiError::failed(e.to_string()))?.path();
+            if !path.extension().and_then(|v|v.to_str()).is_some_and(|ext|ext.eq_ignore_ascii_case("png")){continue;}
+            let meta=std::fs::symlink_metadata(&path).map_err(|e|ApiError::failed(e.to_string()))?;
+            if !meta.is_file()||meta.file_type().is_symlink(){continue;}
+            let Some(id)=path.file_stem().and_then(|v|v.to_str())else{continue;};
+            if !concat_project::overlay_assets::valid_asset_id(id){continue;}
+            let size=Some(meta.len());
+            let bytes=match overlay_png_bytes(&path){Ok(bytes)=>bytes,Err(error)=>{
+                if let Some(row)=rows.iter_mut().find(|row|row["id"].as_str()==Some(id)&&row["mediaKind"]=="image"){row["projectLocalStatus"]=json!("unreadable");}
+                else{rows.push(unavailable_project_overlay_asset_row(id,&path,"image","unreadable",&error.message,size));}continue;
+            }};
+            let valid=concat_project::overlay_assets::builtin_png(id).map_or_else(||overlay_hash(&bytes)==id,|expected|expected==bytes.as_slice());
+            if !valid{
+                if let Some(row)=rows.iter_mut().find(|row|row["id"].as_str()==Some(id)&&row["mediaKind"]=="image"){row["projectLocalStatus"]=json!("hash-mismatch");}
+                else{rows.push(unavailable_project_overlay_asset_row(id,&path,"image","hash-mismatch","Project PNG bytes do not match the stable asset ID.",size));}continue;
+            }
+            let metadata=match overlay_png_metadata(&bytes){Ok(metadata)=>metadata,Err(error)=>{
+                if let Some(row)=rows.iter_mut().find(|row|row["id"].as_str()==Some(id)&&row["mediaKind"]=="image"){row["projectLocalStatus"]=json!("decode-failed");}
+                else{rows.push(unavailable_project_overlay_asset_row(id,&path,"image","decode-failed",&error.message,size));}continue;
+            }};
+            if let Some(row)=rows.iter_mut().find(|row|row["id"].as_str()==Some(id)&&row["mediaKind"]=="image"){
+                row["projectLocalAvailable"]=json!(true);row["projectLocalStatus"]=json!("verified");add_available_in(row,"project-local");
+            }else{
+                rows.push(json!({"id":id,"name":overlay_display_name(&path,id),"category":"Project-local","family":"overlay-asset",
+                    "width":metadata["width"],"height":metadata["height"],"aspectRatio":metadata["aspectRatio"],"aspectRatioValue":metadata["aspectRatioValue"],
+                    "hasAlphaChannel":metadata["hasAlphaChannel"],"hasTransparency":metadata["hasTransparency"],"colorType":metadata["colorType"],
+                    "decodedColorType":metadata["decodedColorType"],"bitDepth":metadata["bitDepth"],"decodedBitDepth":metadata["decodedBitDepth"],
+                    "colorSpace":metadata["colorSpace"],"hasSrgbChunk":metadata["hasSrgbChunk"],"hasIccProfile":metadata["hasIccProfile"],
+                    "hasGammaChunk":metadata["hasGammaChunk"],"hasChromaticitiesChunk":metadata["hasChromaticitiesChunk"],"byteSize":metadata["byteSize"],
+                    "mediaKind":"image","integrityStatus":"verified","thumbnailStatus":"generated-on-demand","license":"Not recorded",
+                    "source":"User-supplied project asset","origin":"User-supplied project asset","tags":["custom","user-supplied","project-local"],
+                    "availability":"project-local","availableIn":["project-local"],"availableLocally":true,"localAvailability":"project-local",
+                    "projectLocalAvailable":true,"projectLocalStatus":"verified","livePreviewCompatibility":"supported","gpuExportCompatibility":"not-verified",
+                    "thumbnailSource":"decoded-source-png","thumbnailCache":"content-addressed-v2","prepareTool":"overlay_asset_prepare",
+                    "placementAction":"overlay_add","layerKind":"image"}));
+            }
+        }
+    }
+    if let Some(folder)=project_overlay_directory(&root,"media")?{
+        for entry in std::fs::read_dir(&folder).map_err(|e|ApiError::failed(e.to_string()))?{
+            let path=entry.map_err(|e|ApiError::failed(e.to_string()))?.path();
+            let Some(filename)=path.file_name().and_then(|v|v.to_str())else{continue;};
+            let Some((_,suffix))=filename.rsplit_once("--")else{continue;};
+            let Some((hash,ext))=suffix.rsplit_once('.')else{continue;};
+            if hash.len()!=64||!hash.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))||!matches!(ext,"mp4"|"mov"|"mkv"|"webm"|"gif"|"webp"){continue;}
+            let id=format!("video-{hash}-{ext}");
+            let meta=std::fs::symlink_metadata(&path).map_err(|e|ApiError::failed(e.to_string()))?;
+            if !meta.is_file()||meta.file_type().is_symlink(){continue;}
+            if video_asset_id_from_path(&path,ext).ok().as_deref()!=Some(id.as_str()){
+                if let Some(row)=rows.iter_mut().find(|row|row["id"].as_str()==Some(id.as_str())&&row["mediaKind"]=="video"){row["projectLocalStatus"]=json!("hash-mismatch");}
+                else{rows.push(unavailable_project_overlay_asset_row(&id,&path,"video","hash-mismatch","Project video bytes do not match the stable asset ID.",Some(meta.len())));}continue;
+            }
+            let text=path.to_str().ok_or_else(||invalid("Invalid project-local overlay video path"))?;
+            let summary=match concat_host::media::probe(text){Ok(summary)=>summary,Err(error)=>{
+                if let Some(row)=rows.iter_mut().find(|row|row["id"].as_str()==Some(id.as_str())&&row["mediaKind"]=="video"){row["projectLocalStatus"]=json!("decode-failed");}
+                else{rows.push(unavailable_project_overlay_asset_row(&id,&path,"video","decode-failed",&error,Some(meta.len())));}continue;
+            }};
+            let Some(video)=summary.video.as_ref()else{
+                if let Some(row)=rows.iter_mut().find(|row|row["id"].as_str()==Some(id.as_str())&&row["mediaKind"]=="video"){row["projectLocalStatus"]=json!("unsupported");}
+                else{rows.push(unavailable_project_overlay_asset_row(&id,&path,"video","unsupported","Project asset has no decodable video stream.",Some(meta.len())));}continue;
+            };
+            if let Some(row)=rows.iter_mut().find(|row|row["id"].as_str()==Some(id.as_str())&&row["mediaKind"]=="video"){
+                row["projectLocalAvailable"]=json!(true);row["projectLocalStatus"]=json!("verified");add_available_in(row,"project-local");continue;
+            }
+            let duration=summary.duration.filter(|s|s.is_finite()&&*s>0.0);
+            let estimated=duration.and_then(|s|{let estimate=s*video.frame_rate;(estimate.is_finite()&&estimate>0.0&&estimate<=u64::MAX as f64).then(||estimate.round() as u64)});
+            let mut a=video.width;let mut b=video.height;while b!=0{let remainder=a%b;a=b;b=remainder;}let divisor=a.max(1);
+            let frame_source=if video.frame_count.is_some(){"container"}else if estimated.is_some(){"estimated"}else{"unavailable"};
+            rows.push(json!({"id":id,"name":overlay_display_name(&path,&id),"category":"Project-local animated video","family":"overlay-asset",
+                "mediaKind":"video","animated":true,"integrityStatus":"verified","thumbnailStatus":"generated-on-demand",
+                "width":video.width,"height":video.height,"aspectRatio":format!("{}:{}",video.width/divisor,video.height/divisor),
+                "aspectRatioValue":video.width as f64/video.height as f64,"durationSeconds":duration,"frameRate":video.frame_rate,
+                "frameRateFraction":video.frame_rate_fraction,"frameCount":video.frame_count,"estimatedFrameCount":estimated,
+                "frameCountSource":frame_source,"codec":video.codec,"colorSpace":format!("{:?}",video.color_space),"colorRange":video.color_range,
+                "hasAudio":summary.audio.is_some(),"byteSize":meta.len(),"license":"Not recorded","source":"User-supplied project asset",
+                "origin":"User-supplied project asset","tags":["custom","user-supplied","project-local","animated","video",ext],
+                "availability":"project-local","availableIn":["project-local"],"availableLocally":true,"localAvailability":"project-local",
+                "projectLocalAvailable":true,"projectLocalStatus":"verified","livePreviewCompatibility":if duration.is_some(){"supported"}else{"unsupported"},
+                "gpuExportCompatibility":"not-verified","thumbnailSource":"decoded-video-frame","thumbnailCache":"content-addressed-v2",
+                "prepareTool":"overlay_asset_prepare","placementAction":"overlay_add","layerKind":"video"}));
+        }
+    }
+    let catalogue=json!(rows);
+    if let Ok(mut cache)=PROJECT_CACHE.get_or_init(||std::sync::Mutex::new(std::collections::HashMap::new())).lock(){if cache.len()>32{cache.clear();}cache.insert(root,(fingerprint,catalogue.clone()));}
+    Ok(catalogue)
+}
+
 /// Asset preparation does not edit the timeline or import media. It must run
 /// outside dry runs so the user can explicitly import a known path afterward.
 const OVERLAY_ASSET_LIMIT: usize=16*1024*1024;
@@ -2222,6 +2401,7 @@ pub fn materialize_portable_overlay_asset(config:&std::path::Path,project:&std::
 // Portable video overlays follow the existing immutable project-asset workflow.
 // The preset stores a content ID, never a machine-specific path or bin ID.
 const OVERLAY_VIDEO_LIMIT:u64=128*1024*1024;
+pub fn valid_portable_overlay_video_id(id:&str)->bool{video_asset_filename(id).is_ok()}
 fn video_asset_filename(id:&str)->Result<String,ApiError>{
     let (hash,ext)=id.strip_prefix("video-").and_then(|s|s.rsplit_once('-')).ok_or_else(||invalid("Invalid portable video asset ID"))?;
     if hash.len()!=64||!hash.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))||!matches!(ext,"mp4"|"mov"|"mkv"|"webm"|"gif"|"webp"){
@@ -4690,6 +4870,31 @@ mod tests{
         let edited=title_style(&base,&json!({"content":"Heading","color":"#ffcc00"})).unwrap();
         assert_eq!(edited.font_family,base.font_family);assert_eq!(edited.content,"Heading");
         assert!(title_style(&base,&json!({"color":"bad"})).is_err());
+    }
+}
+
+
+
+#[cfg(test)]
+mod project_overlay_catalogue_tests{
+    use super::*;
+    #[test]
+    fn catalogue_distinguishes_bundled_and_project_only_png_assets(){
+        let config=tempfile::tempdir().unwrap();let project=tempfile::tempdir().unwrap();
+        let folder=project.path().join("overlay-assets");std::fs::create_dir_all(&folder).unwrap();
+        let builtin=concat_project::overlay_assets::builtin_png("torn-paper").unwrap();
+        std::fs::write(folder.join("torn-paper.png"),builtin).unwrap();
+        let mut encoded=Vec::new();
+        {let mut encoder=png::Encoder::new(&mut encoded,2,1);encoder.set_color(png::ColorType::Rgba);encoder.set_depth(png::BitDepth::Eight);
+            let mut writer=encoder.write_header().unwrap();writer.write_image_data(&[255,0,0,255,0,255,0,128]).unwrap();}
+        let custom_id=overlay_hash(&encoded);std::fs::write(folder.join(format!("{custom_id}.png")),&encoded).unwrap();
+        let rows=project_overlay_asset_catalogue(config.path(),project.path()).unwrap();
+        let bundled=rows.as_array().unwrap().iter().find(|row|row["id"]=="torn-paper").unwrap();
+        assert_eq!(bundled["projectLocalAvailable"],true);
+        assert!(bundled["availableIn"].as_array().unwrap().iter().any(|v|v=="bundled"));
+        assert!(bundled["availableIn"].as_array().unwrap().iter().any(|v|v=="project-local"));
+        let custom=rows.as_array().unwrap().iter().find(|row|row["id"]==custom_id).unwrap();
+        assert_eq!(custom["availability"],"project-local");assert_eq!(custom["integrityStatus"],"verified");
     }
 }
 
