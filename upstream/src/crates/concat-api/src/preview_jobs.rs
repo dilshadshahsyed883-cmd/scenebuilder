@@ -147,7 +147,7 @@ struct Prepared {
     title_preparation_ms: u64,
 }
 
-#[derive(Clone, Eq, PartialEq, Hash)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 struct CacheKey {
     path: String,
     revision: String,
