@@ -1351,6 +1351,11 @@ pub fn compact_edit(view:&Value)->Result<Value,ApiError>{
 }
 
 pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
+    if name=="framing_plan" {
+        let contract=schema(name);
+        crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
+        return framing_plan(&args);
+    }
     if name=="mask_geometry" {
         let contract=schema(name);
         crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
