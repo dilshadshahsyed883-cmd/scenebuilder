@@ -502,7 +502,7 @@ pub fn catalogue() -> Vec<Tool> {
         command(
             "clip_update",
             "Change a clip",
-            "Changes only the fields given in `patch`: volume (gain, 1 is unchanged, may exceed 1), fadeIn/fadeOut (seconds), opacity (0-1), muted, flipH/flipV, blend, crop (fractions off each edge, null to remove), videoEffects and filters (the whole chain: a list of {id, params}; ids from `effects_list`), transitionIn ({id, duration, timing?} on the cut into the clip, null to remove; timing is linear (default), easeIn, easeOut, easeInOut, smoothstep or spring), text (a title's style, null to remove), mask (see `clip_mask`), background (the clip's own background, null to follow the timeline's) and audioStream.",
+            "Changes only the fields given in `patch`: volume (gain, 1 is unchanged, may exceed 1), fadeIn/fadeOut (seconds), opacity (0-1), muted, flipH/flipV, blend, crop (fractions off each edge, null to remove), videoEffects and filters (the whole chain: a list of {id, params}; ids from `effects_list`), transitionIn ({id, duration, timing?, params?} on the cut into the clip, null to remove; timing is linear (default), easeIn, easeOut, easeInOut, smoothstep or spring. Optional generic temporal shutter controls live in params: shutter_angle 0-360 degrees (0/off by default) and shutter_samples 2-16 (default 16); remaining params are the selected transition's effect-specific controls), text (a title's style, null to remove), mask (see `clip_mask`), background (the clip's own background, null to follow the timeline's) and audioStream.",
             "updateClip",
         ),
         Tool {
@@ -1512,7 +1512,7 @@ mod tests {
             ),
             (
                 "clip_update",
-                json!({ "path": "/tmp/Cut", "clipId": "c1", "patch": { "volume": 0.5, "crop": null, "transitionIn": { "id": "cross-fade", "duration": 0.5, "timing": "easeInOut" }, "videoEffects": [{ "id": "concat.warm", "params": { "amount": 0.4 } }] } }),
+                json!({ "path": "/tmp/Cut", "clipId": "c1", "patch": { "volume": 0.5, "crop": null, "transitionIn": { "id": "cross-fade", "duration": 0.5, "timing": "easeInOut", "params": { "shutter_angle": 180, "shutter_samples": 16 } }, "videoEffects": [{ "id": "concat.warm", "params": { "amount": 0.4 } }] } }),
             ),
             (
                 "clip_transform",
