@@ -25,7 +25,7 @@ from .captions import CaptionRenderer
 from .codec import Nvdec, Nvenc, nv12_from_rgba
 from .scaling import fit_rgba_to_canvas
 from .compositor import Layer, composite
-from .contract import FrameRate, cuda
+from .contract import FrameRate, cuda, rgba
 from .filters import (FilterSettings, apply as filter_picture, apply_contrast,
                       apply_exposure, apply_saturation, CINEMATIC_LUT_IDS, apply_cinematic_lut,
                       CINEMATIC_EFFECT_PARAMS, apply_cinematic_effect)
@@ -33,7 +33,7 @@ from .adjust import Adjust, apply_adjust
 from .project import CONTRAST, EXPOSURE, SATURATION, VIGNETTE, FPS, HEIGHT, WIDTH, NativeColorEffect, MotionBlur, AnimationBlur, GaussianBlur, NativeCut, load_project
 from .motion_blur import apply_motion_blur, apply_animation_blur
 from .performance import StageProfiler
-from .transitions import render_transition
+from .transitions import render_transition, temporal_sample_weights
 
 LOG = logging.getLogger(__name__)
 RATE = FrameRate(FPS)
@@ -436,7 +436,7 @@ def timeline_frames(plan, temporary, log, profiler=None):
                      selected_captions=None, selected_boundaries=None,
                      effect_endpoint=None, budget=None,
                      excluded_ids=frozenset(), excluded_cuts=frozenset(),
-                     parent_surface_overrides=None):
+                     parent_surface_overrides=None, temporal_enabled=True):
         # Bound recursive per-frame variant work without retiming cuts.
         if budget is None:
             budget = [4096]
@@ -530,7 +530,8 @@ def timeline_frames(plan, temporary, log, profiler=None):
                             placement_index = seam if outgoing and sample_index != index else sample_index
                             surface_overrides[endpoint.id] = render_parent_surface(
                                 endpoint.id, sample_index, placement_index,
-                                frozenset(removed), frozenset(consumed), budget)
+                                frozenset(removed), frozenset(consumed), budget,
+                                temporal_enabled=temporal_enabled)
                         return render_scope(scope,index,active_cuts,entries_by_scope,boundaries,
                                             selected_entries=segment_rows,
                                             overrides=overrides, initial_layers=layers,
@@ -539,7 +540,8 @@ def timeline_frames(plan, temporary, log, profiler=None):
                                             effect_endpoint=endpoint.id, budget=budget,
                                             excluded_ids=frozenset(removed),
                                             excluded_cuts=frozenset(consumed),
-                                            parent_surface_overrides=surface_overrides)
+                                            parent_surface_overrides=surface_overrides,
+                            temporal_enabled=temporal_enabled)
                     outgoing_stack = variant(cut.outgoing,True)
                     incoming_stack = variant(cut.incoming,False)
                     layers = [Layer(render_transition(outgoing_stack,incoming_stack,cut.transition,index))]
@@ -581,7 +583,8 @@ def timeline_frames(plan, temporary, log, profiler=None):
                         pixels = render_scope(child_path, index, active_cuts, entries_by_scope, boundaries,
                                               overrides=overrides, budget=budget,
                                               excluded_ids=excluded_ids, excluded_cuts=excluded_cuts,
-                                              parent_surface_overrides=parent_surface_overrides)
+                                              parent_surface_overrides=parent_surface_overrides,
+                                              temporal_enabled=temporal_enabled)
                         mask = parent.mask_at(index)
                         if mask is not None:
                             pixels = apply_mask(pixels, mask, (WIDTH, HEIGHT), transform.scale)
@@ -679,6 +682,12 @@ def timeline_frames(plan, temporary, log, profiler=None):
             for settings in clip.filters:
                 if isinstance(settings, ParticleEffect) and settings.full_canvas:
                     canvas = apply_particles(canvas, settings, index)
+        if temporal_enabled and selected_entries is None and selected_boundaries is None:
+            shutter = scope_shutter_transition(
+                index, active_cuts, full_canvas_entries, active_boundaries)
+            if shutter is not None:
+                canvas = temporal_blur_scope(
+                    scope, index, canvas, shutter, excluded_ids, excluded_cuts)
         return canvas
 
     # The hierarchy and ranks are immutable for this export invocation.
@@ -765,10 +774,70 @@ def timeline_frames(plan, temporary, log, profiler=None):
 
     parent_surface_cache = {}
 
+    def scope_shutter_transition(index, active_cuts, entries, boundaries):
+        candidates = []
+        seen = set()
+        for cut in boundaries:
+            transition = cut.transition
+            if id(transition) not in seen:
+                candidates.append(transition)
+                seen.add(id(transition))
+        for _, _, item, _ in entries:
+            if not isinstance(item, Picture):
+                continue
+            cut = active_cuts.get(item.id)
+            transition = cut.transition if cut is not None else item.transition
+            if transition is not None and id(transition) not in seen:
+                candidates.append(transition)
+                seen.add(id(transition))
+        active = [transition for transition in candidates
+                  if transition.shutter_angle > 0
+                  and 0.0 < transition.progress(index) < 1.0]
+        # A render scope is one camera exposure. If multiple cuts overlap in
+        # that scope, use the strongest configured shutter once, not stacked blurs.
+        return max(active, key=lambda item: (item.shutter_angle, item.shutter_samples),
+                   default=None)
+
+
+    def temporal_blur_scope(scope, index, canvas, transition, excluded_ids, excluded_cuts):
+        weights = temporal_sample_weights(
+            index, transition.shutter_angle, transition.shutter_samples, plan.frames)
+        if len(weights) == 1:
+            return canvas
+        cp = cuda()
+        premultiplied = cp.zeros((canvas.shape[0], canvas.shape[1], 3), dtype=cp.float32)
+        accumulated_alpha = cp.zeros((canvas.shape[0], canvas.shape[1], 1), dtype=cp.float32)
+        with profiler.stage("transition_temporal_blur", index):
+            for sample_frame, weight in weights:
+                if sample_frame == index:
+                    sample = canvas
+                else:
+                    parent_surface_cache.clear()
+                    sample_cuts = active_cuts_at(sample_frame, excluded_cuts)
+                    sample_entries, sample_boundaries, sample_overrides = frame_entries(
+                        active_clips_at(sample_frame), sample_frame, sample_cuts)
+                    sample = render_scope(
+                        scope, sample_frame, sample_cuts, sample_entries, sample_boundaries,
+                        overrides=sample_overrides, budget=[4096],
+                        excluded_ids=excluded_ids, excluded_cuts=excluded_cuts,
+                        temporal_enabled=False)
+                sample = rgba(sample)
+                weighted_alpha = sample[..., 3:4] * cp.float32(weight)
+                premultiplied += sample[..., :3] * weighted_alpha
+                accumulated_alpha += weighted_alpha
+        output = cp.empty_like(canvas)
+        output[..., :3] = cp.where(
+            accumulated_alpha > 1e-8,
+            premultiplied / cp.maximum(accumulated_alpha, 1e-8), 0.0)
+        output[..., 3:4] = accumulated_alpha
+        return output
+
+
     def render_parent_surface(group_id, sample_index, placement_index, excluded_ids,
-                              excluded_cuts, budget):
+                              excluded_cuts, budget, temporal_enabled=True):
         cache_key = (group_id, sample_index, placement_index,
-                     tuple(sorted(excluded_ids)), tuple(sorted(excluded_cuts)))
+                     tuple(sorted(excluded_ids)), tuple(sorted(excluded_cuts)),
+                     temporal_enabled)
         cached = parent_surface_cache.get(cache_key)
         if cached is not None:
             return cached
@@ -779,7 +848,7 @@ def timeline_frames(plan, temporary, log, profiler=None):
         pixels = render_scope(
             path, sample_index, sample_cuts, entries, boundaries,
             overrides=overrides, budget=budget, excluded_ids=excluded_ids,
-            excluded_cuts=excluded_cuts)
+            excluded_cuts=excluded_cuts, temporal_enabled=temporal_enabled)
         parent = plan.compound_parents[group_id][1]
         transform = parent.transform(placement_index)
         if transform.opacity <= 0:
