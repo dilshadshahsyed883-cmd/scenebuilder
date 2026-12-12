@@ -2064,6 +2064,10 @@ pub trait NativeEditor {
             return Err(refused("Canvas layout requires ungrouped media"));
         }
         let mut commands=Vec::new();
+        if action=="bulk_adjustment" && !matches!(mode,"fit"|"fill")
+            && (op.get("at").is_some()||op.get("focalX").is_some()||op.get("focalY").is_some()) {
+            return Err(invalid("at, focalX and focalY are only valid for bulk fit/fill"));
+        }
         if action=="bulk_animation"{
             if let Some(value)=op.get("durationSeconds"){
                 if !matches!(mode,"apply"|"smart_apply"){return Err(invalid("durationSeconds is for apply; IN/OUT duration belongs in each slot"));}
@@ -2079,8 +2083,16 @@ pub trait NativeEditor {
             }
             ("bulk_adjustment","fit"|"fill")=>{
                 if op.get("settings").is_some(){return Err(invalid("Fit/Fill do not accept settings"));}
+                let at=op.get("at").and_then(Value::as_f64).unwrap_or(0.0);
+                if !at.is_finite()||!(0.0..=1.0).contains(&at){return Err(invalid("Fit/Fill at must be between 0 and 1 of each clip"));}
+                let focal_x=op.get("focalX").and_then(Value::as_f64);
+                let focal_y=op.get("focalY").and_then(Value::as_f64);
                 for id in &ids{
-                    commands.push(Command::FrameClip{clip_id:id.clone(),framing:if mode=="fit"{model::Framing::Fit}else{model::Framing::Fill},at:0.0});
+                    commands.push(Command::FrameClip{
+                        clip_id:id.clone(),
+                        framing:if mode=="fit"{model::Framing::Fit}else{model::Framing::Fill},
+                        at,focal_x,focal_y
+                    });
                 }
             }
             ("bulk_canvas","apply")=>{
