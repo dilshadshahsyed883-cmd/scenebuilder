@@ -17,6 +17,7 @@ const LIVE_HEADLESS: &[&str] = &["live", "headless"];
 const PROJECT_READ: &[&str] = &["live", "headless", "window"];
 const LIVE_ONLY: &[&str] = &["live"];
 const HEADLESS_ONLY: &[&str] = &["headless"];
+const LIVE_ONLY_BATCH_ACTIONS: &[&str] = &["bulk_audio"];
 const NO_BATCH: &[&str] = &[];
 
 pub const BATCH_PRESET_ACTIONS: &[&str] = &[
@@ -26,6 +27,7 @@ pub const BATCH_PRESET_ACTIONS: &[&str] = &[
     "bulk_canvas",
     "bulk_adjustment",
     "bulk_color",
+    "bulk_audio",
 ];
 
 pub const BATCH_ACTIONS: &[&str] = &[
@@ -46,6 +48,7 @@ pub const BATCH_ACTIONS: &[&str] = &[
     "bulk_animation",
     "bulk_transition",
     "bulk_effects",
+    "bulk_audio",
 ];
 
 macro_rules! catalogue_families {
@@ -102,6 +105,7 @@ catalogue_families! {
 const NO_TARGETS: &[&str] = &[];
 const PROJECT_COMPOUND: &[&str] = &["compound"];
 const IMAGE: &[&str] = &["image"];
+const AUDIO_ONLY: &[&str] = &["audio"];
 const IMAGE_VIDEO: &[&str] = &["image", "video"];
 const VISUAL_COMPOUND: &[&str] = &["image", "video", "compound"];
 const VISUAL_TYPES: &[&str] = &["image", "video", "text", "shape"];
@@ -518,15 +522,15 @@ fn operation_policy(action: &str) -> Option<BatchOperationPolicy> {
             "preview_frame_after_apply", "native_project_export_pipeline", "native_text_renderer_path_not_verified",
             &["Destination track must be visible and unlocked.", "Requested time span must be free.", "Generated captions and baked footage text are not authored Text targets."]),
         "text_edit" => operation_policy!(true, &["text"],
-            "Edits explicit independent authored Text clip IDs; timing/track relocation is restricted to one target.",
+            "Edits authored Text clips by explicit IDs or the shared target filter; compound children require compoundGroupId.",
             "preview_frame_after_apply", "native_project_export_pipeline", "native_text_renderer_path_not_verified",
             &["Targets must be independent authored Text clips.", "Target tracks must be visible and unlocked.", "Generated captions are protected.", "Manual key and timing protections apply."]),
         "text_remove" => operation_policy!(true, &["text"],
-            "Removes explicit independent authored Text clip IDs.",
+            "Removes authored Text clips by explicit IDs or the shared target filter; compound children require compoundGroupId.",
             "preview_frame_after_apply", "native_project_export_pipeline", "native_text_renderer_path_not_verified",
             &["Targets must be independent authored Text clips.", "Target tracks must be visible and unlocked.", "Generated captions are protected."]),
         "text_group" => operation_policy!(true, &["text"],
-            "Groups or ungroups explicit authored Text clip IDs.",
+            "Groups or ungroups top-level authored Text clips by explicit IDs or the shared target filter; compound children are refused.",
             "preview_frame_after_apply", "native_project_export_pipeline", "native_text_renderer_path_not_verified",
             &["All member IDs must be valid authored Text clips.", "Locked or hidden members are refused."]),
         "overlay_add" => operation_policy!(false, OVERLAY_TYPES,
@@ -549,6 +553,10 @@ fn operation_policy(action: &str) -> Option<BatchOperationPolicy> {
             "Creates one audio clip from an imported mediaId on an explicit audio track at the requested start/gain.",
             "timeline_readback_only_audio_playback_preview_not_exposed_by_batch_edit", "native_project_export_pipeline", "not_applicable_audio_timing_operation",
             &["mediaId must identify an imported audio asset.", "trackId must identify a visible unlocked audio track.", "start is timeline seconds; volume is linear gain."]),
+        "bulk_audio" => operation_policy!(true, AUDIO_ONLY,
+            "Explicit audio clip IDs or the shared audio target filter; optional compoundGroupId scopes child edits in the connected Live editor.",
+            "timeline_readback_after_apply_audio_playback_preview_not_exposed_by_batch_edit", "native_project_export_pipeline", "not_applicable_native_audio_operation",
+            &["Live only; Headless does not advertise or execute this operation.", "Gain edits preserve existing volume keys and unrelated audio fields.", "Volume keys use normalized clip progress; fade lengths use seconds.", "Targets must be audio clips on visible unlocked tracks."]),
         "bulk_color" => operation_policy!(true, VISUAL_COMPOUND,
             "Explicit original image/video clip IDs or target filter; compoundGroupId enables isolated child-scope edits.",
             "preview_frame_after_apply", "native_project_export_pipeline_renderer_profile_dependent", "native_adjustment_gpu_profile_not_verified",
@@ -639,7 +647,7 @@ fn collect_batch_operation_capabilities(schema: &Value) -> Value {
             };
             output.insert(action.to_owned(), json!({
                 "action": action,
-                "supportedModes": LIVE_HEADLESS,
+                "supportedModes": if LIVE_ONLY_BATCH_ACTIONS.contains(&action) { LIVE_ONLY } else { LIVE_HEADLESS },
                 "targetTypes": policy.target_types,
                 "targetScope": policy.target_scope,
                 "readOnly": false,
@@ -910,14 +918,14 @@ impl Entry {
             },
             "trackRestrictions": self.track_restrictions(),
             "acceptedModes": self.accepted_modes(),
-            "batchActions": if self.name == "batch_edit" { BATCH_ACTIONS } else { NO_BATCH },
+            "batchActions": if self.name == "batch_edit" { supported_batch_actions(mode) } else { NO_BATCH },
             "batchOperationModes": if self.name == "batch_edit" {
-                collect_batch_operation_modes(&self.schema)
+                collect_batch_operation_modes_for_mode(&self.schema, mode)
             } else {
                 json!({})
             },
             "batchOperationCapabilities": if self.name == "batch_edit" {
-                collect_batch_operation_capabilities(&self.schema)
+                collect_batch_operation_capabilities_for_mode(&self.schema, mode)
             } else {
                 json!({})
             },
@@ -956,9 +964,9 @@ impl Entry {
             },
             "trackRestrictions": self.track_restrictions(),
             "parameters": self.parameter_contract()["parameters"],
-            "batchActions": if self.name == "batch_edit" { BATCH_ACTIONS } else { NO_BATCH },
+            "batchActions": if self.name == "batch_edit" { supported_batch_actions(mode) } else { NO_BATCH },
             "batchOperationCapabilities": if self.name == "batch_edit" {
-                collect_batch_operation_capabilities(&self.schema)
+                collect_batch_operation_capabilities_for_mode(&self.schema, mode)
             } else {
                 json!({})
             },
@@ -1083,6 +1091,22 @@ fn collect_batch_operation_modes(schema: &Value) -> Value {
         }
     }
     Value::Object(modes)
+}
+
+fn collect_batch_operation_modes_for_mode(schema: &Value, mode: &str) -> Value {
+    let mut result = collect_batch_operation_modes(schema);
+    if let Some(actions) = result.as_object_mut() {
+        actions.retain(|action, _| supports_batch_action(action, mode));
+    }
+    result
+}
+
+fn collect_batch_operation_capabilities_for_mode(schema: &Value, mode: &str) -> Value {
+    let mut result = collect_batch_operation_capabilities(schema);
+    if let Some(actions) = result.as_object_mut() {
+        actions.retain(|action, _| supports_batch_action(action, mode));
+    }
+    result
 }
 
 pub struct Registry {
@@ -1254,15 +1278,13 @@ pub fn batch_target_refusal(action: &str, kind: &str) -> Option<String> {
 }
 
 pub fn supports_batch_action(action: &str, mode: &str) -> bool {
-    BATCH_ACTIONS.contains(&action) && operation_policy(action).is_some() && LIVE_HEADLESS.contains(&mode)
+    BATCH_ACTIONS.contains(&action)
+        && operation_policy(action).is_some()
+        && if LIVE_ONLY_BATCH_ACTIONS.contains(&action) { LIVE_ONLY.contains(&mode) } else { LIVE_HEADLESS.contains(&mode) }
 }
 
 pub fn supported_batch_actions(mode: &str) -> Vec<&'static str> {
-    if LIVE_HEADLESS.contains(&mode) {
-        BATCH_ACTIONS.iter().copied().filter(|action| operation_policy(action).is_some()).collect()
-    } else {
-        Vec::new()
-    }
+    BATCH_ACTIONS.iter().copied().filter(|action| supports_batch_action(action, mode)).collect()
 }
 
 pub fn supports_catalogue_family(mode: &str, family: &str) -> bool {
@@ -1335,10 +1357,12 @@ pub fn decorate_editing_capabilities(out: &mut Value, mode: &str) {
         "tool": "batch_edit",
         "supportedModes": LIVE_HEADLESS,
         "actions": supported_batch_actions(mode),
-        "expectedRevision": "Headless: every dry-run and commit. Live: stable batch/operation IDs, minimumFontSizePx, compound parent/scoped commits and GPU-preflight-gated commits.",
+        "expectedRevision": "Required for every Live and Headless batch dry-run and commit. Live uses stable batch/operation receipts for idempotent retry and refuses stale work after intervening edits.",
         "expectedCandidateRevision": "Headless: every commit after a successful dry-run. Live: compound parent/scoped and GPU-preflight-gated commits.",
         "dryRun": "Headless commits require a successful dry-run; Live parent/scoped and GPU-preflight-gated commits require candidate binding.",
         "limits": batch_limits(),
+        "liveOnlyActions": LIVE_ONLY_BATCH_ACTIONS,
+        "retrySafety": "Committed batchId and operationId receipts prevent duplicate native edits; stale receipts refuse after intervening project changes.",
         "liveUndo": "one undo step for a successful batch"
     });
     out["maxBatchOperations"] = json!(crate::production::MAX_BATCH_OPERATIONS);
@@ -1372,6 +1396,18 @@ mod tests {
             assert!(supports_batch_action(action, "headless"));
             assert!(mode_refusal(action, "headless").unwrap().contains("batch_edit.operations"));
         }
+    }
+
+    #[test]
+    fn live_audio_batch_action_is_not_advertised_to_headless() {
+        assert!(supports_batch_action("bulk_audio", "live"));
+        assert!(!supports_batch_action("bulk_audio", "headless"));
+        assert!(supported_batch_actions("live").contains(&"bulk_audio"));
+        assert!(!supported_batch_actions("headless").contains(&"bulk_audio"));
+        let live = registry().entry("batch_edit").unwrap().report("live");
+        let headless = registry().entry("batch_edit").unwrap().report("headless");
+        assert!(live["batchOperationCapabilities"].get("bulk_audio").is_some());
+        assert!(headless["batchOperationCapabilities"].get("bulk_audio").is_none());
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! methods. The GUI and saved-session adapters use the same command paths.
 use crate::{ApiError,ErrorCode,Reply};
 use concat_host::{Session,session::EditorView};
-use concat_project::{Command,commands::{ClipMove,ClipPatch,TrimEdge},model::{self,AppliedFilter,Clip,ClipKind,KeyProperty,Project,TextStyle,Timeline}};
+use concat_project::{Command,commands::{ClipMove,ClipPatch,TrimEdge},model::{self,AppliedFilter,Clip,ClipKind,KeyEase,KeyProperty,Project,TextStyle,Timeline}};
 use concat_effects::manifest::ParamType;
 use serde_json::{Value,json};
 pub mod grading;
@@ -135,6 +135,175 @@ pub fn resolve_native_targets(timeline: &model::Timeline, selection: &[String], 
     }
 }
 
+
+
+/// Resolve explicit IDs or the shared target-filter vocabulary used by text,
+/// native command and audio operations. A filter on a locked track is a
+/// refusal; a broad filter omits unrelated hidden/locked tracks.
+pub fn resolve_scoped_targets<F>(
+    timeline: &model::Timeline,
+    selection: &[String],
+    editable: &std::collections::HashSet<&str>,
+    spec: &Value,
+    allowed_kinds: &[model::ClipKind],
+    eligible_target: F,
+    label: &str,
+) -> Result<Vec<String>, ApiError>
+where
+    F: Fn(&model::Clip) -> bool,
+{
+    use std::collections::{HashMap, HashSet};
+    let compound = spec.get("compoundGroupId").and_then(Value::as_str);
+    if spec.get("compoundGroupId").is_some() && compound.is_none_or(|id| id.trim().is_empty() || id.len() > 128) {
+        return Err(invalid("Invalid compound scope"));
+    }
+    let compound_nodes = concat_project::compound::nodes(timeline).map_err(|error|refused(&error.to_string()))?;
+    if let Some(group) = compound {
+        if !compound_nodes.contains_key(group) { return Err(refused(&format!("Compound {group} no longer exists"))); }
+    }
+    let target = spec.get("target");
+    let mut target_kind = None;
+    let mut target_track = None;
+    let mut start = 0.0;
+    let mut end = f64::MAX;
+    let mut selected_only = false;
+    if let Some(target) = target {
+        let fields = target.as_object().filter(|fields| !fields.is_empty())
+            .ok_or_else(|| invalid("Supply a nonempty target filter"))?;
+        for (key, value) in fields {
+            match key.as_str() {
+                "kind" => {
+                    let kind = value.as_str().ok_or_else(|| invalid("Target kind must be a string"))?;
+                    let selector_allowed = match kind {
+                        "image" => allowed_kinds.contains(&model::ClipKind::Image),
+                        "video" => allowed_kinds.contains(&model::ClipKind::Video),
+                        "both" => allowed_kinds.contains(&model::ClipKind::Image) && allowed_kinds.contains(&model::ClipKind::Video),
+                        "audio" => allowed_kinds.contains(&model::ClipKind::Audio),
+                        "text" => allowed_kinds.contains(&model::ClipKind::Text),
+                        "shape" => allowed_kinds.contains(&model::ClipKind::Shape),
+                        "layer" => allowed_kinds.contains(&model::ClipKind::Layer),
+                        "any" => [model::ClipKind::Image,model::ClipKind::Video,model::ClipKind::Audio,model::ClipKind::Text,model::ClipKind::Shape,model::ClipKind::Layer]
+                            .iter().all(|kind| allowed_kinds.contains(kind)),
+                        _ => false,
+                    };
+                    if !selector_allowed { return Err(invalid(&format!("Target kind {kind} is not supported for {label}"))); }
+                    target_kind = Some(kind);
+                }
+                "trackId" => {
+                    let id = value.as_str().filter(|id| !id.trim().is_empty())
+                        .ok_or_else(|| invalid("Target trackId must be a nonempty string"))?;
+                    if !timeline.tracks.iter().any(|track| track.id == id) {
+                        return Err(refused(&format!("Target track {id} no longer exists")));
+                    }
+                    if !editable.contains(id) { return Err(refused(&format!("Target track {id} is hidden or locked"))); }
+                    target_track = Some(id);
+                }
+                "start" => start = value.as_f64().filter(|n| n.is_finite() && *n >= 0.0)
+                    .ok_or_else(|| invalid("Target start must be finite nonnegative seconds"))?,
+                "end" => end = value.as_f64().filter(|n| n.is_finite() && *n >= 0.0)
+                    .ok_or_else(|| invalid("Target end must be finite nonnegative seconds"))?,
+                "selectedOnly" => {
+                    if value.as_bool() != Some(true) { return Err(invalid("selectedOnly must be true when supplied")); }
+                    selected_only = true;
+                }
+                _ => return Err(invalid(&format!("Unknown {label} target filter field {key}"))),
+            }
+        }
+        if end <= start { return Err(invalid("Target time range must end after it starts")); }
+    }
+    let selected: Option<HashSet<&str>> = selected_only.then(|| selection.iter().map(String::as_str).collect());
+    let matches_filter = |clip: &model::Clip| {
+        allowed_kinds.contains(&clip.kind)
+            && target_kind.is_none_or(|kind| match kind {
+                "image" => clip.kind == model::ClipKind::Image,
+                "video" => clip.kind == model::ClipKind::Video,
+                "both" => matches!(clip.kind, model::ClipKind::Image | model::ClipKind::Video),
+                "audio" => clip.kind == model::ClipKind::Audio,
+                "text" => clip.kind == model::ClipKind::Text,
+                "shape" => clip.kind == model::ClipKind::Shape,
+                "layer" => clip.kind == model::ClipKind::Layer,
+                "any" => true,
+                _ => false,
+            })
+            && target_track.is_none_or(|track| clip.track_id == track)
+            && selected.as_ref().is_none_or(|ids| ids.contains(clip.id.as_str()))
+            && clip.start < end && clip.start + clip.duration > start
+    };
+    let in_compound_scope = |clip: &model::Clip| {
+        if let Some(group) = compound {
+            concat_project::compound::contains(clip, group)
+        } else {
+            !compound_nodes.keys().any(|group| concat_project::compound::contains(clip, group))
+        }
+    };
+    let mut by_id = HashMap::with_capacity(timeline.clips.len());
+    for clip in &timeline.clips {
+        if by_id.insert(clip.id.as_str(), clip.as_ref()).is_some() {
+            return Err(refused("Duplicate timeline clip IDs; validate the timeline before editing"));
+        }
+    }
+    let explicit = spec.get("clipIds");
+    let mut targets = Vec::new();
+    if let Some(values) = explicit {
+        let values = values.as_array().filter(|values| !values.is_empty() && values.len() <= MAX_BULK_CLIPS)
+            .ok_or_else(|| invalid(&format!("Supply 1 to {} eligible {label} clip IDs", MAX_BULK_CLIPS)))?;
+        let mut seen = HashSet::with_capacity(values.len());
+        for value in values {
+            let id = value.as_str().ok_or_else(|| invalid("Clip IDs must be strings"))?;
+            if !seen.insert(id) { return Err(invalid("Duplicate clip ID")); }
+            let clip = by_id.get(id).copied().ok_or_else(|| refused(&format!("Target clip {id} no longer exists; inspect the timeline again")))?;
+            if !allowed_kinds.contains(&clip.kind) {
+                return Err(refused(&format!("Target clip {id} has unsupported kind {:?} for {label}", clip.kind)));
+            }
+            if !editable.contains(clip.track_id.as_str()) {
+                return Err(refused(&format!("Target clip {id} is on hidden or locked track {}", clip.track_id)));
+            }
+            if !in_compound_scope(clip) {
+                return Err(refused(&format!("Target clip {id} is outside the permitted compound boundary; supply its exact compoundGroupId")));
+            }
+            if !eligible_target(clip) {
+                return Err(refused(&format!("Target clip {id} is generated or otherwise protected for {label}")));
+            }
+            if target.is_some() && !matches_filter(clip) {
+                return Err(refused(&format!("Target clip {id} does not match the supplied target filter")));
+            }
+            targets.push(id.to_owned());
+        }
+    } else if target.is_some() {
+        for clip in &timeline.clips {
+            if !matches_filter(clip) { continue; }
+            if !editable.contains(clip.track_id.as_str()) {
+                if selected_only { return Err(refused(&format!("Selected target clip {} is on a hidden or locked track", clip.id))); }
+                continue;
+            }
+            if !in_compound_scope(clip) {
+                return Err(refused(&format!("Target filter includes clip {} outside the permitted compound boundary; narrow the filter or supply compoundGroupId", clip.id)));
+            }
+            if !eligible_target(clip) {
+                return Err(refused(&format!("Target filter includes generated or protected clip {} for {label}", clip.id)));
+            }
+            targets.push(clip.id.clone());
+            if targets.len() > MAX_BULK_CLIPS { return Err(refused("Target filter exceeds 8192 clips; narrow the scope")); }
+        }
+        targets.sort_by(|left,right| {
+            let a=by_id.get(left.as_str()).expect("resolved target");
+            let b=by_id.get(right.as_str()).expect("resolved target");
+            a.start.total_cmp(&b.start).then_with(||a.id.cmp(&b.id))
+        });
+    } else {
+        return Err(invalid("Supply clipIds or a target filter"));
+    }
+    if targets.is_empty() { return Err(invalid(&format!("Target filter matched no eligible {label} clips"))); }
+    Ok(targets)
+}
+
+fn native_command_target_allowed(clip: &model::Clip) -> bool {
+    !clip.extra.contains_key("canvasOwner")
+        && !clip.extra.contains_key("concatOverlayMember")
+        && !clip.extra.contains_key("gpuCaptionSource")
+        && !clip.extra.contains_key("captionWords")
+        && clip.extra.get("captionPresetHidden").and_then(Value::as_bool) != Some(true)
+}
 
 fn reported_view(before:&Value,result:Value,ids:&[String],_transaction:bool)->Result<Reply,ApiError>{
     Ok(Reply::Document(json!({"productionReport":production_report(before,&result["project"],ids)})))
@@ -3158,10 +3327,14 @@ pub trait NativeEditor {
     }
 
     fn live_native_commands(&mut self, spec:&Value) -> Result<Reply,ApiError> {
-        if !spec.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"action"|"commands"|"compoundGroupId"))) {
+        if !spec.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"action"|"commands"|"compoundGroupId"|"target"))) {
             return Err(invalid("Unknown native command group field"));
         }
         let raw_commands=spec["commands"].as_array().filter(|a|!a.is_empty()).ok_or_else(||invalid("Expected native commands"))?;
+        if raw_commands.iter().any(|command|matches!(command["op"].as_str(),Some("setParentTransition"|"setCompoundGeometry"|"retimeCompound"|"setCompoundStyle"|"applyCompoundMotion"|"applyCompoundEffect")))
+            && spec.get("target").is_some() {
+            return Err(invalid("Parent compound commands use groupId and cannot accept clip target filters"));
+        }
         if raw_commands.iter().any(|c|c["op"]=="setParentTransition"){
             if raw_commands.len()!=1||spec.get("compoundGroupId").is_some(){return Err(invalid("Use one parent boundary transition command without child scope"));}
             let raw=&raw_commands[0];
@@ -3262,6 +3435,7 @@ pub trait NativeEditor {
         let ids=native_ids(&spec["commands"])?;
         let compound=spec["compoundGroupId"].as_str();
         if creation&&(compound.is_none()||raw_commands.len()!=1){return Err(invalid("Compound insertion or duplication must be a separate scoped native command"));}
+        if creation && spec.get("target").is_some() { return Err(invalid("Target filters cannot scope creation; use explicit compoundGroupId and destination lanes")); }
         if ids.is_empty()&&!creation{return Err(invalid("Missing native targets"));}
         if spec.get("compoundGroupId").is_some()&&compound.is_none_or(|id|id.is_empty()||id.len()>128){return Err(invalid("Invalid compound scope"));}
         let mut destinations=std::collections::BTreeMap::<String,(String,f64)>::new();
@@ -3269,9 +3443,11 @@ pub trait NativeEditor {
         {
             let timeline=self.timeline();
             let editable=timeline.tracks.iter().filter(|t|t.visible&&!self.locked(&t.id)).map(|t|t.id.as_str()).collect::<std::collections::HashSet<_>>();
-            if let Some(group)=compound{
-                for id in &ids{if !timeline.clip(id).is_some_and(|c|concat_project::compound::contains(c,group)&&editable.contains(c.track_id.as_str())){return Err(refused("Compound child missing, hidden or locked"));}}
-            }else{resolve_native_targets(timeline,self.selection(),&editable,&json!({"clipIds":ids}))?;}
+            let mut target_spec=spec.clone();
+            target_spec["clipIds"]=json!(ids);
+            resolve_scoped_targets(timeline,self.selection(),&editable,&target_spec,
+                &[ClipKind::Video,ClipKind::Image,ClipKind::Audio,ClipKind::Text,ClipKind::Shape,ClipKind::Layer],
+                native_command_target_allowed,"native command")?;
             for raw in spec["commands"].as_array().ok_or_else(||invalid("Expected native commands"))? {
                 if raw["op"]=="moveClips" {
                     for movement in raw["moves"].as_array().ok_or_else(||invalid("Expected moves"))? {
@@ -3330,6 +3506,84 @@ pub trait NativeEditor {
         reported_view(&before,result,&ids,true)
     }
 
+    /// Native Live-only audio batch operation. It edits only audio clips and
+    /// preserves unrelated fields, existing volume keys and compound parents.
+    fn live_audio_operation(&mut self,op:&Value)->Result<Reply,ApiError>{
+        if !op.as_object().is_some_and(|fields|fields.keys().all(|key|
+            matches!(key.as_str(),"action"|"mode"|"clipIds"|"target"|"compoundGroupId"|"volume"|"keys"|"durationSeconds"))) {
+            return Err(invalid("Unknown bulk_audio field"));
+        }
+        let mode=op["mode"].as_str().ok_or_else(||invalid("Missing audio mode"))?;
+        let ids={
+            let timeline=self.timeline();
+            let editable=timeline.tracks.iter().filter(|track|track.visible&&!self.locked(&track.id))
+                .map(|track|track.id.as_str()).collect::<std::collections::HashSet<_>>();
+            resolve_scoped_targets(timeline,self.selection(),&editable,op,&[ClipKind::Audio],|_|true,"audio")?
+        };
+        let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+        let volume=if mode=="gain"{Some(number(&op["volume"],0.0,16.0)?)}else{None};
+        let duration=if matches!(mode,"fade_in"|"fade_out"){Some(number(&op["durationSeconds"],0.0,14400.0)?)}else{None};
+        let keys=if mode=="keyframes"{
+            let rows=op["keys"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=128)
+                .ok_or_else(||invalid("Volume keyframes require 1 to 128 keys"))?;
+            let mut parsed:Vec<(f64,f64,KeyEase)>=Vec::with_capacity(rows.len());
+            for row in rows{
+                let at=number(&row["at"],0.0,1.0)?;
+                let value=number(&row["value"],0.0,16.0)?;
+                if parsed.iter().any(|(previous,_,_)|(previous-at).abs()<model::KEY_EPSILON){
+                    return Err(invalid("Volume keyframe positions must be unique within the native key tolerance"));
+                }
+                let ease=row.get("ease").map(|ease|serde_json::from_value::<KeyEase>(ease.clone())
+                    .map_err(|error|invalid(&format!("Invalid volume keyframe ease: {error}"))))
+                    .transpose()?.unwrap_or_default();
+                parsed.push((at,value,ease));
+            }
+            Some(parsed)
+        }else{None};
+        if !matches!(mode,"gain"|"keyframes"|"fade_in"|"fade_out"){
+            return Err(invalid("Unsupported bulk_audio mode"));
+        }
+        let mut commands=Vec::new();
+        for id in &ids{
+            let clip=self.clip(id).filter(|clip|clip.kind==ClipKind::Audio)
+                .ok_or_else(||refused(&format!("Audio target {id} no longer exists or is not an audio clip")))?;
+            match mode{
+                "gain"=>{
+                    let value=volume.expect("gain validated");
+                    if (clip.volume-value).abs()>1e-9{
+                        commands.push(Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{volume:Some(value),..Default::default()}});
+                    }
+                }
+                "keyframes"=>{
+                    for (at,value,ease) in keys.as_ref().expect("keyframes validated"){
+                        commands.push(Command::SetClipKey{clip_id:id.clone(),property:KeyProperty::Volume,at:*at,value:*value,ease:*ease});
+                    }
+                }
+                "fade_in"|"fade_out"=>{
+                    let seconds=duration.expect("fade validated");
+                    if seconds>clip.duration+1e-9{
+                        return Err(refused(&format!("Audio fade for {id} exceeds its clip duration")));
+                    }
+                    let current=if mode=="fade_in"{clip.fade_in}else{clip.fade_out};
+                    if (current-seconds).abs()>1e-9{
+                        let patch=if mode=="fade_in"{ClipPatch{fade_in:Some(seconds),..Default::default()}}
+                            else{ClipPatch{fade_out:Some(seconds),..Default::default()}};
+                        commands.push(Command::UpdateClip{clip_id:id.clone(),patch});
+                    }
+                }
+                _=>unreachable!()
+            }
+        }
+        if commands.is_empty(){
+            return Ok(Reply::Document(json!({"productionReport":{
+                "requested":ids.len(),"changed":0,"unchanged":ids.len(),"unchangedSample":ids,
+                "note":"Requested audio values already match; no native edit was needed."
+            }})));
+        }
+        let view=self.apply_bulk_commands(op,commands)?;
+        let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
+        reported_view(&before,result,&ids,true)
+    }
 
     fn live_color_operation(&mut self,op:&Value)->Result<Reply,ApiError>{
         if !op.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"action"|"mode"|"clipIds"|"target"|"settings"|"compoundGroupId")))||op["mode"]!="set"{
@@ -4256,54 +4510,65 @@ pub trait NativeEditor {
                 "timelineHeightPx":frame_height,"timelineResolution":{"width":frame_width,"height":frame_height}
             }})));
         }
-        let raw=op["clipIds"].as_array().ok_or_else(||invalid("Missing title targets"))?;
-        let mut seen=std::collections::HashSet::new();
-        let mut ids=Vec::new();
+        if !matches!(action,"text_edit"|"text_remove"|"text_group") { return Err(invalid("Unsupported text operation")); }
+        let compound=op["compoundGroupId"].as_str();
+        let timing=op.get("start").is_some()||op.get("trackId").is_some()||op.get("duration").is_some();
+        if action=="text_group" && compound.is_some() {
+            return Err(refused("Text grouping inside a compound is unsupported; group top-level authored titles instead"));
+        }
+        if compound.is_some() && timing {
+            return Err(refused("Text timing or track relocation inside a compound is unsupported; edit the compound parent or exit the scope"));
+        }
+        let ids={
+            let timeline=self.timeline();
+            let editable=timeline.tracks.iter().filter(|t|t.visible&&!self.locked(&t.id))
+                .map(|t|t.id.as_str()).collect::<std::collections::HashSet<_>>();
+            resolve_scoped_targets(timeline,self.selection(),&editable,op,&[ClipKind::Text],is_title,"authored text")?
+        };
+        if timing&&ids.len()!=1{return Err(invalid("Title timing edits require exactly one resolved target"));}
+        if action=="text_group" && !(2..=32).contains(&ids.len()) {
+            return Err(invalid("Text grouping requires 2 to 32 resolved title clips"));
+        }
         let mut commands=Vec::new();
         let mut expected_timing=None;
         let mut resolved_font_sizes=Vec::new();
         let frame_width=self.project().active().video.width;
         let frame_height=self.project().active().video.height;
-        let timing=op.get("start").is_some()||op.get("trackId").is_some()||op.get("duration").is_some();
-        if timing&&raw.len()!=1{return Err(invalid("Title timing edits require one explicit clip"));}
-        for v in raw {
-            let id=v.as_str().ok_or_else(||invalid("Invalid title target"))?;
-            if !seen.insert(id){return Err(invalid("Duplicate title target"));}
-            let c=self.clip(id).filter(|c|is_title(c)).ok_or_else(||refused("Target is not an independent native title"))?;
+        for id in &ids {
+            let c=self.clip(id).filter(|c|is_title(c))
+                .ok_or_else(||refused(&format!("Text target {id} is no longer an independent authored title")))?;
             if !self.timeline().tracks.iter().any(|t|t.id==c.track_id&&t.visible&&!self.locked(&t.id)){
-                return Err(refused("Title track is hidden or locked"));
+                return Err(refused(&format!("Text target {id} is on a hidden or locked track")));
             }
-            ids.push(id.to_owned());
             if action=="text_edit"{
                 if timing {
                     let start=op["start"].as_f64().unwrap_or(c.start);
                     let duration=op["duration"].as_f64().unwrap_or(c.duration);
                     let track=op["trackId"].as_str().unwrap_or(&c.track_id);
                     if start+duration>14400.0||!self.timeline().tracks.iter().any(|t|t.id==track&&t.visible&&!self.locked(&t.id)){
-                        return Err(refused("Invalid title destination or timing"));
+                        return Err(refused(&format!("Text target {id} has an invalid destination or timing")));
                     }
-                    // Shorten before relocating, lengthen after relocating.
                     if duration<c.duration{
-                        commands.push(Command::TrimClip{clip_id:id.to_owned(),edge:TrimEdge::End,delta:duration-c.duration,ripple:false});
+                        commands.push(Command::TrimClip{clip_id:id.clone(),edge:TrimEdge::End,delta:duration-c.duration,ripple:false});
                     }
                     if start!=c.start||track!=c.track_id.as_str(){
-                        commands.push(Command::MoveClips{moves:vec![ClipMove{clip_id:id.to_owned(),track_id:track.to_owned(),start}]});
+                        commands.push(Command::MoveClips{moves:vec![ClipMove{clip_id:id.clone(),track_id:track.to_owned(),start}]});
                     }
                     if duration>c.duration{
-                        commands.push(Command::TrimClip{clip_id:id.to_owned(),edge:TrimEdge::End,delta:duration-c.duration,ripple:false});
+                        commands.push(Command::TrimClip{clip_id:id.clone(),edge:TrimEdge::End,delta:duration-c.duration,ripple:false});
                     }
-                    expected_timing=Some((id.to_owned(),track.to_owned(),start,duration));
+                    expected_timing=Some((id.clone(),track.to_owned(),start,duration));
                 }
                 if let Some(style)=op.get("style"){
                     let text=title_style_with_px(c.text.as_ref().expect("title style"),style,frame_height)?;
                     resolved_font_sizes.push(json!({"clipId":id,"fontSizePx":text.font_size*f64::from(frame_height),
                         "normalizedFontSize":text.font_size}));
-                    commands.push(Command::UpdateClip{clip_id:id.to_owned(),patch:ClipPatch{text:Some(Some(text)),..Default::default()}});
+                    commands.push(Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{text:Some(Some(text)),..Default::default()}});
                 }
                 if op["replaceMotion"]==true {
                     for property in [KeyProperty::Scale,KeyProperty::OffsetX,KeyProperty::OffsetY,KeyProperty::Rotation,KeyProperty::Opacity] {
                         if c.keys.iter().any(|key|key.property==property) {
-                            commands.push(Command::ClearClipKeys{clip_id:id.to_owned(),property});
+                            commands.push(Command::ClearClipKeys{clip_id:id.clone(),property});
                         }
                     }
                 }
@@ -4311,8 +4576,6 @@ pub trait NativeEditor {
             }
         }
         if action=="text_group"{
-            if ids.len()<2{return Err(invalid("Select at least two title clips"));}
-            // Never expand into pre-existing groups or alter other media.
             if ids.iter().any(|id|self.clip(id).is_some_and(|c|concat_project::drag_edit::group_of(c).is_some())){
                 return Err(refused("Ungroup the existing titles in the editor first"));
             }
@@ -4321,7 +4584,7 @@ pub trait NativeEditor {
         }
         if action=="text_remove"{commands.push(Command::RemoveClips{clip_ids:ids.clone(),ripple:false});}
         if commands.is_empty(){return Err(invalid("No title changes requested"));}
-        let view=self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
+        let view=self.apply_bulk_commands(op,commands)?;
         if let Some((id,track,start,duration))=expected_timing{
             let clip=self.clip(&id).ok_or_else(||refused("Title disappeared"))?;
             if clip.track_id!=track||(clip.start-start).abs()>1e-6||(clip.duration-duration).abs()>1e-6{
