@@ -322,8 +322,10 @@ pub enum Command {
         /// The probed file, as described by the host.
         item: NewMedia,
     },
-    /// Imports a file with a validated source/provenance record. Duplicate
-    /// paths remain idempotent; existing provenance is never overwritten.
+    /// Internal host-only import command. The serialized API accepts only
+    /// caller claims through media.import; clients cannot forge recorded facts.
+    /// Duplicate paths remain idempotent; existing provenance is never overwritten.
+    #[serde(skip)]
     AddMediaWithProvenance {
         /// The probed file, as described by the host.
         item: NewMedia,
