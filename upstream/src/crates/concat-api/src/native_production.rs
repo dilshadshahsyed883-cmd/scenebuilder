@@ -1078,6 +1078,8 @@ fn comparison_overlay_layers(columns:usize,aspect:f64)->Vec<Value>{
     for (index,(x,y)) in centres.iter().enumerate(){
         layers.push(overlay_document_rect(&format!("Comparison panel {}",index+1),panel_w,panel_h,*x,*y,"#171d27ee"));
         layers.push(overlay_document_rect(&format!("Comparison accent {}",index+1),panel_w*0.78,0.008,*x,*y-accent_y,"#d8b56d"));
+        layers.push(overlay_document_media_slot(&format!("comparison-option-{}",index+1),
+            &format!("{} IMAGE",labels[index]),"image",if portrait{0.075}else if columns==2{0.105}else{0.075},*x,*y+0.005));
         layers.push(overlay_document_text(labels[index],label_size,"#d8b56d",*x,*y-label_y,inner_w));
         layers.push(overlay_document_text(values[index],metric_size,"#f5f2e9",*x,*y+metric_y,inner_w));
         layers.push(overlay_document_text("Replace with key result",detail_size,"#b7c0cd",*x,*y+detail_y,inner_w));
@@ -1100,12 +1102,16 @@ fn scoreboard_overlay_layers(aspect:f64)->Vec<Value>{
         overlay_document_text("FINAL • MATCHDAY",0.027,"#d8b56d",0.0,header_y,0.78),
     ];
     if portrait{
-        layers.push(overlay_document_text("HOME TEAM",team_size,"#c4ccd7",0.0,team_y,0.72));
+        layers.push(overlay_document_media_slot("scoreboard-home-badge","HOME TEAM BADGE","image",0.065,0.31,team_y));
+        layers.push(overlay_document_text("HOME TEAM",team_size,"#c4ccd7",0.0,team_y,0.54));
         layers.push(overlay_document_text("2",score_size,"#f5f2e9",-0.16,score_y,0.20));
         layers.push(overlay_document_text("—",score_size*0.68,"#d8b56d",0.0,score_y,0.12));
         layers.push(overlay_document_text("1",score_size,"#f5f2e9",0.16,score_y,0.20));
-        layers.push(overlay_document_text("AWAY TEAM",team_size,"#c4ccd7",0.0,0.125,0.72));
+        layers.push(overlay_document_media_slot("scoreboard-away-badge","AWAY TEAM BADGE","image",0.065,0.31,0.125));
+        layers.push(overlay_document_text("AWAY TEAM",team_size,"#c4ccd7",0.0,0.125,0.54));
     }else{
+        layers.push(overlay_document_media_slot("scoreboard-home-badge","HOME TEAM BADGE","image",0.075,-0.43,team_y));
+        layers.push(overlay_document_media_slot("scoreboard-away-badge","AWAY TEAM BADGE","image",0.075,0.43,team_y));
         layers.push(overlay_document_text("HOME TEAM",team_size,"#c4ccd7",-0.25,team_y,0.34));
         layers.push(overlay_document_text("AWAY TEAM",team_size,"#c4ccd7",0.25,team_y,0.34));
         layers.push(overlay_document_text("2",score_size,"#f5f2e9",-0.13,score_y,0.18));
@@ -1131,6 +1137,8 @@ fn statistics_overlay_layers(aspect:f64)->Vec<Value>{
     for (index,(x,y)) in centres.iter().enumerate(){
         layers.push(overlay_document_rect(&format!("Statistic panel {}",index+1),panel_w,panel_h,*x,*y,"#171d27ee"));
         layers.push(overlay_document_rect(&format!("Statistic accent {}",index+1),panel_w*0.78,0.008,*x,*y-accent_y,"#d8b56d"));
+        layers.push(overlay_document_media_slot(&format!("statistic-icon-{}",index+1),
+            &format!("{} ICON",labels[index]),"image",0.055,*x,*y-0.105));
         layers.push(overlay_document_text(values[index],value_size,"#f5f2e9",*x,*y+value_y,inner_w));
         layers.push(overlay_document_text(labels[index],label_size,"#d8b56d",*x,*y+label_y,inner_w));
     }
@@ -1157,6 +1165,8 @@ fn story_panel_overlay_layers(aspect:f64)->Vec<Value>{
         }else{
             layers.push(overlay_document_rect(&format!("Story accent {}",index+1),0.008,panel_h*0.76,*x-panel_w*0.39,*y,"#d8b56d"));
         }
+        layers.push(overlay_document_media_slot(&format!("story-panel-{}-image",index+1),
+            &format!("STORY PANEL {} IMAGE",index+1),"image",if portrait{0.055}else{0.075},*x+panel_w*0.32,*y+0.01));
         layers.push(overlay_document_text(numbers[index],number_size,"#d8b56d",*x,*y+number_y,detail_w));
         layers.push(overlay_document_text(headings[index],title_size,"#f5f2e9",*x,*y+title_y,detail_w));
         layers.push(overlay_document_text("Replace with key event",detail_size,"#b7c0cd",*x,*y+detail_y,detail_w));
@@ -1176,11 +1186,12 @@ fn article_card_overlay_layers(aspect:f64)->Vec<Value>{
     vec![
         overlay_document_rect("Article paper",width,height,0.0,0.0,"#eee8d9"),
         overlay_document_rect("Article top rule",width*0.86,0.009,0.0,-height*0.40,"#c69c52"),
-        overlay_document_text("ARCHIVE / NEWS",0.025,"#7d6a4a",0.0,category_y,width*0.82),
-        overlay_document_text("THE STORY BEHIND THE MOMENT",headline_size,"#181818",0.0,headline_y,width*0.82),
-        overlay_document_text("Replace with a verified article excerpt.",body_size,"#393832",0.0,body_y,width*0.82),
-        overlay_document_rect("Article divider",width*0.82,0.003,0.0,rule_y,"#c8bda8"),
-        overlay_document_text("PUBLICATION • DATE",0.023,"#7d6a4a",0.0,source_y,width*0.82),
+        overlay_document_media_slot("article-card-image","ARTICLE IMAGE","image",0.13,width*0.29,0.01),
+        overlay_document_text("ARCHIVE / NEWS",0.025,"#7d6a4a",-width*0.13,category_y,width*0.50),
+        overlay_document_text("THE STORY BEHIND THE MOMENT",headline_size,"#181818",-width*0.13,headline_y,width*0.50),
+        overlay_document_text("Replace with a verified article excerpt.",body_size,"#393832",-width*0.13,body_y,width*0.50),
+        overlay_document_rect("Article divider",width*0.50,0.003,-width*0.13,rule_y,"#c8bda8"),
+        overlay_document_text("PUBLICATION • DATE",0.023,"#7d6a4a",-width*0.13,source_y,width*0.50),
     ]
 }
 fn quote_card_overlay_layers(aspect:f64)->Vec<Value>{
@@ -1195,11 +1206,12 @@ fn quote_card_overlay_layers(aspect:f64)->Vec<Value>{
     };
     vec![
         overlay_document_rect("Quote card",width,height,0.0,0.02,"#111923f2"),
-        overlay_document_text("“",0.15,"#d8b56d",-width*0.37,-height*0.29,0.20),
-        overlay_document_text("Replace with a verified quotation.",quote_size,"#f5f2e9",0.0,quote_y,width*0.82),
-        overlay_document_rect("Quote divider",width*0.72,0.005,0.0,height*0.23,"#d8b56d"),
-        overlay_document_text("SPEAKER NAME",0.028,"#d8b56d",0.0,attribution_y,width*0.78),
-        overlay_document_text("SOURCE / DATE",0.021,"#aeb8c7",0.0,source_y,width*0.78),
+        overlay_document_media_slot("quote-speaker-portrait","SPEAKER PORTRAIT","image",0.12,width*0.30,0.0),
+        overlay_document_text("“",0.15,"#d8b56d",-width*0.34,-height*0.29,0.20),
+        overlay_document_text("Replace with a verified quotation.",quote_size,"#f5f2e9",-width*0.12,quote_y,width*0.55),
+        overlay_document_rect("Quote divider",width*0.55,0.005,-width*0.12,height*0.23,"#d8b56d"),
+        overlay_document_text("SPEAKER NAME",0.028,"#d8b56d",-width*0.12,attribution_y,width*0.55),
+        overlay_document_text("SOURCE / DATE",0.021,"#aeb8c7",-width*0.12,source_y,width*0.55),
     ]
 }
 
@@ -1208,9 +1220,10 @@ fn highlighted_text_overlay_layers(aspect:f64)->Vec<Value>{
     let (width,height,text_size,detail_y)=if portrait{(0.84,0.25,0.052,0.095)}else{(0.78,0.22,0.055,0.085)};
     vec![
         overlay_document_rect("Highlight panel",width,height,0.0,0.0,"#e8c64d"),
-        overlay_document_text("KEY FACT",0.024,"#302817",0.0,-0.075,width*0.82),
-        overlay_document_text("Replace with verified detail",text_size,"#171717",0.0,0.005,width*0.84),
-        overlay_document_text("SOURCE / DATE",0.020,"#5e4d2d",0.0,detail_y,width*0.82),
+        overlay_document_media_slot("highlight-fact-image","KEY FACT IMAGE","image",0.11,width*0.31,0.0),
+        overlay_document_text("KEY FACT",0.024,"#302817",-width*0.12,-0.075,width*0.56),
+        overlay_document_text("Replace with verified detail",text_size,"#171717",-width*0.12,0.005,width*0.56),
+        overlay_document_text("SOURCE / DATE",0.020,"#5e4d2d",-width*0.12,detail_y,width*0.56),
     ]
 }
 fn strike_through_overlay_layers(aspect:f64)->Vec<Value>{
@@ -1218,9 +1231,10 @@ fn strike_through_overlay_layers(aspect:f64)->Vec<Value>{
     let (width,height,text_size,line_y,detail_y)=if portrait{(0.86,0.28,0.052,0.005,0.105)}else{(0.78,0.24,0.056,0.0,0.09)};
     vec![
         overlay_document_rect("Disputed claim panel",width,height,0.0,0.0,"#171d27ee"),
-        overlay_document_text("DISPUTED CLAIM",text_size,"#f5f2e9",0.0,-0.035,width*0.84),
-        overlay_document_rect("Strike-through line",width*0.72,0.009,0.0,line_y,"#d64b4b"),
-        overlay_document_text("CHECK THE SOURCE",0.022,"#d8b56d",0.0,detail_y,width*0.80),
+        overlay_document_media_slot("disputed-claim-source-image","SOURCE IMAGE","image",0.11,width*0.31,0.0),
+        overlay_document_text("DISPUTED CLAIM",text_size,"#f5f2e9",-width*0.12,-0.035,width*0.56),
+        overlay_document_rect("Strike-through line",width*0.50,0.009,-width*0.12,line_y,"#d64b4b"),
+        overlay_document_text("CHECK THE SOURCE",0.022,"#d8b56d",-width*0.12,detail_y,width*0.56),
     ]
 }
 fn framed_footage_overlay_layers(aspect:f64)->Vec<Value>{
@@ -1229,6 +1243,7 @@ fn framed_footage_overlay_layers(aspect:f64)->Vec<Value>{
     let (width,height,caption_y,caption_w)=if portrait{(0.88,0.78,0.34,0.78)}
         else if square{(0.88,0.80,0.34,0.78)}else{(0.92,0.78,0.34,0.82)};
     vec![
+        overlay_document_media_slot("framed-footage-video","FRAMED FOOTAGE VIDEO","video",0.82,0.0,0.0),
         json!({"kind":"shape","name":"Footage frame","shape":"square","width":width,"height":height,
             "fill":"","stroke":"#f5f2e9","strokeWidth":0.005,"cornerRadius":0.012}),
         overlay_document_rect("Footage caption strip",caption_w,0.085,0.0,caption_y,"#111923e8"),
@@ -1288,6 +1303,9 @@ fn news_headline_overlay_layers(aspect:f64)->Vec<Value>{
     ]
 }
 
+fn overlay_document_media_slot(id:&str,label:&str,kind:&str,scale:f64,x:f64,y:f64)->Value{
+    json!({"kind":kind,"slot":{"id":id,"label":label},"scale":scale,"offsetX":x,"offsetY":y,"opacity":1.0})
+}
 fn overlay_template_parameters(layers:&[Value])->Vec<Value>{
     layers.iter().enumerate().filter_map(|(index,layer)|{
         let fields:Vec<&str>=match layer["kind"].as_str()?{
