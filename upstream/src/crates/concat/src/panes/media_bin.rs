@@ -389,6 +389,7 @@ impl MediaBin {
         if needle.is_empty() { return true; }
         let provenance = item.provenance.as_ref();
         let supplied = provenance.and_then(|record| record.supplied.as_ref());
+        let imported_at = provenance.map(|record| record.recorded.imported_at_unix_ms.to_string());
         [
             Some(item.id.as_str()),
             Some(item.name.as_str()),
@@ -396,6 +397,7 @@ impl MediaBin {
             provenance.map(|record| record.recorded.source_path.as_str()),
             provenance.map(|record| record.recorded.original_filename.as_str()),
             provenance.map(|record| record.recorded.content_sha256.as_str()),
+            imported_at.as_deref(),
             supplied.and_then(|claims| claims.source_uri.as_deref()),
             supplied.and_then(|claims| claims.capture_time.as_deref()),
         ]
@@ -611,6 +613,7 @@ mod tests {
             "/imports/football",
             "archive.example",
             "2026-12-12T04:00",
+            "1797055200000",
             hash_query.as_str(),
         ] {
             bin.query = query.to_owned();
