@@ -5,6 +5,8 @@ use serde_json::{Value,json};
 use std::{collections::BTreeMap,fs,io::Write,path::Path};
 const FILE:&str="overlay-library-v1.json";
 const LIMIT:usize=100;
+const COLLECTION_LIMIT:usize=50;
+const COLLECTION_MEMBER_LIMIT:usize=256;
 const MAX:usize=4*1024*1024;
 fn invalid(s:&str)->ApiError{ApiError::invalid(s)}
 fn fail(e:impl std::fmt::Display)->ApiError{ApiError::failed(e.to_string())}
@@ -14,6 +16,8 @@ pub struct Library{
     pub favourites:Vec<String>,
     /// User-authored tags keyed by stable library IDs (PNG IDs use the png: prefix).
     pub asset_tags:BTreeMap<String,Vec<String>>,
+    /// Reusable named asset collections keyed by their user-facing name.
+    pub collections:BTreeMap<String,Vec<String>>,
 }
 fn name(s:&str)->Result<&str,ApiError>{
     let s=s.trim();if s.is_empty()||s.chars().count()>80||s.chars().any(char::is_control){return Err(invalid("Invalid overlay preset name"));}Ok(s)
@@ -48,19 +52,23 @@ pub fn load(config:&Path)->Result<Library,ApiError>{
             templates:serde_json::from_value(raw.get("templates").cloned().unwrap_or_else(||json!({}))).map_err(fail)?,
             favourites:serde_json::from_value(raw.get("favourites").cloned().unwrap_or_else(||json!([]))).map_err(fail)?,
             asset_tags:serde_json::from_value(raw.get("assetTags").cloned().unwrap_or_else(||json!({}))).map_err(fail)?,
+            collections:serde_json::from_value(raw.get("assetCollections").cloned().unwrap_or_else(||json!({}))).map_err(fail)?,
         };
-        if lib.templates.len()>LIMIT{return Err(invalid("Too many overlay presets"));}ensure_template_ids(&mut lib);return Ok(lib);
+        if lib.templates.len()>LIMIT{return Err(invalid("Too many overlay presets"));}
+        validate_collections(&mut lib)?;
+        ensure_template_ids(&mut lib);return Ok(lib);
     }
     let old=read_json(&config.join("settings.json"))?.unwrap_or_default();
     let templates=if old["overlayPresets"].is_object(){serde_json::from_value(old["overlayPresets"].clone()).map_err(fail)?}else{BTreeMap::new()};
     let favourites=if old["overlayFavourites"].is_array(){serde_json::from_value(old["overlayFavourites"].clone()).map_err(fail)?}else{Vec::new()};
-    let mut lib=Library{templates,favourites,asset_tags:BTreeMap::new()};ensure_template_ids(&mut lib);Ok(lib)
+    let mut lib=Library{templates,favourites,asset_tags:BTreeMap::new(),collections:BTreeMap::new()};
+    validate_collections(&mut lib)?;ensure_template_ids(&mut lib);Ok(lib)
 }
 // Hold an OS advisory lock for the whole read/modify/write transaction.
 // The lock file is persistent: removing it would race with other processes.
 // The operating system releases the lock on process exit, including crashes.
 fn persist(config:&Path,lib:&Library)->Result<(),ApiError>{
-    let bytes=serde_json::to_vec_pretty(&json!({"templates":&lib.templates,"favourites":&lib.favourites,"assetTags":&lib.asset_tags})).map_err(fail)?;
+    let bytes=serde_json::to_vec_pretty(&json!({"templates":&lib.templates,"favourites":&lib.favourites,"assetTags":&lib.asset_tags,"assetCollections":&lib.collections})).map_err(fail)?;
     if bytes.len()>MAX{return Err(invalid("Overlay preset library exceeds size limit"));}
     let tmp=config.join(format!(".overlay-library-{}-{}.tmp",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(fail)?.as_nanos()));
     let result=(||->std::io::Result<()>{
@@ -206,6 +214,40 @@ pub fn edit(config:&Path,spec:&Value,recipe:Option<Value>)->Result<Value,ApiErro
             if tags.is_empty(){lib.asset_tags.remove(id);}else{lib.asset_tags.insert(id.to_owned(),tags);}
             result=id.to_owned();
         },
+        "collection_create"=>{
+            let n=collection_name(spec["name"].as_str().unwrap_or(""))?;
+            if lib.collections.keys().any(|existing|existing.eq_ignore_ascii_case(n)){return Err(invalid("An asset collection with that name already exists"));}
+            if lib.collections.len()>=COLLECTION_LIMIT{return Err(invalid("Asset collection library is full"));}
+            lib.collections.insert(n.to_owned(),Vec::new());result=format!("collection:{n}");
+        },
+        "collection_add"=>{
+            let key=collection_key(id)?;
+            let asset=spec["assetId"].as_str().filter(|v|!v.trim().is_empty()&&v.len()<=128&&!v.chars().any(char::is_control)).ok_or_else(||invalid("Specify one valid assetId"))?;
+            if !asset_known(&config,&lib,asset)?{return Err(invalid("Choose an existing overlay preset or PNG asset"));}
+            let members=lib.collections.get_mut(key).ok_or_else(||invalid("Asset collection no longer exists"))?;
+            if !members.iter().any(|saved|saved==asset){
+                if members.len()>=COLLECTION_MEMBER_LIMIT{return Err(invalid("Asset collection is full"));}
+                members.push(asset.to_owned());
+            }
+            result=format!("collection:{key}");
+        },
+        "collection_remove"=>{
+            let key=collection_key(id)?;
+            let asset=spec["assetId"].as_str().filter(|v|!v.trim().is_empty()&&v.len()<=128&&!v.chars().any(char::is_control)).ok_or_else(||invalid("Specify one valid assetId"))?;
+            let members=lib.collections.get_mut(key).ok_or_else(||invalid("Asset collection no longer exists"))?;
+            members.retain(|saved|saved!=asset);result=format!("collection:{key}");
+        },
+        "collection_rename"=>{
+            let old=collection_key(id)?;let n=collection_name(spec["name"].as_str().unwrap_or(""))?;
+            if lib.collections.keys().any(|existing|existing!=old&&existing.eq_ignore_ascii_case(n)){return Err(invalid("An asset collection with that name already exists"));}
+            let members=lib.collections.remove(old).ok_or_else(||invalid("Asset collection no longer exists"))?;
+            lib.collections.insert(n.to_owned(),members);result=format!("collection:{n}");
+        },
+        "collection_delete"=>{
+            let old=collection_key(id)?;
+            lib.collections.remove(old).ok_or_else(||invalid("Asset collection no longer exists"))?;
+            result=format!("collection:{old}");
+        },
         _=>return Err(invalid("Unknown overlay library action")),
     }
     persist(&config,&lib)?;
@@ -316,6 +358,44 @@ fn validated_tags(value:&Value)->Result<Vec<String>,ApiError>{
     }
     Ok(tags)
 }
+/// Collection names are user-facing labels, never paths or executable identifiers.
+fn collection_name(value:&str)->Result<&str,ApiError>{
+    let value=value.trim();
+    if value.is_empty()||value.chars().count()>80||value.chars().any(char::is_control){return Err(invalid("Collection names must be 1 to 80 printable characters"));}
+    Ok(value)
+}
+fn collection_key(id:&str)->Result<&str,ApiError>{
+    let key=id.strip_prefix("collection:").ok_or_else(||invalid("Choose an existing asset collection"))?;
+    collection_name(key)
+}
+fn validate_collections(lib:&mut Library)->Result<(),ApiError>{
+    if lib.collections.len()>COLLECTION_LIMIT{return Err(invalid("Too many asset collections"));}
+    let mut normalized=BTreeMap::new();let mut names=std::collections::BTreeSet::new();
+    for (raw_name,mut members) in std::mem::take(&mut lib.collections){
+        let name=collection_name(&raw_name)?;
+        if name!=raw_name.as_str(){return Err(invalid("Stored asset collection name is not normalized"));}
+        if !names.insert(name.to_lowercase()){return Err(invalid("Duplicate asset collection names"));}
+        if members.len()>COLLECTION_MEMBER_LIMIT{return Err(invalid("Asset collection has too many members"));}
+        let mut seen=std::collections::BTreeSet::new();
+        for id in &members{if id.trim().is_empty()||id.len()>128||id.chars().any(char::is_control){return Err(invalid("Stored asset collection contains an invalid asset ID"));}}
+        members.retain(|id|seen.insert(id.clone()));normalized.insert(name.to_owned(),members);
+    }
+    lib.collections=normalized;Ok(())
+}
+pub fn collection_catalogue(lib:&Library)->Vec<Value>{
+    lib.collections.iter().map(|(name,asset_ids)|json!({"id":format!("collection:{name}"),"name":name,"assetCount":asset_ids.len(),"assetIds":asset_ids})).collect()
+}
+pub fn filter_collection(rows:&mut Vec<Value>,lib:&Library,family:&str,selected:&str)->Result<(),ApiError>{
+    if !matches!(family,"overlay"|"overlay-asset"){return Err(invalid("Collections apply only to overlay and overlay-asset catalogues"));}
+    let key=selected.strip_prefix("collection:").unwrap_or(selected);let key=collection_name(key)?;
+    let members=lib.collections.get(key).ok_or_else(||invalid("Asset collection not found"))?;
+    rows.retain(|row|{
+        let Some(raw_id)=row["id"].as_str() else{return false;};
+        let id=if family=="overlay-asset"{format!("png:{raw_id}")}else{raw_id.to_owned()};
+        members.iter().any(|member|member==&id)
+    });
+    Ok(())
+}
 fn asset_known(config:&Path,lib:&Library,id:&str)->Result<bool,ApiError>{
     if id.len()>128||id.is_empty(){return Ok(false);}
     if let Some(asset)=id.strip_prefix("png:"){
@@ -366,5 +446,36 @@ mod tag_tests{
         decorate_catalogue(&mut rows,&lib,"png:");
         assert_eq!(rows[0]["tags"],json!(["paper","editorial","Documentary"]));
         assert_eq!(rows[0]["userTags"],json!(["Documentary","paper"]));
+    }
+}
+
+
+#[cfg(test)]
+mod collection_tests{
+    use super::*;
+    #[test]
+    fn named_collections_are_duplicate_safe_persistent_and_renamable(){
+        let dir=tempfile::tempdir().unwrap();
+        let made=edit(dir.path(),&json!({"mode":"collection_create","name":"Documentary Pack","confirm":true}),None).unwrap();
+        assert_eq!(made["id"],"collection:Documentary Pack");
+        let add=json!({"mode":"collection_add","id":"collection:Documentary Pack","assetId":"png:torn-paper","confirm":true});
+        edit(dir.path(),&add,None).unwrap();edit(dir.path(),&add,None).unwrap();
+        let lib=load(dir.path()).unwrap();assert_eq!(lib.collections["Documentary Pack"],vec!["png:torn-paper"]);
+        let mut rows=vec![json!({"id":"torn-paper"}),json!({"id":"masking-tape"})];
+        filter_collection(&mut rows,&lib,"overlay-asset","Documentary Pack").unwrap();assert_eq!(rows.len(),1);assert_eq!(rows[0]["id"],"torn-paper");
+        let rename=json!({"mode":"collection_rename","id":"collection:Documentary Pack","name":"Film Pack","confirm":true});
+        assert_eq!(edit(dir.path(),&rename,None).unwrap()["id"],"collection:Film Pack");
+        assert_eq!(load(dir.path()).unwrap().collections["Film Pack"],vec!["png:torn-paper"]);
+        edit(dir.path(),&json!({"mode":"collection_remove","id":"collection:Film Pack","assetId":"png:torn-paper","confirm":true}),None).unwrap();
+        assert!(load(dir.path()).unwrap().collections["Film Pack"].is_empty());
+        edit(dir.path(),&json!({"mode":"collection_delete","id":"collection:Film Pack","confirm":true}),None).unwrap();
+        assert!(load(dir.path()).unwrap().collections.is_empty());
+    }
+    #[test]
+    fn collection_names_are_bounded_and_case_insensitively_unique(){
+        let dir=tempfile::tempdir().unwrap();
+        assert!(edit(dir.path(),&json!({"mode":"collection_create","name":" ","confirm":true}),None).is_err());
+        edit(dir.path(),&json!({"mode":"collection_create","name":"Editorial","confirm":true}),None).unwrap();
+        assert!(edit(dir.path(),&json!({"mode":"collection_create","name":"editorial","confirm":true}),None).is_err());
     }
 }

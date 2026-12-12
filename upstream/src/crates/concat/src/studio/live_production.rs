@@ -203,7 +203,7 @@ impl Studio {
     fn live_preset_catalogue(&self, args: &Value) -> Result<Reply, ApiError> {
         use serde_json::json;
         let fields = args.as_object().ok_or_else(|| invalid("Catalogue arguments must be an object"))?;
-        if fields.keys().any(|k| !matches!(k.as_str(), "path"|"family"|"query"|"offset"|"limit"|"includeSettings")) {
+        if fields.keys().any(|k| !matches!(k.as_str(), "path"|"family"|"query"|"collection"|"offset"|"limit"|"includeSettings")) {
             return Err(invalid("Unknown catalogue argument"));
         }
         let settings = match args.get("includeSettings") {
@@ -311,10 +311,17 @@ impl Studio {
             },
             _ => return Err(invalid("Unknown preset family")),
         }
+        let mut collections=Vec::new();
         if matches!(family,"overlay"|"overlay-asset"){
             let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config)?;
             concat_mcp::production::overlay_library::decorate_catalogue(&mut entries,&lib,
                 if family=="overlay-asset"{"png:"}else{""});
+            collections=concat_mcp::production::overlay_library::collection_catalogue(&lib);
+            if let Some(selected)=args["collection"].as_str(){
+                concat_mcp::production::overlay_library::filter_collection(&mut entries,&lib,family,selected)?;
+            }
+        }else if args.get("collection").is_some(){
+            return Err(invalid("Collections apply only to overlay and overlay-asset catalogues"));
         }
         // Match Headless MCP: text-family favourites use the shared persisted
         // favourite IDs, including custom caption presets. Read only.
@@ -325,6 +332,7 @@ impl Studio {
             }
         }
         let mut page = catalogue_page(entries,args)?;
+        page["collections"]=json!(collections);
         page["capability"] = concat_mcp::capabilities::catalogue_family_report("live",family);
         page["gpuBulkFormatReady"] = json!(self.timeline().video == model::VideoSettings::default());
         page["note"] = json!("Native catalogue discovery only. Individual target eligibility and authored protections still apply. Parameter metadata does not imply MCP override support.");
@@ -772,7 +780,7 @@ impl Studio {
         }
         if action=="overlay_preset_library"{
             if self.production_transaction{return Err(refused("Edit overlay library outside production batches"));}
-            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"name"|"groupId"|"typography"|"favorite"|"tags"|"confirm"|"expectedRevision")){return Err(invalid("Unknown overlay library field"));}
+            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"name"|"groupId"|"typography"|"favorite"|"tags"|"assetId"|"confirm"|"expectedRevision")){return Err(invalid("Unknown overlay library field"));}
             if spec["confirm"]!=true{return Err(invalid("Confirm overlay library change"));}
             self.flush_commit();
             let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
