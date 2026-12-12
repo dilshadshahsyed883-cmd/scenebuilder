@@ -82,6 +82,8 @@ export global Editor {
     /// bin at a file it just made; the sidebar reports a pick through
     /// `media-filter-changed` and reads the answer back from here.
     in-out property <MediaFilter> media-filter;
+    /// The current Media Bin search query, shared by every Media pane.
+    in-out property <string> media-query;
     /// Bumped when the library should turn to its Media page: a file the
     /// editor made and put in the bin, selected, is there to be seen.
     in-out property <int> media-jump-token;
@@ -186,6 +188,7 @@ export global Editor {
 
     callback import-media();
     callback media-filter-changed(filter: MediaFilter);
+    callback media-search-changed(query: string);
     callback media-sort-changed(index: int);
     callback media-select(id: int, additive: bool, range: bool);
     callback media-select-all();
