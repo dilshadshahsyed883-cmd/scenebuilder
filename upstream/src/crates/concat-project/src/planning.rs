@@ -573,9 +573,7 @@ pub fn generate_with_intro_pool(
                     && profile.max_images > 0
                     && image_run >= profile.max_images)
             {
-                return Err(
-                    "Pinned shot exceeds its source repeat limit or a run limit".into(),
-                );
+                return Err("Pinned shot exceeds its source repeat limit or a run limit".into());
             }
             plan.shots.push(Placement {
                 source: index,
@@ -814,8 +812,14 @@ mod tests {
     fn repeat_profile(limit: usize) -> Profile {
         let mut profile = Profile::default();
         profile.curve = vec![
-            Anchor { at: 0.0, video: 1.0 },
-            Anchor { at: 1.0, video: 1.0 },
+            Anchor {
+                at: 0.0,
+                video: 1.0,
+            },
+            Anchor {
+                at: 1.0,
+                video: 1.0,
+            },
         ];
         profile.image_seconds = [1.0, 1.0];
         profile.video_seconds = [1.0, 1.0];
@@ -962,7 +966,11 @@ mod tests {
             counts[shot.source] += 1;
         }
         assert!(counts.iter().all(|count| *count == 2));
-        assert!(plan.shots.windows(2).all(|pair| pair[0].source != pair[1].source));
+        assert!(
+            plan.shots
+                .windows(2)
+                .all(|pair| pair[0].source != pair[1].source)
+        );
     }
     #[test]
     fn repeat_limit_two_caps_each_source_at_three_total_uses() {
@@ -974,7 +982,11 @@ mod tests {
             counts[shot.source] += 1;
         }
         assert!(counts.iter().all(|count| *count == 3));
-        assert!(plan.shots.windows(2).all(|pair| pair[0].source != pair[1].source));
+        assert!(
+            plan.shots
+                .windows(2)
+                .all(|pair| pair[0].source != pair[1].source)
+        );
         assert!(generate(&pool, 10_000_000, &profile).is_err());
     }
     #[test]

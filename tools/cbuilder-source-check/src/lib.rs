@@ -43,3 +43,6 @@ pub mod transition_duration;
 
 #[path = "../../../upstream/src/crates/concat/src/c_builder_headless.rs"]
 pub mod c_builder_headless;
+
+#[path = "../../../upstream/src/crates/concat/src/c_builder_timeline.rs"]
+pub mod c_builder_timeline;
