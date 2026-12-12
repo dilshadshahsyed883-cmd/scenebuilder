@@ -1477,6 +1477,66 @@ fn media_item(asset: &Asset, id: String) -> MediaItem {
         has_audio: asset.has_audio, ..MediaItem::default()
     }
 }
+/// Write a fully authored native Concat document without invoking the keyword shot planner.
+pub fn write_native_document_with_sidecars<F>(
+    document: &serde_json::Value,
+    parent: &Path,
+    name: &str,
+    sidecars: F,
+) -> Result<PathBuf, String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
+    let project = doc::from_document(document)
+        .ok_or_else(|| doc::document_read_error(document))?;
+    let active = project.active();
+    let normalized = doc::to_document(&DocumentSettings {
+        name: name.to_owned(),
+        width: active.video.width,
+        height: active.video.height,
+        rate_num: active.video.rate_num,
+        rate_den: active.video.rate_den,
+    }, &project);
+    if doc::from_document(&normalized).is_none() {
+        return Err("AI-authored project failed Concat round-trip verification".into());
+    }
+
+    let base_name = concat_project::naming::basename(name);
+    let mut chosen = None;
+    for number in 1..10_000 {
+        let folder_name = concat_project::naming::numbered(&base_name, number);
+        let root = parent.join(&folder_name);
+        match fs::create_dir(&root) {
+            Ok(()) => { chosen = Some((root, folder_name)); break; }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("Could not create project directory: {error}")),
+        }
+    }
+    let (root, folder_name) = chosen.ok_or("Too many project name collisions")?;
+    let outcome = (|| -> Result<(), String> {
+        let document = doc::to_document(&DocumentSettings {
+            name: folder_name,
+            width: active.video.width,
+            height: active.video.height,
+            rate_num: active.video.rate_num,
+            rate_den: active.video.rate_den,
+        }, &project);
+        let pending = root.join("concat.json.pending");
+        let bytes = serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())?;
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&pending)
+            .map_err(|error| error.to_string())?;
+        file.write_all(&bytes).and_then(|_| file.sync_all()).map_err(|error| error.to_string())?;
+        sidecars(&root)?;
+        fs::rename(&pending, root.join("concat.json")).map_err(|error| error.to_string())?;
+        Ok(())
+    })();
+    if outcome.is_err() {
+        let _ = fs::remove_dir_all(&root);
+    }
+    outcome.map(|()| root)
+}
+
 pub fn write_native(shots: &[Shot], narration: &Path, duration: f64,
     parent: &Path, name: &str) -> Result<PathBuf, String> {
     write_native_with_profile(shots,narration,duration,parent,name,None)

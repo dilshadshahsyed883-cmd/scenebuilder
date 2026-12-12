@@ -179,6 +179,16 @@ pub enum Request {
         /// The file.
         path: String,
     },
+    /// Returns a thumbnail for an image or a sampled contact sheet for a video.
+    #[serde(rename = "media.filmstrip")]
+    MediaFilmstrip {
+        /// The image or video file.
+        path: String,
+        /// Frames across the video; ignored for still images.
+        count: u32,
+        /// Filmstrip height in pixels.
+        height: u32,
+    },
     /// Probes a file and adds it to a project's bin: what dropping a file
     /// on the window does. A path already in the bin is a no-op.
     #[serde(rename = "media.import")]

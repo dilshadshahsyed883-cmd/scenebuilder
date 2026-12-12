@@ -218,7 +218,7 @@ impl ProjectPackage {
         let narration=cb::direct_child_dir_case_insensitive(&root,"Narration")?.ok_or("Project folder is missing Narration/")?;
         let name=root.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let mut package=Self::empty(Some(root.clone()),name);
-        let manifest=match selected_manifest {Some(path)=>Some(path.canonicalize().map_err(|e|e.to_string())?),None=>unique(files(&root)?.into_iter().filter(|p|extension(p)=="json"&&!matches!(p.file_name().unwrap_or_default().to_str(),Some("concat.json"|"planning-profile.json"))&&!p.file_name().unwrap_or_default().to_string_lossy().starts_with("narration.")).collect(),"root project JSON files")?};
+        let manifest=match selected_manifest {Some(path)=>Some(path.canonicalize().map_err(|e|e.to_string())?),None=>unique(files(&root)?.into_iter().filter(|p|extension(p)=="json"&&!matches!(p.file_name().unwrap_or_default().to_str(),Some("concat.json"|"planning-profile.json"|"timeline-plan.json"))&&!p.file_name().unwrap_or_default().to_string_lossy().starts_with("narration.")).collect(),"root project JSON files")?};
         if manifest.as_ref().is_some_and(|path|path.parent()!=Some(root.as_path())){return Err("Main project JSON must be in the project root".into());}
         let value=manifest.as_ref().map(|path|read_json(path).map(|r|r.0)).transpose()?;
         if let Some(path)=manifest.as_ref(){package.remember(path,true)?;package.manifest=Some(path.clone());}

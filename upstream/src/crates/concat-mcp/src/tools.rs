@@ -69,6 +69,8 @@ pub enum Action {
     PreviewFrame,
     /// Bounded, ordered native composited frame samples.
     PreviewFrames,
+    /// Visual thumbnails/contact sheets for source media, without opening a project.
+    MediaVisualPreviews,
     /// Status and retained partial images for an asynchronous preview job.
     PreviewFramesStatus,
 }
@@ -390,8 +392,8 @@ pub fn catalogue() -> Vec<Tool> {
         Tool { name: "project_home_list", title: "List Home projects", description: "Live read-only: list Home project cards and configured creation folder; bounded page, no disk search. Requires Home.", read_only: true, destructive: false, idempotent: true, action: Action::Production("project_home_list") },
         Tool { name: "project_home_open", title: "Open Home project", description: "Live edit grant: open an exact Home card path after user approval (confirm:true). Refuses if another project is open.", read_only: false, destructive: false, idempotent: false, action: Action::Production("project_home_open") },
         Tool { name: "project_home_create", title: "Create Home project", description: "Live edit grant: create and open a new project in the configured Home folder with user approval. Default 1080p/30 fps; never overwrite.", read_only: false, destructive: false, idempotent: false, action: Action::Production("project_home_create") },
-        Tool { name: "c_builder_headless_inspect", title: "Inspect shared C Builder folders", description: "Headless only (concat --mcp headless). Discover Desktop/Scene builder, match MP3/JSON, or inspect projectFolder with root timeline instructions, section audios/transcripts and local supporting/intro/music folders. Read opening narration, music source/default settings and paged video-only intro inventory. Choose relevant IDs and contextual intro seconds.", read_only: true, destructive: false, idempotent: true, action: Action::Production("c_builder_headless_inspect") },
-        Tool { name: "c_builder_headless_generate", title: "Generate shared C Builder project", description: "Headless only. Use inspected revision, selected intro video IDs and contextual intro seconds (0 or empty IDs disables intro). Optional musicSettings controls enable/disable and normal/supporting gains in 0..1; omission uses enabled/15%/5%. Reuse native planner, save a collision-safe Desktop/Scene builder/Zip and Project Folder project, then journal-move consumed visual files into the respective used/project folders and update project references; report any incomplete archival.", read_only: false, destructive: false, idempotent: false, action: Action::Production("c_builder_headless_generate") },
+        Tool { name: "c_builder_headless_inspect", title: "Inspect shared C Builder folders", description: "Headless only. Inspect a story or project package and return paged narration segments plus a complete image/video/audio inventory with stable asset IDs and a native Concat timelineTemplate. Use media_visual_previews in batches of up to 8 exact inventory paths before authoring the complete timelinePlan. The legacy intro-video list remains available separately.", read_only: true, destructive: false, idempotent: true, action: Action::Production("c_builder_headless_inspect") },
+        Tool { name: "c_builder_headless_generate", title: "Generate shared C Builder project", description: "Headless only. Supply the inspected revision and confirm:true. With timelinePlan, strictly validate and import the complete ChatGPT-authored native Concat timeline, bypassing the keyword planner. Without timelinePlan, retain the legacy keyword planner. Saves a collision-safe native project, journals eligible used-media archival, records timeline-plan.json, and never exports.", read_only: false, destructive: false, idempotent: false, action: Action::Production("c_builder_headless_generate") },
         Tool { name: "c_builder_status", title: "C Builder Home status", description: "Live only, C Builder Home must be open without an editor project. Read configured inventory, profile, narration, musicSettings, musicSource, revision and generation status. Music settings and source changes invalidate the revision.", read_only: true, destructive: false, idempotent: true, action: Action::Production("c_builder_status") },
         Tool { name: "c_builder_plan", title: "Configure C Builder", description: "Live C Builder Home only. Save a complete validated native planning profile against builderRevision; preserves manual keyword selections and does not generate a project.", read_only: false, destructive: true, idempotent: false, action: Action::Production("c_builder_plan") },
         Tool { name: "c_builder_preview", title: "Preview or reroll C Builder plan", description: "Live C Builder Home only. Build the same native shot plan used by GUI generation, including narration alignment and Supporting clips. mode=preview reuses a matching plan; mode=reroll creates and saves a new seed. Poll c_builder_status for previewReady and previewSummary.", read_only: false, destructive: true, idempotent: false, action: Action::Production("c_builder_preview") },
@@ -678,6 +680,15 @@ pub fn catalogue() -> Vec<Tool> {
             destructive: false,
             idempotent: false,
             action: Action::PreviewFrames,
+        },
+        Tool {
+            name: "media_visual_previews",
+            title: "Preview source media",
+            description: "Live and Headless. Returns one thumbnail for each still image and a sampled contact sheet for each video, without opening or changing a project. Up to 8 exact paths per call; use paths from the C Builder media inventory. Read-only.",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            action: Action::MediaVisualPreviews,
         },
         method(
             "preview_frames_start",
@@ -1051,6 +1062,16 @@ fn input_schema(schemas: &Schemas, tool: &Tool) -> Option<Value> {
                 "concurrency": {"type":"integer","minimum":1,"maximum":2,"default":2,"description":"Maximum simultaneous frame workers for this batch. The shared manager serializes batches and caps total workers at two to protect the live editor."}
             }, "required":["path","times"]
         })),
+        Action::MediaVisualPreviews => Some(json!({
+            "type":"object","additionalProperties":false,
+            "properties":{
+                "paths":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1,"maxLength":4096},
+                    "description":"Exact image/video paths returned by the C Builder media inventory."},
+                "framesPerVideo":{"type":"integer","minimum":2,"maximum":12,"default":6},
+                "height":{"type":"integer","minimum":64,"maximum":240,"default":160}
+            },
+            "required":["paths"]
+        })),
         Action::Mask => {
             let command = schemas.command("setClipMask")?;
             let mut mask = schemas.def("ClipMask")?;
@@ -1175,6 +1196,9 @@ fn run(tool: &Tool, arguments: Value, context: Context<'_>) -> Result<Outcome, A
         Action::PreviewFrame => preview(arguments, backend),
         Action::PreviewFrames => {
             preview_frames(arguments, backend, context.cancelled, context.progress)
+        }
+        Action::MediaVisualPreviews => {
+            media_visual_previews(arguments, backend, context.cancelled, context.progress)
         }
         Action::PreviewFramesStatus => {
             let result = backend.call(request("preview.frames.status", arguments)?)?;
@@ -1424,6 +1448,61 @@ fn preview(mut arguments: Value, backend: &mut dyn Backend) -> Result<Outcome, A
         ),
         is_error: false,
     })
+}
+
+const MEDIA_PREVIEW_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// Source-media thumbnails and filmstrips, read-only and independent of a project.
+fn media_visual_previews(
+    arguments: Value,
+    backend: &mut dyn Backend,
+    cancelled: &AtomicBool,
+    progress: Option<&dyn Fn(f64, f64, String)>,
+) -> Result<Outcome, ApiError> {
+    let fields = arguments.as_object().ok_or_else(|| ApiError::invalid("arguments must be an object"))?;
+    if fields.keys().any(|key| !matches!(key.as_str(), "paths" | "framesPerVideo" | "height")) {
+        return Err(ApiError::invalid("unknown media_visual_previews argument"));
+    }
+    let paths = fields.get("paths").and_then(Value::as_array)
+        .filter(|paths| !paths.is_empty() && paths.len() <= 8)
+        .ok_or_else(|| ApiError::invalid("paths must contain 1–8 media paths"))?;
+    let count = fields.get("framesPerVideo").and_then(Value::as_u64).unwrap_or(6);
+    let height = fields.get("height").and_then(Value::as_u64).unwrap_or(160);
+    if !(2..=12).contains(&count) || !(64..=240).contains(&height) {
+        return Err(ApiError::invalid("framesPerVideo must be 2–12 and height 64–240"));
+    }
+    let mut content = Vec::new();
+    let mut previews = Vec::new();
+    let mut bytes = 0usize;
+    for (index, value) in paths.iter().enumerate() {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(ApiError::new(ErrorCode::Cancelled, "Media preview cancelled"));
+        }
+        let path = value.as_str().filter(|path| !path.trim().is_empty())
+            .ok_or_else(|| ApiError::invalid("each path must be a nonempty string"))?;
+        if path.len() > 4096 || !std::path::Path::new(path).is_absolute() {
+            return Err(ApiError::invalid("each media preview path must be an absolute path of at most 4096 bytes"));
+        }
+        let result = backend.call(Request::MediaFilmstrip {
+            path: path.to_owned(),
+            count: count as u32,
+            height: height as u32,
+        })?;
+        let png = result.get("png").and_then(Value::as_str)
+            .ok_or_else(|| ApiError::failed("native media preview did not return an inline PNG"))?;
+        bytes = bytes.saturating_add(png.len());
+        if bytes > MEDIA_PREVIEW_MAX_BYTES {
+            return Err(ApiError::failed("media previews exceed the 16 MiB response budget; send fewer paths"));
+        }
+        previews.push(json!({"path":path,"width":result["width"],"height":result["height"]}));
+        content.push(json!({"type":"text","text":format!("Source media: {path}")}));
+        content.push(json!({"type":"image","data":png,"mimeType":"image/png"}));
+        if let Some(report) = progress {
+            report((index + 1) as f64, paths.len() as f64, format!("Previewed media {}", index + 1));
+        }
+    }
+    content.push(json!({"type":"text","text":format!("Previewed {} source assets.",previews.len())}));
+    Ok(Outcome { content, structured: Some(json!({"previews":previews,"complete":true})), is_error:false })
 }
 
 const SAMPLE_MAX_FRAMES: usize = 32;
