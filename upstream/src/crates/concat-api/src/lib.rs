@@ -546,7 +546,7 @@ impl Api {
                         }
                         let max_side = height.saturating_mul(2);
                         let width = if video.width >= video.height {
-                            max_side
+                            max_side & !1
                         } else {
                             ((f64::from(max_side) * f64::from(video.width) / f64::from(video.height)).round() as u32)
                                 .max(2) & !1

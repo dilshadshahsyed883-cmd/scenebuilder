@@ -232,13 +232,13 @@ pub fn validate(
         }
     }
 
-    let mut media_by_id = HashMap::new();
+    let mut media_ids = HashSet::new();
     let mut media_path_keys = HashSet::new();
     let mut used_asset_ids = BTreeSet::new();
     let mut narration_media = HashMap::<usize, String>::new();
 
     for media in &project.media {
-        if media.id.trim().is_empty() || media_by_id.insert(media.id.clone(), media).is_some() {
+        if media.id.trim().is_empty() || !media_ids.insert(media.id.clone()) {
             return Err("Native media IDs must be nonempty and unique".into());
         }
         let canonical = canonical_file(&media.path)?;
@@ -504,11 +504,15 @@ mod tests {
             has_audio: false,
             ..MediaItem::default()
         });
-        let mut voice = Clip::blank("voice-clip", "T3", ClipKind::Audio, "Narration", 0.0, 2.0);
+        let mut voice = Clip::blank("voice-clip", "T3", ClipKind::Audio, "Narration", 0.0, 1.0);
         voice.media_id = "voice-media".into();
+        let mut voice_second = Clip::blank("voice-clip-2", "T3", ClipKind::Audio, "Narration", 1.0, 1.0);
+        voice_second.media_id = "voice-media".into();
+        voice_second.source_start = 1.0;
         let mut still = Clip::blank("image-clip", "T1", ClipKind::Image, "Supporting image", 0.0, 3.0);
         still.media_id = "image-media".into();
         project.active_mut().clips.push(Arc::new(voice));
+        project.active_mut().clips.push(Arc::new(voice_second));
         project.active_mut().clips.push(Arc::new(still));
         let settings = DocumentSettings {
             name: "Fixture".into(), width: 1920, height: 1080, rate_num: 30, rate_den: 1,
@@ -529,12 +533,12 @@ mod tests {
     fn accepts_native_timeline_with_exact_inventory_and_complete_narration() {
         let (root, plan, inventory, narration) = fixture();
         let validated = validate(&plan, &"a".repeat(64), "Fixture", &inventory, &narration).unwrap();
-        assert_eq!(validated.clip_count, 2);
+        assert_eq!(validated.clip_count, 3);
         assert_eq!(validated.visual_clip_count, 1);
-        assert_eq!(validated.audio_clip_count, 1);
+        assert_eq!(validated.audio_clip_count, 2);
         assert_eq!(validated.duration_seconds, 3.0);
         assert_eq!(validated.used_asset_ids, vec![asset_id(&inventory[0])]);
-        assert_eq!(validated.narration_clip_ids, vec!["voice-clip".to_owned()]);
+        assert_eq!(validated.narration_clip_ids, vec!["voice-clip".to_owned(), "voice-clip-2".to_owned()]);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -546,17 +550,27 @@ mod tests {
             .unwrap_err().contains("different media inventory revision"));
 
         plan["source"]["builderRevision"] = Value::String("a".repeat(64));
-        plan["document"]["timelines"][0]["clips"][0]["duration"] = serde_json::json!(1.0);
-        plan["document"]["clips"][0]["duration"] = serde_json::json!(1.0);
+        plan["document"]["timelines"][0]["clips"][0]["duration"] = serde_json::json!(0.5);
+        plan["document"]["clips"][0]["duration"] = serde_json::json!(0.5);
         assert!(validate(&plan, &"a".repeat(64), "Fixture", &inventory, &narration)
-            .unwrap_err().contains("omits part of narration"));
+            .unwrap_err().contains("gap or duplicate range"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_narration_segments_with_different_timeline_offsets() {
+        let (root, mut plan, inventory, narration) = fixture();
+        plan["document"]["timelines"][0]["clips"][1]["start"] = serde_json::json!(1.25);
+        plan["document"]["clips"][1]["start"] = serde_json::json!(1.25);
+        assert!(validate(&plan, &"a".repeat(64), "Fixture", &inventory, &narration)
+            .unwrap_err().contains("only one constant pre-roll offset"));
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn rejects_media_changed_after_inspection() {
         let (root, plan, inventory, narration) = fixture();
-        fs::write(&root.join("supporting.jpg"), b"changed image").unwrap();
+        fs::write(&root.join("supporting.jpg"), b"changed image data").unwrap();
         assert!(validate(&plan, &"a".repeat(64), "Fixture", &inventory, &narration)
             .unwrap_err().contains("Media inventory changed since inspection"));
         fs::remove_dir_all(root).unwrap();

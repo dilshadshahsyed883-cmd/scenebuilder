@@ -1077,7 +1077,7 @@ pub fn schema(name: &str) -> Value {
             },"additionalProperties":false});
         }
         return json!({"type":"object","properties":{
-            "expectedRevision":{"type":"string","minLength":64,"maxLength":64},
+            "expectedRevision":{"type":"string","minLength":64,"maxLength":64,"pattern":"^[0-9a-f]{64}$"},
             "introSeconds":{"type":"integer","minimum":0,"default":0,"description":"Legacy keyword planner only; ignored when timelinePlan is supplied."},
             "introVideoIds":{"type":"array","maxItems":100,"items":{"type":"integer","minimum":0},"default":[],"description":"Legacy keyword planner only; ignored when timelinePlan is supplied."},
             "confirm":{"type":"boolean","enum":[true]},
@@ -1089,7 +1089,7 @@ pub fn schema(name: &str) -> Value {
                     "schema":{"const":"concat.cbuilder.timeline-plan"},
                     "version":{"const":1},
                     "source":{"type":"object","required":["builderRevision","assetIds"],"properties":{
-                        "builderRevision":{"type":"string","minLength":64,"maxLength":64},
+                        "builderRevision":{"type":"string","minLength":64,"maxLength":64,"pattern":"^[0-9a-f]{64}$"},
                         "assetIds":{"type":"array","maxItems":1000,"uniqueItems":true,"items":{"type":"string","pattern":"^asset-[0-9a-f]{24}$"},"description":"Exactly the non-narration inventory assets referenced by document.media; no unused IDs."},
                         "story":{"type":"string"}
                     },"additionalProperties":false},

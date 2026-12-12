@@ -1480,6 +1480,9 @@ fn media_visual_previews(
         }
         let path = value.as_str().filter(|path| !path.trim().is_empty())
             .ok_or_else(|| ApiError::invalid("each path must be a nonempty string"))?;
+        if path.len() > 4096 || !std::path::Path::new(path).is_absolute() {
+            return Err(ApiError::invalid("each media preview path must be an absolute path of at most 4096 bytes"));
+        }
         let result = backend.call(Request::MediaFilmstrip {
             path: path.to_owned(),
             count: count as u32,
