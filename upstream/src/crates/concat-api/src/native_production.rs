@@ -3229,8 +3229,8 @@ pub fn overlay_catalogue(settings: bool) -> Value {
         ("strike-through", "Strike-Through Claim"),
         ("framed-footage", "Framed Footage"),
     ];
-    json!(defs.iter().map(|(id,name)| {
-        let tags: &[&str] = match *id {
+    json!(defs.iter().map(|&(id,name)| {
+        let tags: &[&str] = match id {
             "newspaper" => &["editorial","quote","news","paper"],
             "lower-third" => &["broadcast","name","title"],
             "minimal-quote" => &["editorial","quote","text"],
@@ -4901,8 +4901,8 @@ pub fn overlay_png_metadata(bytes: &[u8]) -> Result<Value, ApiError> {
     let source_bit_depth = format!("{:?}", reader.info().bit_depth);
     let has_srgb_chunk = reader.info().srgb.is_some();
     let has_icc_profile = reader.info().icc_profile.is_some();
-    let has_gamma_chunk = reader.info().gamma.is_some();
-    let has_chromaticities_chunk = reader.info().chromaticities.is_some();
+    let has_gamma_chunk = reader.info().source_gamma.is_some();
+    let has_chromaticities_chunk = reader.info().source_chromaticities.is_some();
     let color_space = if has_srgb_chunk {
         "sRGB"
     } else if has_icc_profile {
@@ -5500,10 +5500,10 @@ pub fn materialize_portable_overlay_video(
         let source_text = source
             .to_str()
             .ok_or_else(|| invalid("Invalid overlay video path"))?;
-        let (destination, created) =
+        let copied =
             concat_host::media::copy_to_project(&project_root, source_text)
                 .map_err(ApiError::failed)?;
-        (destination, source, created, false)
+        (copied.path, source, copied.created_file, false)
     };
     let destination_text = match destination.to_str() {
         Some(path) => path,
