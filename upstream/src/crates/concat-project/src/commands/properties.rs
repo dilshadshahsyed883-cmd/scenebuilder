@@ -507,6 +507,12 @@ pub(super) fn apply(
             let scale=clip_snapshot.framing_scale(framing,media,frame,at).ok_or_else(||CommandError::UnsafeEdit {
                 reason:"The source dimensions or crop geometry cannot be framed safely".into()
             })?;
+            let crop=clip_snapshot.crop.unwrap_or_default().tidy();
+            let picture=(
+                f64::from(media_width)*(1.0-crop.left-crop.right),
+                f64::from(media_height)*(1.0-crop.top-crop.bottom),
+            );
+            let rotation=clip_snapshot.value_at(KeyProperty::Rotation,at);
             let has_focal=focal_x.is_some()||focal_y.is_some();
             let (offset_x,offset_y)=if has_focal {
                 if crate::canvas_viewport::Viewport::of(&clip_snapshot).is_some() {
@@ -517,12 +523,6 @@ pub(super) fn apply(
                     ||!(0.0..=1.0).contains(&focal.0)||!(0.0..=1.0).contains(&focal.1) {
                     return Err(CommandError::UnsafeEdit { reason:"Focal coordinates must be fractions from 0 to 1 of the cropped picture".into() });
                 }
-                let crop=clip_snapshot.crop.unwrap_or_default().tidy();
-                let picture=(
-                    f64::from(media_width)*(1.0-crop.left-crop.right),
-                    f64::from(media_height)*(1.0-crop.top-crop.bottom),
-                );
-                let rotation=clip_snapshot.value_at(KeyProperty::Rotation,at);
                 let (x,y)=crate::model::framing_focal_offset(picture,frame,scale,rotation,focal)
                     .ok_or_else(||CommandError::UnsafeEdit { reason:"The focal point cannot be resolved for this source geometry".into() })?;
                 if x.abs()>crate::model::ranges::MAX_OFFSET||y.abs()>crate::model::ranges::MAX_OFFSET {
@@ -532,6 +532,11 @@ pub(super) fn apply(
             } else {
                 (0.0,0.0)
             };
+            if framing==Framing::Fill
+                &&crate::canvas_viewport::Viewport::of(&clip_snapshot).is_none()
+                &&!crate::model::framing_covers_canvas(picture,frame,scale,rotation,(offset_x,offset_y)) {
+                return Err(CommandError::UnsafeEdit { reason:"The requested fill or focal point would expose blank canvas; choose a nearer focal point or revise the crop/rotation".into() });
+            }
             let clip=project.active_mut().clip_mut(&clip_id).ok_or_else(||CommandError::UnsafeEdit {
                 reason:"The framing target disappeared before the edit could be applied".into()
             })?;
