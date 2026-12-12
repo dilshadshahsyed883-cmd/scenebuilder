@@ -291,11 +291,17 @@ impl ProjectPackage {
             let rows=value["supportingClips"].as_array().ok_or("supportingClips must be an array")?;
             if rows.len()>500{return Err("At most 500 supporting clips are allowed".into());}
             if value.get("schema").and_then(Value::as_str)!=Some(SCHEMA)&&value["supportingClipsVersion"].as_u64()!=Some(1){return Err("supportingClipsVersion must be 1".into());}
+            let archive_root=crate::c_builder_used::supporting_archive_root(folder);
+            let archived=crate::c_builder_used::archived_sources(&archive_root)?;
             for (order,row) in rows.iter().enumerate(){
                 reject_unknown(row,&["sectionId","mediaFilename","sourceStartSeconds","sourceEndSeconds","durationSeconds","placement"])?;
                 let section=if let Some(id)=row.get("sectionId").and_then(Value::as_str){self.sections.iter().find(|s|s.id==id).ok_or_else(||format!("Unknown section: {id}"))?}
                     else if self.sections.len()==1{&self.sections[0]}else{return Err("Supporting clip requires sectionId".into());};
                 let filename=str_field(row,"mediaFilename")?;
+                if filename.contains(['\\',':'])||!Path::new(filename).components().all(|component|matches!(component,Component::Normal(_))){
+                    return Err(format!("Invalid relative file reference: {filename}"));
+                }
+                if crate::c_builder_used::archived_source_matches(&archived,&folder.join(filename)){continue;}
                 let path=reference(folder,filename)?;
                 let asset=report.assets.iter().find(|asset|Path::new(&asset.path)==path).ok_or_else(||format!("Unsupported supporting media: {filename}"))?.clone();
                 let (start,end)=supporting_source_range(row,&asset)?;
