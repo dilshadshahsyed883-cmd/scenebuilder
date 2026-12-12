@@ -61,7 +61,7 @@ map:
 | Parameter | Default | Bounds | Meaning |
 | --- | ---: | ---: | --- |
 | `shutter_angle` | 0° | 0–360° | Exposure window as a fraction of one output frame; zero disables temporal blur |
-| `shutter_samples` | 8 | 2–16 | Deterministic symmetric temporal samples used to integrate the exposure |
+| `shutter_samples` | 16 | 2–16 | Deterministic symmetric temporal samples used to integrate the exposure |
 
 Example for a native transition:
 
