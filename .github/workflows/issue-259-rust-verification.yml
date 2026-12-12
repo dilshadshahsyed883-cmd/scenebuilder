@@ -1,4 +1,4 @@
-name: Issue 259 Rust verification
+name: Issue 259 and 264 Rust verification
 
 on:
   push:
@@ -117,7 +117,7 @@ jobs:
           grep -Fq '#![recursion_limit = "256"]' crates/concat-api/src/lib.rs || \
             sed -i '3i#![recursion_limit = "256"]' crates/concat-api/src/lib.rs
 
-      - name: Format Rust files changed for issues 256–258
+      - name: Format Rust files changed for issues 256–258 and 264
         working-directory: upstream/src
         shell: bash
         run: |
@@ -141,7 +141,7 @@ jobs:
           done
           tar -czf "$RUNNER_TEMP/issue-259-formatted.tar.gz" -C "$RUNNER_TEMP" issue-259-formatted
 
-      - name: Commit scoped formatting and compiler fix to working branch
+      - name: Commit scoped formatting to working branch
         id: format_commit
         working-directory: upstream/src
         shell: bash
@@ -196,19 +196,19 @@ jobs:
       - name: Check targeted Rust packages and all targets
         working-directory: upstream/src
         timeout-minutes: 45
-        run: cargo check --locked -p concat-host -p concat -p concat-api -p concat-mcp --all-targets
+        run: cargo check --locked -p concat-host -p concat-export -p concat -p concat-api -p concat-mcp --all-targets
 
       - name: Run Clippy on targeted Rust packages and all targets
         working-directory: upstream/src
         timeout-minutes: 35
-        run: cargo clippy --locked -p concat-host -p concat-api -p concat-mcp -p concat --all-targets -- -D warnings
+        run: cargo clippy --locked -p concat-host -p concat-export -p concat-api -p concat-mcp -p concat --all-targets -- -D warnings
 
       - name: Run targeted Rust tests with software Vulkan available
         working-directory: upstream/src
         timeout-minutes: 45
         env:
           CONCAT_REQUIRE_GPU: "1"
-        run: cargo test --locked -p concat-host -p concat-api -p concat-mcp -p concat --all-targets -- --test-threads=1
+        run: cargo test --locked -p concat-host -p concat-export -p concat-api -p concat-mcp -p concat --all-targets -- --test-threads=1
 
   windows:
     name: Windows Rust checks and targeted tests
