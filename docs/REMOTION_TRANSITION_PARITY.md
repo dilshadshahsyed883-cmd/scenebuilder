@@ -81,16 +81,16 @@ Status meanings:
 | `linearBlur()` | — | No direct transition mapping. Clip-level motion blur and motion-blur-slide are different operations. |
 | `none()` | Plain cut | Native baseline: no visual transition. |
 | `pushCut()` | `concat.push`, `native-push` | Related, not equivalent: push exists, but the punch/flash treatment is not established. |
-| `ripple()` | — | No direct mapping: no ripple transition ID or CUDA dispatch exists in this branch. |
+| `ripple()` | `concat.ripple` | Native match: travelling radial wave displaces the outgoing scene while the incoming scene is revealed. |
 | `slide()` | `concat.push`, legacy `push` / `slide` | Native slide/push family; direction and exact scene motion require parity verification. |
 | `swap()` | — | No direct mapping: no perspective/reflection scene swap. |
 | `wipe()` | `concat.linear-wipe`, `concat.clock-wipe`, `concat.iris`, legacy `wipe-left/right` | Native wipe family; these are distinct geometries, not one interchangeable effect. |
 | `zoomBlur()` | `concat.zoom-blur-transition` | Native match: radial zoom-blur transition. |
 | `zoomInOut()` | `concat.smooth-zoom` | Related, not equivalent: no two-stage zoom-in / crossfade / zoom-out sequence. |
 
-**Audit result:** the reference catalogue has 21 built-in presentations. Five have no direct mapping in the inspected native transition registry: `crosswarp`, `flip`, `linearBlur`, `ripple` and `swap`. Several others have related but behaviorally different treatments. The earlier inventory wording that listed “linear blur” as an existing transition was too broad: no corresponding transition package/ID is dispatched by the current Python CUDA worker; clip-level motion blur is not a substitute.
+**Audit result:** the reference catalogue has 21 built-in presentations. Four have no direct mapping in the inspected native transition registry: `crosswarp`, `flip`, `linearBlur` and `swap`. Several others have related but behaviorally different treatments. The earlier inventory wording that listed “linear blur” as an existing transition was too broad: no corresponding transition package/ID is dispatched by the current Python CUDA worker; clip-level motion blur is not a substitute.
 
-The audit is complete as a coverage inventory, not as a visual acceptance test. Prioritize `ripple` as the next missing presentation to implement, then reassess the remaining missing entries. Do not add an effect solely because its name resembles a reference presentation.
+The coverage audit is complete as an inventory, not as a visual acceptance test. `concat.ripple` is now implemented as the first verified missing presentation, with a native package, CUDA worker dispatch, WGSL probes and SFX mapping. Do not add another effect solely because its name resembles a reference presentation.
 
 The native transition engine uses half-open frame spans and explicit SFX mappings. The procedural overlay catalogue and native clip effects remain separate capabilities; their presence does not count as transition-presentation coverage.
 
@@ -101,7 +101,7 @@ The native transition engine uses half-open frame spans and explicit SFX mapping
 | 1 | Shared timing contract | **Implemented:** six bounded curves, deterministic frame-index evaluation, linear default and exact endpoints across desktop preview/export and Python CUDA |
 | 2 | Transition motion blur | Pending: optional shutter-angle/sample-based temporal sampling on CUDA, disabled by default and bounded for performance |
 | 3 | Cut-relative overlays | Pending: center on a selected cut, support an integer-frame offset and preserve both scene durations |
-| 4 | Presentation audit | Pending: compare each Remotion presentation with existing native IDs; add only genuinely unique effects |
+| 4 | Presentation audit | **Audit complete:** 21 reference presentations classified; `concat.ripple` implemented as the first verified missing effect; four no-direct-mapping entries remain |
 | 5 | Visual acceptance | Pending: compare desktop preview with real NVIDIA CUDA exports, including alpha, timing, SFX and render cost |
 
 ## Acceptance rules
