@@ -1027,6 +1027,8 @@ pub fn framing_covers_canvas(
     let fitted_height=(picture_height*fit).round().max(1.0);
     let centre_x=frame_width*0.5+offset_x*frame_width;
     let centre_y=frame_height*0.5+offset_y*frame_height;
+    let epsilon_x=0.5/fitted_width;
+    let epsilon_y=0.5/fitted_height;
     let (sin,cos)=rotation.to_radians().sin_cos();
     for (x,y) in [(0.0,0.0),(frame_width,0.0),(frame_width,frame_height),(0.0,frame_height)] {
         let dx=x-centre_x;
@@ -1035,7 +1037,7 @@ pub fn framing_covers_canvas(
         let local_y=(-dx*sin+dy*cos)/scale;
         let u=local_x/fitted_width+0.5;
         let v=local_y/fitted_height+0.5;
-        if !(u>=0.0&&u<=1.0&&v>=0.0&&v<=1.0) {return false;}
+        if !(u>=-epsilon_x&&u<=1.0+epsilon_x&&v>=-epsilon_y&&v<=1.0+epsilon_y) {return false;}
     }
     true
 }
