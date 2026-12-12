@@ -14685,9 +14685,31 @@ impl Studio {
         self.apply_within("c-builder-media-selection",Command::SetPlanningProfile {profile:serde_json::to_value(profile).unwrap_or_default()});
     }
     pub fn equalize_c_builder_keywords(&mut self,json:&str,video:bool) {
+        self.allocate_c_builder_keywords(json,video,false);
+    }
+    pub fn select_all_c_builder_keywords(&mut self,json:&str,video:bool) {
+        self.allocate_c_builder_keywords(json,video,true);
+    }
+    fn allocate_c_builder_keywords(&mut self,json:&str,video:bool,select_all:bool) {
         if self.c_builder.scanning{return;}
         let mut profile=match self.c_builder_profile(json){Ok(p)=>p,Err(e)=>{self.notify(&e,true);return;}};
+        let min_video=profile.video_seconds[0];
         let selection=profile.media_selection.get_or_insert_with(Default::default);
+        if select_all {
+            // Match the eligible groups shown by c_builder_keyword_rows. Publish
+            // once so Select All is one undoable selection transaction.
+            let entries=if video{&mut selection.videos}else{&mut selection.images};
+            let keywords:std::collections::BTreeSet<_>=self.c_builder.assets.iter()
+                .filter(|asset|(asset.kind=="video")==video
+                    &&(!video||asset.duration.is_some_and(|seconds|seconds.is_finite()&&seconds>=min_video)))
+                .map(|asset|asset.keyword.clone()).collect();
+            for (keyword,row) in entries.iter_mut() {
+                if !keywords.contains(keyword) { row.selected=false;row.weight=0; }
+            }
+            for keyword in keywords {
+                entries.entry(keyword).or_default().selected=true;
+            }
+        }
         selection.equalize(video);
         let rows=if video{&selection.videos}else{&selection.images};
         if video {

@@ -158,6 +158,7 @@ export global Editor {
         image-min:string, image-max:string, video-min:string, video-max:string,
         max-videos:string, max-images:string, cooldown:string, seed:string);
     callback cb-equalize-keywords(json:string, video:bool);
+    callback cb-select-all-keywords(json:string, video:bool);
     callback cb-keyword-changed(json: string, video: bool, keyword: string, selected: bool, weight: int);
     callback cb-videos-toggled(json: string, on: bool);
     in-out property <string> cb-preview;

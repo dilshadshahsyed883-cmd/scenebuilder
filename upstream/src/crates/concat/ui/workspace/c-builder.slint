@@ -147,6 +147,7 @@ export component CBuilderPane inherits VerticalLayout {
         image-min:string, image-max:string, video-min:string, video-max:string,
         max-videos:string, max-images:string, cooldown:string, seed:string);
     callback equalize-keywords(json:string, video:bool);
+    callback select-all-keywords(json:string, video:bool);
     in property <[CBuilderKeywordData]> image-keywords;
     in property <[CBuilderKeywordData]> video-keywords;
     in property <bool> videos-enabled;
@@ -252,6 +253,7 @@ export component CBuilderPane inherits VerticalLayout {
         busy: root.busy; image-summary: root.image-selection-summary; video-summary: root.video-selection-summary;
         changed(video, keyword, selected, weight) => { root.keyword-changed(root.edited-profile, video, keyword, selected, weight); }
         equalize(video) => { root.equalize-keywords(root.edited-profile, video); }
+        select-all(video) => { root.select-all-keywords(root.edited-profile, video); }
         videos-toggled(on) => { root.videos-toggled(root.edited-profile, on); }
     }
     if root.page == 1: VerticalLayout {
