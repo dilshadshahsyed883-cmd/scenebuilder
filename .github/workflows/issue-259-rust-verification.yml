@@ -1,0 +1,248 @@
+name: Issue 259 Rust verification
+
+on:
+  push:
+    branches: [11dec-improvements]
+    paths:
+      - "upstream/src/**"
+      - "upstream/scripts/ci/**"
+      - ".github/workflows/issue-259-rust-verification.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-259-rust-verification-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux Rust checks and software-Vulkan tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 130
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_JOBS: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      ORT_VERSION: "1.28.0"
+      CONCAT_REQUIRE_GPU: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Read the pinned Rust toolchain
+        id: toolchain
+        shell: bash
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' upstream/src/rust-toolchain.toml)
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master (v1)
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: upstream/src
+          cache-on-failure: true
+
+      - name: Linux native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libfontconfig1-dev libfreetype6-dev libxkbcommon-dev libgl1-mesa-dev \
+            libgtk-3-dev libasound2-dev libclang-dev cmake \
+            libvulkan1 mesa-vulkan-drivers
+
+      - name: Fetch and verify pinned FFmpeg development libraries
+        working-directory: upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci/fetch.sh ffmpeg-linux64 ffmpeg.tar.xz
+          mkdir -p ffmpeg-dev
+          tar -xf ffmpeg.tar.xz -C ffmpeg-dev --strip-components=1
+          echo "FFMPEG_DIR=$PWD/ffmpeg-dev" >> "$GITHUB_ENV"
+
+      - name: Fetch and verify pinned ONNX Runtime
+        working-directory: upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+          stem="onnxruntime-linux-x64-$ORT_VERSION"
+          scripts/ci/fetch.sh onnxruntime-linux-x64 onnxruntime.tgz
+          tar -xzf onnxruntime.tgz
+          test -f "$stem/lib/libonnxruntime.so.$ORT_VERSION"
+          ln -sf "libonnxruntime.so.$ORT_VERSION" "$stem/lib/libonnxruntime.so"
+          {
+            echo "ORT_LIB_LOCATION=$PWD/$stem/lib"
+            echo "ORT_PREFER_DYNAMIC_LINK=1"
+            echo "LD_LIBRARY_PATH=$PWD/ffmpeg-dev/lib:$PWD/$stem/lib"
+          } >> "$GITHUB_ENV"
+
+      - name: Fetch and verify pinned sherpa-onnx libraries
+        working-directory: upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(grep -A1 'name = "sherpa-onnx-sys"' src/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+          name=sherpa-onnx-linux-x64-static-lib
+          case "$(scripts/ci/fetch.sh --url "$name")" in
+            */v"$version"/*) ;;
+            *) echo "deps.lock pins $name for a different Cargo.lock version ($version)" >&2; exit 1 ;;
+          esac
+          stem="sherpa-onnx-v$version-linux-x64-static-lib"
+          scripts/ci/fetch.sh "$name" sherpa.tar.bz2
+          mkdir -p sherpa
+          tar -xjf sherpa.tar.bz2 -C sherpa
+          test -d "sherpa/$stem/lib"
+          echo "SHERPA_ONNX_LIB_DIR=$PWD/sherpa/$stem/lib" >> "$GITHUB_ENV"
+
+      - name: Check workspace formatting
+        working-directory: upstream/src
+        run: cargo fmt --all -- --check
+
+      - name: Check targeted Rust packages and all targets
+        working-directory: upstream/src
+        timeout-minutes: 45
+        run: cargo check --locked -p concat -p concat-api -p concat-mcp --all-targets
+
+      - name: Run Clippy on targeted Rust packages and all targets
+        working-directory: upstream/src
+        timeout-minutes: 35
+        run: cargo clippy --locked -p concat-api -p concat-mcp -p concat --all-targets -- -D warnings
+
+      - name: Run targeted Rust tests with software Vulkan available
+        working-directory: upstream/src
+        timeout-minutes: 45
+        env:
+          CONCAT_REQUIRE_GPU: "1"
+        run: cargo test --locked -p concat-api -p concat-mcp -p concat --all-targets -- --test-threads=1
+
+  windows:
+    name: Windows Rust checks and targeted tests
+    runs-on: windows-2022
+    timeout-minutes: 150
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      ORT_VERSION: "1.28.0"
+      GGML_NATIVE: "OFF"
+      GGML_AVX2: "OFF"
+      GGML_FMA: "OFF"
+      GGML_F16C: "OFF"
+      GGML_BMI2: "OFF"
+      CONCAT_GPU: software
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Read the pinned Rust toolchain
+        id: toolchain
+        shell: pwsh
+        run: |
+          $match = Select-String -Path upstream/src/rust-toolchain.toml -Pattern '^channel = "([^"]+)"'
+          if (-not $match) { throw "Pinned Rust channel not found" }
+          "channel=$($match.Matches[0].Groups[1].Value)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master (v1)
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          components: clippy, rustfmt
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install pinned LLVM and FFmpeg development libraries
+        working-directory: upstream
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bash = "$env:ProgramFiles\Git\bin\bash.exe"
+          & $bash scripts/ci/fetch.sh llvm-win64 llvm.exe
+          if ($LASTEXITCODE -ne 0) { throw "Pinned LLVM fetch failed" }
+          Start-Process -Wait -FilePath .\llvm.exe -ArgumentList "/S", "/D=C:\llvm"
+          if (-not (Test-Path "C:\llvm\bin\libclang.dll")) { throw "LLVM install missing libclang" }
+          "C:\llvm\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "LIBCLANG_PATH=C:\llvm\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+          & $bash scripts/ci/fetch.sh ffmpeg-win64 ffmpeg-win.zip
+          if ($LASTEXITCODE -ne 0) { throw "Pinned FFmpeg fetch failed" }
+          Expand-Archive ffmpeg-win.zip -DestinationPath ffdl
+          $dir = (Get-ChildItem ffdl -Directory | Select-Object -First 1).FullName
+          if (-not (Test-Path "$dir\bin")) { throw "FFmpeg bin directory missing" }
+          "FFMPEG_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$dir\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Install pinned ONNX Runtime
+        working-directory: upstream
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          & "$env:ProgramFiles\Git\bin\bash.exe" scripts/ci/fetch.sh onnxruntime-win-x64 onnxruntime.zip
+          if ($LASTEXITCODE -ne 0) { throw "Pinned ONNX Runtime fetch failed" }
+          Expand-Archive onnxruntime.zip -DestinationPath .
+          $dir = "$PWD\onnxruntime-win-x64-$env:ORT_VERSION"
+          if (-not (Test-Path "$dir\lib\onnxruntime.lib")) { throw "ONNX import library missing" }
+          "ORT_LIB_LOCATION=$dir\lib" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ORT_PREFER_DYNAMIC_LINK=1" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$dir\lib" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Install pinned sherpa-onnx shared libraries
+        working-directory: upstream
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $lock = Get-Content src\Cargo.lock -Raw
+          $match = [regex]::Match($lock, '(?ms)\[\[package\]\]\s+name = "sherpa-onnx-sys"\s+version = "([^"]+)"')
+          if (-not $match.Success) { throw "sherpa-onnx-sys version missing from Cargo.lock" }
+          $version = $match.Groups[1].Value
+          $name = "sherpa-onnx-win-x64-shared-MT-Release-lib"
+          $stem = "sherpa-onnx-v$version-win-x64-shared-MT-Release-lib"
+          & "$env:ProgramFiles\Git\bin\bash.exe" scripts/ci/fetch.sh $name sherpa.tar.bz2
+          if ($LASTEXITCODE -ne 0) { throw "Pinned sherpa-onnx fetch failed" }
+          tar -xjf sherpa.tar.bz2
+          if (-not (Test-Path "$stem\lib")) { throw "sherpa-onnx library directory missing" }
+          New-Item -ItemType Directory -Force sherpa-libs, sherpa-dlls | Out-Null
+          Copy-Item "$stem\lib\sherpa-onnx-*.lib" sherpa-libs\
+          Copy-Item "$stem\lib\sherpa-onnx-*.dll" sherpa-dlls\
+          "SHERPA_ONNX_LIB_DIR=$PWD\sherpa-libs" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$PWD\sherpa-dlls" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: upstream/src
+          key: issue-259-windows-rust
+          cache-on-failure: true
+          env-vars: CARGO CC CFLAGS CXX CMAKE RUST ORT
+
+      - name: Check workspace formatting
+        working-directory: upstream/src
+        shell: bash
+        run: cargo fmt --all -- --check
+
+      - name: Check targeted Rust packages and all targets
+        working-directory: upstream/src
+        timeout-minutes: 55
+        shell: bash
+        run: cargo check --locked -p concat -p concat-api -p concat-mcp --all-targets
+
+      - name: Run Clippy on targeted Rust packages and all targets
+        working-directory: upstream/src
+        timeout-minutes: 40
+        shell: bash
+        run: cargo clippy --locked -p concat-api -p concat-mcp -p concat --all-targets -- -D warnings
+
+      - name: Run targeted Rust tests
+        working-directory: upstream/src
+        timeout-minutes: 55
+        shell: bash
+        run: cargo test --locked -p concat-api -p concat-mcp -p concat --all-targets -- --test-threads=1
