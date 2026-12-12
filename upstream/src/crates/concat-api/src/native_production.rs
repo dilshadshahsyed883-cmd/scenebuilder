@@ -1237,6 +1237,57 @@ fn framed_footage_overlay_layers(aspect:f64)->Vec<Value>{
     ]
 }
 
+fn newspaper_overlay_layers(aspect:f64)->Vec<Value>{
+    let portrait=aspect<0.82;
+    let square=(0.82..=1.25).contains(&aspect);
+    let (width,height,heading_y,rule_one_y,speaker_y,rule_two_y,quote_y,highlight_y,quote_size)=if portrait{
+        (0.88,0.62,-0.225,-0.155,-0.105,-0.045,0.105,0.245,0.044)
+    }else if square{
+        (0.84,0.58,-0.195,-0.13,-0.085,-0.035,0.085,0.205,0.047)
+    }else{
+        (0.80,0.57,-0.19,-0.125,-0.085,-0.04,0.06,0.17,0.05)
+    };
+    vec![
+        overlay_document_rect("Newspaper paper",width,height,0.0,0.0,"#ece5d2"),
+        overlay_document_text("NEWS SOURCE",0.052,"#171717",0.0,heading_y,width*0.84),
+        overlay_document_rect("Rule",width*0.90,0.004,0.0,rule_one_y,"#222222"),
+        overlay_document_text("SPEAKER / DATE",0.028,"#625d53",0.0,speaker_y,width*0.84),
+        overlay_document_rect("Rule",width*0.90,0.003,0.0,rule_two_y,"#222222"),
+        overlay_document_text("Replace with verified quotation.",quote_size,"#171717",0.0,quote_y,width*0.84),
+        overlay_document_rect("Highlight",width*0.40,0.008,0.0,highlight_y,"#e8af22"),
+    ]
+}
+fn lower_third_overlay_layers(aspect:f64)->Vec<Value>{
+    let portrait=aspect<0.82;
+    let (width,height,y,font_size)=if portrait{(0.88,0.14,0.36,0.040)}
+        else if aspect<=1.25{(0.82,0.15,0.35,0.043)}else{(0.72,0.15,0.34,0.045)};
+    vec![
+        overlay_document_rect("Lower third background",width,height,0.0,y,"#171717e8"),
+        overlay_document_rect("Lower third accent",width*0.012,height*0.72,-width*0.48,y,"#d8b56d"),
+        overlay_document_text("NAME  |  ROLE",font_size,"#ffffff",0.0,y,width*0.86),
+    ]
+}
+fn minimal_quote_overlay_layers(aspect:f64)->Vec<Value>{
+    let portrait=aspect<0.82;
+    let (width,height,quote_y,source_y,quote_size)=if portrait{(0.88,0.48,0.015,0.17,0.050)}
+        else if aspect<=1.25{(0.84,0.42,0.0,0.135,0.054)}else{(0.80,0.38,-0.02,0.11,0.060)};
+    vec![
+        overlay_document_rect("Quote panel",width,height,0.0,0.0,"#111111e8"),
+        overlay_document_text("Replace with verified quotation.",quote_size,"#ffffff",0.0,quote_y,width*0.84),
+        overlay_document_text("SOURCE / SPEAKER",0.026,"#e9bd51",0.0,source_y,width*0.82),
+    ]
+}
+fn news_headline_overlay_layers(aspect:f64)->Vec<Value>{
+    let portrait=aspect<0.82;
+    let (width,height,y,font_size,stripe_y)=if portrait{(0.88,0.24,0.31,0.043,0.18)}
+        else if aspect<=1.25{(0.88,0.22,0.33,0.046,0.22)}else{(0.90,0.20,0.32,0.050,0.225)};
+    vec![
+        overlay_document_rect("Headline panel",width,height,0.0,y,"#171717"),
+        overlay_document_rect("Headline stripe",width,0.012,0.0,stripe_y,"#c93232"),
+        overlay_document_text("NEWS HEADLINE",font_size,"#ffffff",0.0,y,width*0.88),
+    ]
+}
+
 fn overlay_template_parameters(layers:&[Value])->Vec<Value>{
     layers.iter().enumerate().filter_map(|(index,layer)|{
         let fields:Vec<&str>=match layer["kind"].as_str()?{
@@ -1286,7 +1337,7 @@ pub fn overlay_catalogue(settings: bool) -> Value {
         let category=if id.starts_with("shape-"){"Shapes"}else if id.starts_with("comparison-"){"Comparisons"}else if id=="scoreboard"||id=="statistics-board"{"Sports & Statistics"}else if id=="story-panels"{"Storytelling"}else if id=="highlight-text"||id=="strike-through"||id=="framed-footage"{"Highlights & Frames"}else{"Editorial"};
         let mut row=json!({"id":id,"name":name,"family":"overlay","category":category,
             "tags":tags,"tool":"batch_edit","action":"overlay_add","editable":true});
-        if id.starts_with("comparison-")||id=="scoreboard"||id=="statistics-board"||id=="story-panels"||id=="article-card"||id=="quote-card"||id=="highlight-text"||id=="strike-through"||id=="framed-footage"{
+        if true{
             row["responsive"]=json!(true);
             row["responsiveLayouts"]=json!(["landscape","square","portrait"]);
         }
@@ -1308,6 +1359,10 @@ fn overlay_preset_layers(id:&str)->Option<Vec<Value>>{
 }
 fn overlay_preset_layers_for_aspect(id:&str,aspect:f64)->Option<Vec<Value>>{
     match id{
+        "newspaper"=>return Some(newspaper_overlay_layers(aspect)),
+        "lower-third"=>return Some(lower_third_overlay_layers(aspect)),
+        "minimal-quote"=>return Some(minimal_quote_overlay_layers(aspect)),
+        "news-headline"=>return Some(news_headline_overlay_layers(aspect)),
         "comparison-two"=>return Some(comparison_overlay_layers(2,aspect)),
         "comparison-three"=>return Some(comparison_overlay_layers(3,aspect)),
         "scoreboard"=>return Some(scoreboard_overlay_layers(aspect)),
@@ -4111,6 +4166,27 @@ mod tests{
         assert_eq!(frame["backgroundOptions"],json!(["original","blurred"]));
         assert!(overlay_preset_layers_for_aspect("framed-footage",16.0/9.0).unwrap()
             .iter().any(|layer|layer["name"]=="Footage frame"&&layer["stroke"]=="#f5f2e9"));
+    }
+
+    #[test]
+    fn original_editorial_templates_adapt_to_supported_aspect_ratios(){
+        use super::*;
+        let catalogue=overlay_catalogue(true);
+        for id in ["newspaper","lower-third","minimal-quote","news-headline"]{
+            let row=catalogue.as_array().unwrap().iter().find(|row|row["id"]==id).unwrap();
+            assert_eq!(row["responsive"],true);
+            assert_eq!(row["responsiveLayouts"],json!(["landscape","square","portrait"]));
+            for aspect in [16.0/9.0,1.0,9.0/16.0]{
+                let layers=overlay_preset_layers_for_aspect(id,aspect).unwrap();
+                assert!((1..=24).contains(&layers.len()));
+                assert!(layers.iter().any(|layer|layer["kind"]=="text"));
+                assert!(layers.iter().any(|layer|layer["kind"]=="shape"));
+            }
+        }
+        let portrait=overlay_preset_layers_for_aspect("newspaper",9.0/16.0).unwrap();
+        let landscape=overlay_preset_layers_for_aspect("newspaper",16.0/9.0).unwrap();
+        assert!(portrait.iter().any(|layer|layer["name"]=="Newspaper paper"&&layer["width"]==0.88));
+        assert!(landscape.iter().any(|layer|layer["name"]=="Newspaper paper"&&layer["width"]==0.80));
     }
 
     #[test]
