@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: issue-259-rust-verification-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   linux:
@@ -127,6 +127,7 @@ jobs:
             crates/concat-api/src/native_production.rs
             crates/concat-api/src/preview_jobs.rs
             crates/concat-mcp/src/production.rs
+            crates/concat-mcp/src/capabilities.rs
             crates/concat-mcp/src/tools.rs
             crates/concat-export/src/compound_render_tests.rs
             crates/concat-export/src/lib.rs
@@ -156,6 +157,7 @@ jobs:
             crates/concat-api/src/native_production.rs \
             crates/concat-api/src/preview_jobs.rs \
             crates/concat-mcp/src/production.rs \
+            crates/concat-mcp/src/capabilities.rs \
             crates/concat-mcp/src/tools.rs \
             crates/concat-export/src/compound_render_tests.rs \
             crates/concat-export/src/lib.rs
@@ -177,6 +179,7 @@ jobs:
             crates/concat-api/src/native_production.rs \
             crates/concat-api/src/preview_jobs.rs \
             crates/concat-mcp/src/production.rs \
+            crates/concat-mcp/src/capabilities.rs \
             crates/concat-mcp/src/tools.rs \
             crates/concat-export/src/compound_render_tests.rs \
             crates/concat-export/src/lib.rs
@@ -300,6 +303,7 @@ jobs:
             crates/concat-api/src/native_production.rs \
             crates/concat-api/src/preview_jobs.rs \
             crates/concat-mcp/src/production.rs \
+            crates/concat-mcp/src/capabilities.rs \
             crates/concat-mcp/src/tools.rs \
             crates/concat-export/src/compound_render_tests.rs \
             crates/concat-export/src/lib.rs
@@ -308,6 +312,7 @@ jobs:
             crates/concat-api/src/native_production.rs \
             crates/concat-api/src/preview_jobs.rs \
             crates/concat-mcp/src/production.rs \
+            crates/concat-mcp/src/capabilities.rs \
             crates/concat-mcp/src/tools.rs \
             crates/concat-export/src/compound_render_tests.rs \
             crates/concat-export/src/lib.rs
