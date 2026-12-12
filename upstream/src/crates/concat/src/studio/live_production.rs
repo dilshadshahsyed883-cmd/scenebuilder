@@ -18,6 +18,26 @@ fn receipt_key(project_path: &str, id: &str) -> String {
     format!("{project_path}\0{id}")
 }
 
+fn required_batch_id(spec: &Value) -> Result<String, ApiError> {
+    spec.get("batchId").and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty() && id.len() <= 128)
+        .map(str::to_owned)
+        .ok_or_else(|| ApiError::invalid("Every batch_edit call requires a nonempty stable batchId of at most 128 bytes"))
+}
+
+fn required_operation_id(operation: &Value) -> Result<String, ApiError> {
+    operation.get("operationId").and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty() && id.len() <= 128)
+        .map(str::to_owned)
+        .ok_or_else(|| ApiError::invalid("Every batch_edit operation requires a nonempty stable operationId of at most 128 bytes"))
+}
+
+fn required_expected_revision(spec: &Value) -> Result<&str, ApiError> {
+    spec.get("expectedRevision").and_then(Value::as_str)
+        .filter(|revision| !revision.trim().is_empty() && revision.len() <= 128)
+        .ok_or_else(|| ApiError::invalid("Every batch_edit call requires the current nonempty expectedRevision"))
+}
+
 /// JSON object keys are serialized in a stable order by serde_json's map.
 /// Excluding the revision allows a committed request to be retried with its
 /// original stable ID after the project has advanced to the receipt revision.
@@ -670,23 +690,8 @@ impl Studio {
                 "Supply 1 to {} scoped operations",
                 concat_mcp::production::MAX_BATCH_OPERATIONS
             )))?;
-        let batch_id = spec.get("batchId").map(|value| {
-            value.as_str().filter(|id| !id.trim().is_empty() && id.len() <= 128)
-                .map(str::to_owned)
-                .ok_or_else(|| invalid("batchId must be a nonempty string of at most 128 bytes"))
-        }).transpose()?;
-        let has_explicit_operation_ids = raw_operations.iter()
-            .any(|operation| operation.get("operationId").is_some());
-        if (batch_id.is_some() || has_explicit_operation_ids) && spec["expectedRevision"].as_str().is_none() {
-            return Err(refused(
-                "Stable batch or operation IDs require expectedRevision; preserve the original revision when retrying"
-            ));
-        }
-        if spec.get("minimumFontSizePx").is_some() && spec["expectedRevision"].as_str().is_none() {
-            return Err(refused(
-                "minimumFontSizePx requires expectedRevision so the text audit is bound to the inspected project"
-            ));
-        }
+        let batch_id = Some(required_batch_id(spec)?);
+        let expected_revision = required_expected_revision(spec)?;
 
         let require_all = match spec.get("requireAll") {
             None => false,
@@ -711,7 +716,7 @@ impl Studio {
             None => false,
             Some(value) => value.as_bool().ok_or_else(|| invalid("requireGpuPreflight must be boolean"))?,
         };
-        if require_gpu && !dry_run && (expected_candidate.is_none() || spec["expectedRevision"].as_str().is_none()) {
+        if require_gpu && !dry_run && expected_candidate.is_none() {
             return Err(refused("GPU-gated commit requires the original and dry-run candidate revisions"));
         }
 
@@ -720,19 +725,13 @@ impl Studio {
         let mut operation_fingerprints = Vec::with_capacity(raw_operations.len());
         let mut clean_operations = Vec::with_capacity(raw_operations.len());
         for (index, raw) in raw_operations.iter().enumerate() {
-            let stable_id = match raw.get("operationId") {
-                Some(value) => Some(value.as_str()
-                    .filter(|id| !id.trim().is_empty() && id.len() <= 128)
-                    .map(str::to_owned)
-                    .ok_or_else(|| invalid("operationId must be a nonempty string of at most 128 bytes"))?),
-                None => None,
-            };
-            let id = stable_id.clone().unwrap_or_else(|| format!("operation-{}", index + 1));
+            let stable_id = required_operation_id(raw)?;
+            let id = stable_id.clone();
             if operation_ids.contains(&id) {
                 return Err(invalid("operationId values must be unique within a batch"));
             }
             operation_ids.push(id);
-            stable_operation_ids.push(stable_id);
+            stable_operation_ids.push(Some(stable_id));
             operation_fingerprints.push(payload_fingerprint(raw, &["operationId"])?);
             let mut operation = raw.clone();
             operation.as_object_mut().ok_or_else(|| invalid("Every batch operation must be an object"))?
@@ -869,10 +868,8 @@ impl Studio {
             }
         }
 
-        if let Some(expected) = spec.get("expectedRevision") {
-            if expected.as_str().ok_or_else(|| invalid("expectedRevision must be a string"))? != current_revision {
-                return Err(refused("Project revision changed; inspect and plan again"));
-            }
+        if expected_revision != current_revision {
+            return Err(refused("Project revision changed; inspect and plan again"));
         }
 
         let pending_clean_operations: Vec<Value> = pending_indices.iter()
@@ -899,7 +896,7 @@ impl Studio {
         if (parent_edit || pending_indices.iter().any(|index| {
             operations[*index].get("compoundGroupId").is_some()
                 && operations[*index]["action"] != "native_commands"
-        })) && !dry_run && (expected_candidate.is_none() || spec["expectedRevision"].as_str().is_none()) {
+        })) && !dry_run && expected_candidate.is_none() {
             return Err(refused("Compound parent or scoped bulk commit requires the original revision and dry-run candidate revision"));
         }
 
@@ -1799,6 +1796,39 @@ impl concat_api::native_production::NativeEditor for Studio {
 #[cfg(test)]
 mod batch_retry_receipt_tests {
     use super::*;
+
+    #[test]
+    fn batch_requests_require_revision_and_stable_batch_and_operation_ids() {
+        let valid = serde_json::json!({"expectedRevision":"revision-1","batchId":"batch-1"});
+        assert_eq!(required_batch_id(&valid).unwrap(), "batch-1");
+        assert_eq!(required_expected_revision(&valid).unwrap(), "revision-1");
+        assert_eq!(required_operation_id(&serde_json::json!({"operationId":"operation-1"})).unwrap(), "operation-1");
+
+        for invalid in [
+            serde_json::json!({}),
+            serde_json::json!({"batchId":""}),
+            serde_json::json!({"batchId":"  "}),
+            serde_json::json!({"batchId":7}),
+        ] {
+            assert!(required_batch_id(&invalid).is_err());
+        }
+        for invalid in [
+            serde_json::json!({}),
+            serde_json::json!({"operationId":""}),
+            serde_json::json!({"operationId":"  "}),
+            serde_json::json!({"operationId":7}),
+        ] {
+            assert!(required_operation_id(&invalid).is_err());
+        }
+        for invalid in [
+            serde_json::json!({}),
+            serde_json::json!({"expectedRevision":""}),
+            serde_json::json!({"expectedRevision":"  "}),
+            serde_json::json!({"expectedRevision":7}),
+        ] {
+            assert!(required_expected_revision(&invalid).is_err());
+        }
+    }
 
     #[test]
     fn batch_fingerprint_ignores_only_retry_envelope_fields() {
