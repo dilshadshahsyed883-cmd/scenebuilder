@@ -1125,6 +1125,8 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
     let underlying:Vec<Value>=target_position.map(|position|stack_values[..position].to_vec()).unwrap_or_default();
     let above:Vec<Value>=target_position.map(|position|stack_values[position+1..].to_vec()).unwrap_or_default();
     let target_visible=target_position.is_some();
+    let underlying_count=underlying.len();
+    let multiple_visible_contributors=stack_values.len()>1;
     let same_track_overlaps:Vec<Value>=stack_values.iter()
         .filter(|layer|layer["trackId"]==target.track_id&&layer["clipId"]!=clip_id).cloned().collect();
     let target_layer=layer_of(target,target_track_index);
@@ -1142,8 +1144,8 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
         "underlyingVisibleLayers":underlying,
         "upperVisibleLayers":above,
         "sameTrackOverlaps":same_track_overlaps,
-        "underlyingVisibleLayerCount":underlying.len(),
-        "multipleVisibleContributors":stack_values.len()>1,
+        "underlyingVisibleLayerCount":underlying_count,
+        "multipleVisibleContributors":multiple_visible_contributors,
         "isolationPlan":{
             "temporaryTrackVisibility":temporary_visibility,
             "restoreTrackVisibility":restore_visibility,
