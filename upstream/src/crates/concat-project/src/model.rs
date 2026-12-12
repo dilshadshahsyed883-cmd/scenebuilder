@@ -1261,6 +1261,19 @@ impl ClipMask {
     }
 }
 
+/// How an entrance mask interacts with the incoming transition on a clip.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MaskTransitionBehavior {
+    /// Keep the incoming transition unchanged and apply a static mask.
+    Preserve,
+    /// Remove the incoming transition and apply a static mask instead.
+    Replace,
+    /// Keep the incoming transition and animate mask opacity to a full reveal.
+    Combine,
+}
+
 /// Which property a user-set key belongs to.
 ///
 /// Five of the first six are the picture's placement and the sixth is the
