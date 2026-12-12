@@ -1078,13 +1078,40 @@ pub fn mode_refusal(name: &str, mode: &str) -> Option<String> {
     ))
 }
 
+/// Validate an explicit target filter against the same operation policy used
+/// by capability reporting. "both" is a selector for image + video, not a
+/// separate clip kind; "any" is allowed only for operations covering every
+/// native clip kind.
+pub fn batch_target_refusal(action: &str, kind: &str) -> Option<String> {
+    let Some(policy) = operation_policy(action) else {
+        return None;
+    };
+    let supported = match kind {
+        "both" => policy.target_types.contains(&"image") && policy.target_types.contains(&"video"),
+        "any" => ALL_CLIP_TYPES.iter().all(|target| policy.target_types.contains(target)),
+        other => policy.target_types.contains(&other),
+    };
+    if supported {
+        None
+    } else {
+        let supported_types = if policy.target_types.is_empty() {
+            "no existing clip targets".to_owned()
+        } else {
+            policy.target_types.join(", ")
+        };
+        Some(format!(
+            "{action} does not support target kind '{kind}'. Supported target types: {supported_types}."
+        ))
+    }
+}
+
 pub fn supports_batch_action(action: &str, mode: &str) -> bool {
-    BATCH_ACTIONS.contains(&action) && LIVE_HEADLESS.contains(&mode)
+    operation_policy(action).is_some() && LIVE_HEADLESS.contains(&mode)
 }
 
 pub fn supported_batch_actions(mode: &str) -> Vec<&'static str> {
     if LIVE_HEADLESS.contains(&mode) {
-        BATCH_ACTIONS.to_vec()
+        BATCH_ACTIONS.iter().copied().filter(|action| operation_policy(action).is_some()).collect()
     } else {
         Vec::new()
     }
@@ -1328,6 +1355,17 @@ mod tests {
         assert_eq!(limits["maxOperations"], crate::production::MAX_BATCH_OPERATIONS);
         assert_eq!(limits["maxNativeCommandsPerGroup"], crate::production::MAX_NATIVE_COMMANDS);
         assert_eq!(limits["maxNativeWorkUnitsPerBatch"], crate::production::MAX_BATCH_NATIVE_COMMANDS);
+    }
+
+
+    #[test]
+    fn batch_target_filters_use_the_same_target_policy_as_reporting() {
+        assert_eq!(batch_target_refusal("bulk_canvas", "both"), None);
+        assert!(batch_target_refusal("bulk_canvas", "text").unwrap().contains("image, video"));
+        assert_eq!(batch_target_refusal("sfx_add", "audio"), None);
+        assert!(batch_target_refusal("sfx_add", "video").is_some());
+        assert_eq!(batch_target_refusal("clip_group", "any"), None);
+        assert!(batch_target_refusal("adjustment_layer_add", "image").is_some());
     }
 
 }
