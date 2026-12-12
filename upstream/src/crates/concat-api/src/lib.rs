@@ -1536,6 +1536,7 @@ mod tests {
             Some("screenshot.png")
         );
         assert_eq!(std::fs::read(&source).expect("source is unchanged").as_slice(), bytes);
+        std::fs::remove_file(&source).expect("project copy no longer depends on original source");
 
         ok(api.dispatch(Request::ProjectClose { path: path.clone(), save: true }));
         let moved = scratch.path().join("MovedPortableMedia");
