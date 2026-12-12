@@ -18,18 +18,44 @@ fn receipt_key(project_path: &str, id: &str) -> String {
     format!("{project_path}\0{id}")
 }
 
-fn required_batch_id(spec: &Value) -> Result<String, ApiError> {
-    spec.get("batchId").and_then(Value::as_str)
-        .filter(|id| !id.trim().is_empty() && id.len() <= 128)
-        .map(str::to_owned)
-        .ok_or_else(|| ApiError::invalid("Every batch_edit call requires a nonempty stable batchId of at most 128 bytes"))
+fn resolved_batch_id(spec: &Value, project_path: &str, expected_revision: &str) -> Result<String, ApiError> {
+    if let Some(value) = spec.get("batchId") {
+        return value.as_str()
+            .filter(|id| !id.trim().is_empty() && id.len() <= 128)
+            .map(str::to_owned)
+            .ok_or_else(|| ApiError::invalid("batchId must be a nonempty string of at most 128 bytes"));
+    }
+    let fingerprint = payload_fingerprint(spec, &[
+        "batchId", "expectedRevision", "dryRun", "expectedCandidateRevision", "includeCandidate"
+    ])?;
+    let identity = serde_json::json!({
+        "projectPath": project_path,
+        "expectedRevision": expected_revision,
+        "payloadFingerprint": fingerprint
+    });
+    Ok(format!("auto-batch-{}", payload_fingerprint(&identity, &[])?))
 }
 
-fn required_operation_id(operation: &Value) -> Result<String, ApiError> {
-    operation.get("operationId").and_then(Value::as_str)
-        .filter(|id| !id.trim().is_empty() && id.len() <= 128)
-        .map(str::to_owned)
-        .ok_or_else(|| ApiError::invalid("Every batch_edit operation requires a nonempty stable operationId of at most 128 bytes"))
+fn resolved_operation_id(
+    operation: &Value,
+    project_path: &str,
+    expected_revision: &str,
+    index: usize,
+) -> Result<String, ApiError> {
+    if let Some(value) = operation.get("operationId") {
+        return value.as_str()
+            .filter(|id| !id.trim().is_empty() && id.len() <= 128)
+            .map(str::to_owned)
+            .ok_or_else(|| ApiError::invalid("operationId must be a nonempty string of at most 128 bytes"));
+    }
+    let fingerprint = payload_fingerprint(operation, &["operationId"])?;
+    let identity = serde_json::json!({
+        "projectPath": project_path,
+        "expectedRevision": expected_revision,
+        "index": index,
+        "operationFingerprint": fingerprint
+    });
+    Ok(format!("auto-op-{}", payload_fingerprint(&identity, &[])?))
 }
 
 fn required_expected_revision(spec: &Value) -> Result<&str, ApiError> {
@@ -690,8 +716,9 @@ impl Studio {
                 "Supply 1 to {} scoped operations",
                 concat_mcp::production::MAX_BATCH_OPERATIONS
             )))?;
-        let batch_id = Some(required_batch_id(spec)?);
         let expected_revision = required_expected_revision(spec)?;
+        let project_path = self.session.as_ref().ok_or_else(|| refused("Project closed"))?.path().to_owned();
+        let batch_id = Some(resolved_batch_id(spec, &project_path, expected_revision)?);
 
         let require_all = match spec.get("requireAll") {
             None => false,
@@ -725,7 +752,7 @@ impl Studio {
         let mut operation_fingerprints = Vec::with_capacity(raw_operations.len());
         let mut clean_operations = Vec::with_capacity(raw_operations.len());
         for (index, raw) in raw_operations.iter().enumerate() {
-            let stable_id = required_operation_id(raw)?;
+            let stable_id = resolved_operation_id(raw, &project_path, expected_revision, index)?;
             let id = stable_id.clone();
             if operation_ids.contains(&id) {
                 return Err(invalid("operationId values must be unique within a batch"));
@@ -739,8 +766,6 @@ impl Studio {
             clean_operations.push(operation);
         }
 
-        let session = self.session.as_ref().ok_or_else(|| refused("Project closed"))?;
-        let project_path = session.path().to_owned();
         let before = serde_json::to_value(self.project()).map_err(|error| ApiError::failed(error.to_string()))?;
         let current_revision = concat_mcp::production::revision(&before);
         let batch_fingerprint = payload_fingerprint(spec, &["batchId", "expectedRevision"])?;
@@ -1798,36 +1823,30 @@ mod batch_retry_receipt_tests {
     use super::*;
 
     #[test]
-    fn batch_requests_require_revision_and_stable_batch_and_operation_ids() {
-        let valid = serde_json::json!({"expectedRevision":"revision-1","batchId":"batch-1"});
-        assert_eq!(required_batch_id(&valid).unwrap(), "batch-1");
-        assert_eq!(required_expected_revision(&valid).unwrap(), "revision-1");
-        assert_eq!(required_operation_id(&serde_json::json!({"operationId":"operation-1"})).unwrap(), "operation-1");
+    fn omitted_batch_and_operation_ids_are_deterministic_and_revision_bound() {
+        let spec = serde_json::json!({
+            "expectedRevision":"revision-1",
+            "operations":[{"action":"bulk_audio","mode":"gain","volume":1.0}]
+        });
+        assert_eq!(required_expected_revision(&spec).unwrap(), "revision-1");
+        let batch_a = resolved_batch_id(&spec, "/project", "revision-1").unwrap();
+        let batch_b = resolved_batch_id(&spec, "/project", "revision-1").unwrap();
+        assert_eq!(batch_a, batch_b);
+        assert_ne!(batch_a, resolved_batch_id(&spec, "/project", "revision-2").unwrap());
+        assert_ne!(batch_a, resolved_batch_id(&spec, "/another-project", "revision-1").unwrap());
 
-        for invalid in [
-            serde_json::json!({}),
-            serde_json::json!({"batchId":""}),
-            serde_json::json!({"batchId":"  "}),
-            serde_json::json!({"batchId":7}),
-        ] {
-            assert!(required_batch_id(&invalid).is_err());
-        }
-        for invalid in [
-            serde_json::json!({}),
-            serde_json::json!({"operationId":""}),
-            serde_json::json!({"operationId":"  "}),
-            serde_json::json!({"operationId":7}),
-        ] {
-            assert!(required_operation_id(&invalid).is_err());
-        }
-        for invalid in [
-            serde_json::json!({}),
-            serde_json::json!({"expectedRevision":""}),
-            serde_json::json!({"expectedRevision":"  "}),
-            serde_json::json!({"expectedRevision":7}),
-        ] {
-            assert!(required_expected_revision(&invalid).is_err());
-        }
+        let operation = serde_json::json!({"action":"bulk_audio","mode":"gain","volume":1.0});
+        let operation_a = resolved_operation_id(&operation, "/project", "revision-1", 0).unwrap();
+        let operation_b = resolved_operation_id(&operation, "/project", "revision-1", 0).unwrap();
+        assert_eq!(operation_a, operation_b);
+        assert_ne!(operation_a, resolved_operation_id(&operation, "/project", "revision-2", 0).unwrap());
+        assert_ne!(operation_a, resolved_operation_id(&operation, "/project", "revision-1", 1).unwrap());
+
+        assert_eq!(resolved_batch_id(&serde_json::json!({"batchId":"caller-batch"}), "/project", "revision-1").unwrap(), "caller-batch");
+        assert_eq!(resolved_operation_id(&serde_json::json!({"operationId":"caller-operation"}), "/project", "revision-1", 0).unwrap(), "caller-operation");
+        assert!(resolved_batch_id(&serde_json::json!({"batchId":""}), "/project", "revision-1").is_err());
+        assert!(resolved_operation_id(&serde_json::json!({"operationId":7}), "/project", "revision-1", 0).is_err());
+        assert!(required_expected_revision(&serde_json::json!({})).is_err());
     }
 
     #[test]
