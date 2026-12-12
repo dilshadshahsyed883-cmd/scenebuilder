@@ -5204,7 +5204,8 @@ impl Studio {
                 vec![("mediaId",clip.name.clone()),("scale",clip.scale.to_string()),
                     ("offsetX",clip.offset_x.to_string()),("offsetY",clip.offset_y.to_string())]
             }else{Vec::new()};
-            fields.extend([("scale",clip.scale.to_string()),("offsetX",clip.offset_x.to_string()),("offsetY",clip.offset_y.to_string())]);
+            fields.extend([("scale",clip.scale.to_string()),("offsetX",clip.offset_x.to_string()),
+                ("offsetY",clip.offset_y.to_string()),("rotation",clip.rotation.to_string())]);
             for (field,value) in fields{
                 rows.push(CatalogueEntryData{id:clip.id.as_str().into(),name:format!("Layer {} · {field}",index+1).into(),
                     category:field.into(),group:index as i32,description:value.into(),tags:String::new().into(),user_tags:String::new().into(),art:slint::Image::default(),favourite:false});
