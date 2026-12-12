@@ -1226,8 +1226,8 @@ fn strike_through_overlay_layers(aspect:f64)->Vec<Value>{
 fn framed_footage_overlay_layers(aspect:f64)->Vec<Value>{
     let portrait=aspect<0.82;
     let square=(0.82..=1.25).contains(&aspect);
-    let (width,height,caption_y,caption_w)=if portrait{(0.88,0.78,0.405,0.78)}
-        else if square{(0.88,0.80,0.405,0.78)}else{(0.92,0.78,0.405,0.82)};
+    let (width,height,caption_y,caption_w)=if portrait{(0.88,0.78,0.34,0.78)}
+        else if square{(0.88,0.80,0.34,0.78)}else{(0.92,0.78,0.34,0.82)};
     vec![
         json!({"kind":"shape","name":"Footage frame","shape":"square","width":width,"height":height,
             "fill":"","stroke":"#f5f2e9","strokeWidth":0.005,"cornerRadius":0.012}),
@@ -1279,7 +1279,7 @@ fn minimal_quote_overlay_layers(aspect:f64)->Vec<Value>{
 }
 fn news_headline_overlay_layers(aspect:f64)->Vec<Value>{
     let portrait=aspect<0.82;
-    let (width,height,y,font_size,stripe_y)=if portrait{(0.88,0.24,0.31,0.043,0.18)}
+    let (width,height,y,font_size,stripe_y)=if portrait{(0.88,0.24,0.31,0.043,0.195)}
         else if aspect<=1.25{(0.88,0.22,0.33,0.046,0.22)}else{(0.90,0.20,0.32,0.050,0.225)};
     vec![
         overlay_document_rect("Headline panel",width,height,0.0,y,"#171717"),
@@ -1337,10 +1337,8 @@ pub fn overlay_catalogue(settings: bool) -> Value {
         let category=if id.starts_with("shape-"){"Shapes"}else if id.starts_with("comparison-"){"Comparisons"}else if id=="scoreboard"||id=="statistics-board"{"Sports & Statistics"}else if id=="story-panels"{"Storytelling"}else if id=="highlight-text"||id=="strike-through"||id=="framed-footage"{"Highlights & Frames"}else{"Editorial"};
         let mut row=json!({"id":id,"name":name,"family":"overlay","category":category,
             "tags":tags,"tool":"batch_edit","action":"overlay_add","editable":true});
-        if true{
-            row["responsive"]=json!(true);
-            row["responsiveLayouts"]=json!(["landscape","square","portrait"]);
-        }
+        row["responsive"]=json!(true);
+        row["responsiveLayouts"]=json!(["landscape","square","portrait"]);
         if id=="framed-footage"{
             row["backgroundOptions"]=json!(["original","blurred"]);
             row["backgroundBlurRadiusRange"]=json!([1.0,50.0]);
