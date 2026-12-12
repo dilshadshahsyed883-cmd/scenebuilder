@@ -495,7 +495,7 @@ pub fn catalogue() -> Vec<Tool> {
         Tool {
             name: "clip_mask",
             title: "Mask a clip",
-            description: "Keeps part of a clip's picture with a shape, or with `mask: null` takes the mask off. The mask is evaluated on the effective picture after crop and flips, before clip placement. `x`/`y` are centre offsets as fractions of that picture's width/height (positive right/down); `width`/`height` are fractions of its shorter side; `rotation` is clockwise degrees in picture space; `roundness` and `feather` are 0-1; `expansion` is -1 to 1 shorter-side units; `opacity` is independent of clip opacity (0 bypasses the mask completely, 1 applies it fully); `invert` keeps the outside. Use `mask_geometry` to convert canvas-pixel offsets and get a full-reveal keyframe that preserves the existing mask and PNG alpha. Fields left out take the default circle's. For an explicitly scoped compound child, supply `compoundGroupId`; parent masks use the compound style command. Animate it with `keyframe_set` on maskX, maskY, maskWidth, maskHeight, maskRotation, maskRoundness, maskFeather, maskExpansion or maskOpacity.",
+            description: "Keeps part of a clip's picture with a shape, or with `mask: null` takes the mask off. The mask is evaluated on the effective picture after crop and flips, before clip placement. `x`/`y` are centre offsets as fractions of that picture's width/height (positive right/down); `width`/`height` are fractions of its shorter side; `rotation` is clockwise degrees in picture space; `roundness` and `feather` are 0-1; `expansion` is -1 to 1 shorter-side units; `opacity` is independent of clip opacity (0 bypasses the mask completely, 1 applies it fully); `invert` keeps the outside. Use `mask_geometry` to convert canvas-pixel offsets and get a full-reveal keyframe that preserves the existing mask and PNG alpha. If the clip has an incoming transition, explicitly choose `transitionBehavior`: `preserve` keeps it and applies a static mask; `replace` removes it; `combine` keeps it and animates mask opacity to a full reveal. Combine defaults to the incoming transition's duration and refuses to overwrite existing maskOpacity keys. `entranceStartAt`/`entranceEndAt` override normalized clip progress for combine. For an explicitly scoped compound child, supply `compoundGroupId`; parent masks use the compound style command.",
             read_only: false,
             destructive: false,
             idempotent: true,
@@ -965,17 +965,20 @@ fn input_schema(schemas: &Schemas, tool: &Tool) -> Option<Value> {
             }, "required":["path","times"]
         })),
         Action::Mask => {
-            let update = schemas.command("updateClip")?;
+            let command = schemas.command("setClipMask")?;
             let mut mask = schemas.def("ClipMask")?;
             mask["type"] = json!(["object", "null"]);
             mask["description"] = json!("The shape and its numbers, or null to take the mask off.");
             Some(json!({
                 "type": "object",
                 "properties": {
-                    "path": update.pointer("/properties/path")?.clone(),
-                    "clipId": update.pointer("/properties/clipId")?.clone(),
+                    "path": command.pointer("/properties/path")?.clone(),
+                    "clipId": command.pointer("/properties/clipId")?.clone(),
                     "mask": mask,
                     "compoundGroupId": {"type":"string","minLength":1,"description":"Explicit compound child scope; omitted for ordinary clips."},
+                    "transitionBehavior": command.pointer("/properties/transitionBehavior")?.clone(),
+                    "entranceStartAt": command.pointer("/properties/entranceStartAt")?.clone(),
+                    "entranceEndAt": command.pointer("/properties/entranceEndAt")?.clone(),
                 },
                 "required": ["path", "clipId", "mask"],
             }))
@@ -1084,7 +1087,7 @@ fn run(tool: &Tool, arguments: Value, context: Context<'_>) -> Result<Outcome, A
     }
 }
 
-/// `clip_mask`: a clip patch with only its mask.
+/// `clip_mask`: set a mask with an explicit incoming-transition policy.
 fn mask(mut arguments: Value) -> Result<Request, ApiError> {
     let invalid = |why: &str| ApiError::invalid(format!("invalid arguments: {why}"));
     let fields = arguments
@@ -1100,18 +1103,30 @@ fn mask(mut arguments: Value) -> Result<Request, ApiError> {
         .remove("mask")
         .ok_or_else(|| invalid("missing field `mask`"))?;
     let compound = fields.remove("compoundGroupId");
+    let transition_behavior=fields.remove("transitionBehavior");
+    let entrance_start_at=fields.remove("entranceStartAt");
+    let entrance_end_at=fields.remove("entranceEndAt");
     if let Some(unknown) = fields.keys().next() {
         return Err(invalid(&format!("unknown field `{unknown}`")));
     }
+    let mut command=json!({"op":"setClipMask","clipId":clip,"mask":mask});
+    if let Some(value)=transition_behavior {command["transitionBehavior"]=value;}
+    if let Some(value)=entrance_start_at {command["entranceStartAt"]=value;}
+    if let Some(value)=entrance_end_at {command["entranceEndAt"]=value;}
     if let Some(group) = compound {
         let group = group.as_str().filter(|id| !id.trim().is_empty())
             .ok_or_else(|| invalid("compoundGroupId must be a nonempty string"))?;
         edit("editCompoundChildren", json!({
             "path": path, "groupId": group, "lockedTracks": [],
-            "command": {"op":"updateClip","clipId":clip,"patch":{"mask":mask}}
+            "command": command
         }))
     } else {
-        edit("updateClip", json!({ "path": path, "clipId": clip, "patch": { "mask": mask } }))
+        edit("setClipMask", json!({
+            "path":path,"clipId":clip,"mask":mask,
+            "transitionBehavior":transition_behavior,
+            "entranceStartAt":entrance_start_at,
+            "entranceEndAt":entrance_end_at
+        }))
     }
 }
 
@@ -1920,15 +1935,21 @@ mod tests {
     fn mask_compound_scope_preserves_the_native_command_envelope() {
         let plain = mask(json!({"path":"/p","clipId":"c1","mask":null})).unwrap();
         let plain = serde_json::to_value(plain).unwrap();
-        assert_eq!(plain["command"]["op"], "updateClip");
-        assert!(plain["command"]["patch"]["mask"].is_null());
+        assert_eq!(plain["command"]["op"], "setClipMask");
+        assert!(plain["command"]["mask"].is_null());
         let scoped = mask(json!({"path":"/p","clipId":"c1","compoundGroupId":"g1",
             "mask":{"shape":"rectangle","roundness":0.4}})).unwrap();
         let scoped = serde_json::to_value(scoped).unwrap();
         assert_eq!(scoped["command"]["op"], "editCompoundChildren");
         assert_eq!(scoped["command"]["groupId"], "g1");
+        assert_eq!(scoped["command"]["command"]["op"], "setClipMask");
         assert_eq!(scoped["command"]["command"]["clipId"], "c1");
-        assert_eq!(scoped["command"]["command"]["patch"]["mask"]["shape"], "rectangle");
+        assert_eq!(scoped["command"]["command"]["mask"]["shape"], "rectangle");
+        let combined=mask(json!({"path":"/p","clipId":"c2","mask":{"shape":"circle"},
+            "transitionBehavior":"combine","entranceStartAt":0.0,"entranceEndAt":0.3})).unwrap();
+        let combined=serde_json::to_value(combined).unwrap();
+        assert_eq!(combined["command"]["transitionBehavior"],"combine");
+        assert_eq!(combined["command"]["entranceEndAt"],0.3);
         assert!(mask(json!({"path":"/p","clipId":"c1","mask":null,"compoundGroupId":""})).is_err());
         assert!(mask(json!({"path":"/p","clipId":"c1","mask":null,"compoundGroupId":12})).is_err());
     }
