@@ -2895,6 +2895,83 @@ pub fn overlay_group_schema()->Value{
         "required":["action","groupId","mode"],"additionalProperties":false})
 }
 
+fn live_audio_commands(timeline: &Timeline, ids: &[String], op: &Value) -> Result<Vec<Command>, ApiError> {
+    let mode = op["mode"].as_str().ok_or_else(|| invalid("Missing audio mode"))?;
+    let volume = if mode == "gain" { Some(number(&op["volume"], 0.0, 16.0)?) } else { None };
+    let duration = if matches!(mode, "fade_in" | "fade_out") {
+        Some(number(&op["durationSeconds"], 0.0, 14400.0)?)
+    } else {
+        None
+    };
+    let keys = if mode == "keyframes" {
+        let rows = op["keys"].as_array().filter(|rows| !rows.is_empty() && rows.len() <= 128)
+            .ok_or_else(|| invalid("Volume keyframes require 1 to 128 keys"))?;
+        let mut parsed: Vec<(f64, f64, KeyEase)> = Vec::with_capacity(rows.len());
+        for row in rows {
+            let at = number(&row["at"], 0.0, 1.0)?;
+            let value = number(&row["value"], 0.0, 16.0)?;
+            if parsed.iter().any(|(previous, _, _)| (previous - at).abs() < model::KEY_EPSILON) {
+                return Err(invalid("Volume keyframe positions must be unique within the native key tolerance"));
+            }
+            let ease = row.get("ease").map(|ease| serde_json::from_value::<KeyEase>(ease.clone())
+                .map_err(|error| invalid(&format!("Invalid volume keyframe ease: {error}"))))
+                .transpose()?.unwrap_or_default();
+            parsed.push((at, value, ease));
+        }
+        Some(parsed)
+    } else {
+        None
+    };
+    if !matches!(mode, "gain" | "keyframes" | "fade_in" | "fade_out") {
+        return Err(invalid("Unsupported bulk_audio mode"));
+    }
+
+    let mut commands = Vec::new();
+    for id in ids {
+        let clip = timeline.clip(id).filter(|clip| clip.kind == ClipKind::Audio)
+            .ok_or_else(|| refused(&format!("Audio target {id} no longer exists or is not an audio clip")))?;
+        match mode {
+            "gain" => {
+                let value = volume.expect("gain validated");
+                if (clip.volume - value).abs() > 1e-9 {
+                    commands.push(Command::UpdateClip {
+                        clip_id: id.clone(),
+                        patch: ClipPatch { volume: Some(value), ..Default::default() },
+                    });
+                }
+            }
+            "keyframes" => {
+                for (at, value, ease) in keys.as_ref().expect("keyframes validated") {
+                    commands.push(Command::SetClipKey {
+                        clip_id: id.clone(),
+                        property: KeyProperty::Volume,
+                        at: *at,
+                        value: *value,
+                        ease: *ease,
+                    });
+                }
+            }
+            "fade_in" | "fade_out" => {
+                let seconds = duration.expect("fade validated");
+                if seconds > clip.duration + 1e-9 {
+                    return Err(refused(&format!("Audio fade for {id} exceeds its clip duration")));
+                }
+                let current = if mode == "fade_in" { clip.fade_in } else { clip.fade_out };
+                if (current - seconds).abs() > 1e-9 {
+                    let patch = if mode == "fade_in" {
+                        ClipPatch { fade_in: Some(seconds), ..Default::default() }
+                    } else {
+                        ClipPatch { fade_out: Some(seconds), ..Default::default() }
+                    };
+                    commands.push(Command::UpdateClip { clip_id: id.clone(), patch });
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+    Ok(commands)
+}
+
 pub trait NativeEditor {
     /// Audit authored native text only. Text burned into image/video media is
     /// not represented as a Text clip and is intentionally excluded.
@@ -3513,7 +3590,6 @@ pub trait NativeEditor {
             matches!(key.as_str(),"action"|"mode"|"clipIds"|"target"|"compoundGroupId"|"volume"|"keys"|"durationSeconds"))) {
             return Err(invalid("Unknown bulk_audio field"));
         }
-        let mode=op["mode"].as_str().ok_or_else(||invalid("Missing audio mode"))?;
         let ids={
             let timeline=self.timeline();
             let editable=timeline.tracks.iter().filter(|track|track.visible&&!self.locked(&track.id))
@@ -3521,59 +3597,7 @@ pub trait NativeEditor {
             resolve_scoped_targets(timeline,self.selection(),&editable,op,&[ClipKind::Audio],|_|true,"audio")?
         };
         let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
-        let volume=if mode=="gain"{Some(number(&op["volume"],0.0,16.0)?)}else{None};
-        let duration=if matches!(mode,"fade_in"|"fade_out"){Some(number(&op["durationSeconds"],0.0,14400.0)?)}else{None};
-        let keys=if mode=="keyframes"{
-            let rows=op["keys"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=128)
-                .ok_or_else(||invalid("Volume keyframes require 1 to 128 keys"))?;
-            let mut parsed:Vec<(f64,f64,KeyEase)>=Vec::with_capacity(rows.len());
-            for row in rows{
-                let at=number(&row["at"],0.0,1.0)?;
-                let value=number(&row["value"],0.0,16.0)?;
-                if parsed.iter().any(|(previous,_,_)|(previous-at).abs()<model::KEY_EPSILON){
-                    return Err(invalid("Volume keyframe positions must be unique within the native key tolerance"));
-                }
-                let ease=row.get("ease").map(|ease|serde_json::from_value::<KeyEase>(ease.clone())
-                    .map_err(|error|invalid(&format!("Invalid volume keyframe ease: {error}"))))
-                    .transpose()?.unwrap_or_default();
-                parsed.push((at,value,ease));
-            }
-            Some(parsed)
-        }else{None};
-        if !matches!(mode,"gain"|"keyframes"|"fade_in"|"fade_out"){
-            return Err(invalid("Unsupported bulk_audio mode"));
-        }
-        let mut commands=Vec::new();
-        for id in &ids{
-            let clip=self.clip(id).filter(|clip|clip.kind==ClipKind::Audio)
-                .ok_or_else(||refused(&format!("Audio target {id} no longer exists or is not an audio clip")))?;
-            match mode{
-                "gain"=>{
-                    let value=volume.expect("gain validated");
-                    if (clip.volume-value).abs()>1e-9{
-                        commands.push(Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{volume:Some(value),..Default::default()}});
-                    }
-                }
-                "keyframes"=>{
-                    for (at,value,ease) in keys.as_ref().expect("keyframes validated"){
-                        commands.push(Command::SetClipKey{clip_id:id.clone(),property:KeyProperty::Volume,at:*at,value:*value,ease:*ease});
-                    }
-                }
-                "fade_in"|"fade_out"=>{
-                    let seconds=duration.expect("fade validated");
-                    if seconds>clip.duration+1e-9{
-                        return Err(refused(&format!("Audio fade for {id} exceeds its clip duration")));
-                    }
-                    let current=if mode=="fade_in"{clip.fade_in}else{clip.fade_out};
-                    if (current-seconds).abs()>1e-9{
-                        let patch=if mode=="fade_in"{ClipPatch{fade_in:Some(seconds),..Default::default()}}
-                            else{ClipPatch{fade_out:Some(seconds),..Default::default()}};
-                        commands.push(Command::UpdateClip{clip_id:id.clone(),patch});
-                    }
-                }
-                _=>unreachable!()
-            }
-        }
+        let commands=live_audio_commands(self.timeline(),&ids,op)?;
         if commands.is_empty(){
             return Ok(Reply::Document(json!({"productionReport":{
                 "requested":ids.len(),"changed":0,"unchanged":ids.len(),"unchangedSample":ids,
@@ -5197,5 +5221,88 @@ mod scoped_target_filter_tests {
         let locked=std::collections::HashSet::new();
         assert!(resolve_scoped_targets(timeline,&[],&locked,
             &json!({"clipIds":["audio-1"]}),&[ClipKind::Audio],|_|true,"audio").is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod audio_operation_tests {
+    use super::*;
+
+    fn audio_fixture() -> (Project, Vec<String>) {
+        let mut project = Project::new();
+        let timeline = project.active_mut();
+        let track_id = timeline.tracks.iter().find(|track| track.visible)
+            .expect("default visible audio track").id.clone();
+        let mut clip = Clip::blank("audio-1", &track_id, ClipKind::Audio, "audio-source", 0.0, 4.0);
+        clip.volume = 0.75;
+        clip.fade_in = 0.1;
+        clip.fade_out = 0.2;
+        timeline.clips.push(std::sync::Arc::new(clip));
+        (project, vec!["audio-1".to_owned()])
+    }
+
+    #[test]
+    fn gain_changes_only_volume_and_matching_gain_is_a_noop() {
+        let (project, ids) = audio_fixture();
+        let commands = live_audio_commands(project.active(), &ids,
+            &json!({"mode":"gain","volume":1.25})).unwrap();
+        assert_eq!(commands.len(), 1);
+        match &commands[0] {
+            Command::UpdateClip { clip_id, patch } => {
+                assert_eq!(clip_id, "audio-1");
+                assert_eq!(patch.volume, Some(1.25));
+                assert!(patch.fade_in.is_none());
+                assert!(patch.fade_out.is_none());
+            }
+            other => panic!("unexpected audio gain command: {other:?}"),
+        }
+        assert!(live_audio_commands(project.active(), &ids,
+            &json!({"mode":"gain","volume":0.75})).unwrap().is_empty());
+    }
+
+    #[test]
+    fn volume_keyframes_use_native_volume_keys_and_reject_duplicate_positions() {
+        let (project, ids) = audio_fixture();
+        let commands = live_audio_commands(project.active(), &ids, &json!({
+            "mode":"keyframes",
+            "keys":[{"at":0.0,"value":0.0},{"at":0.5,"value":1.2},{"at":1.0,"value":0.8}]
+        })).unwrap();
+        assert_eq!(commands.len(), 3);
+        for command in &commands {
+            assert!(matches!(command, Command::SetClipKey {
+                clip_id, property:KeyProperty::Volume, ..
+            } if clip_id == "audio-1"));
+        }
+        assert!(live_audio_commands(project.active(), &ids, &json!({
+            "mode":"keyframes","keys":[{"at":0.5,"value":0.2},{"at":0.5000000001,"value":0.8}]
+        })).is_err());
+        assert!(live_audio_commands(project.active(), &ids, &json!({
+            "mode":"keyframes","keys":[{"at":1.1,"value":0.8}]
+        })).is_err());
+    }
+
+    #[test]
+    fn fades_update_only_the_requested_edge_and_reject_clip_overruns() {
+        let (project, ids) = audio_fixture();
+        let fade_in = live_audio_commands(project.active(), &ids,
+            &json!({"mode":"fade_in","durationSeconds":0.6})).unwrap();
+        assert_eq!(fade_in.len(), 1);
+        match &fade_in[0] {
+            Command::UpdateClip { patch, .. } => {
+                assert_eq!(patch.fade_in, Some(0.6));
+                assert!(patch.fade_out.is_none());
+                assert!(patch.volume.is_none());
+            }
+            other => panic!("unexpected fade-in command: {other:?}"),
+        }
+        let fade_out = live_audio_commands(project.active(), &ids,
+            &json!({"mode":"fade_out","durationSeconds":0.8})).unwrap();
+        assert_eq!(fade_out.len(), 1);
+        assert!(matches!(&fade_out[0], Command::UpdateClip {
+            patch:ClipPatch { fade_out:Some(value), fade_in:None, volume:None, .. }, ..
+        } if (*value - 0.8).abs() < 1e-9));
+        assert!(live_audio_commands(project.active(), &ids,
+            &json!({"mode":"fade_out","durationSeconds":4.1})).is_err());
     }
 }
