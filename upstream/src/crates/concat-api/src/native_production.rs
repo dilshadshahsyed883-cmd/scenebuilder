@@ -4335,7 +4335,7 @@ mod tests{
                 &&parameter["fields"].as_array().is_some_and(|fields|fields.iter().any(|field|field=="mediaId"))));
             for parameter in parameters{
                 let fields=parameter["fields"].as_array().unwrap();
-                for field in ["scale","offsetX","offsetY"]{
+                for field in ["scale","offsetX","offsetY","rotation"]{
                     assert!(fields.iter().any(|value|value==field),"{id} layer is missing {field}");
                 }
                 if parameter.get("slot").is_some(){
@@ -4425,7 +4425,8 @@ mod tests{
         editor.native_overlay_group(&json!({"action":"overlay_group","groupId":group_id,"mode":"parameters","parameters":[
             {"clipId":image_clip_id,"field":"scale","value":"0.32"},
             {"clipId":image_clip_id,"field":"offsetX","value":"0.12"},
-            {"clipId":image_clip_id,"field":"offsetY","value":"-0.08"}
+            {"clipId":image_clip_id,"field":"offsetY","value":"-0.08"},
+            {"clipId":image_clip_id,"field":"rotation","value":"12"}
         ]})).expect("updates per-layer media layout");
 
         let project=editor.project();
@@ -4433,6 +4434,7 @@ mod tests{
         assert!((image.scale-0.32).abs()<1e-6);
         assert!((image.offset_x-0.12).abs()<1e-6);
         assert!((image.offset_y+0.08).abs()<1e-6);
+        assert!((image.rotation-12.0).abs()<1e-6);
         assert!(!project.media_by_id(&image_slot_id).unwrap().placeholder);
         assert!(!project.media_by_id(&video_slot_id).unwrap().placeholder);
         assert_eq!(project.media_by_id(&image_slot_id).unwrap().path.as_str(),image_path.to_string_lossy().as_ref());
