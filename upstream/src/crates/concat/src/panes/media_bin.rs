@@ -33,16 +33,12 @@ use crate::ui::{MediaFilter, MediaItemData, MediaKind};
 #[derive(Debug)]
 struct PendingMediaCleanup {
     path: PathBuf,
-    empty_folder: Option<PathBuf>,
     keep: AtomicBool,
 }
 impl Drop for PendingMediaCleanup {
     fn drop(&mut self) {
         if !self.keep.load(Ordering::Acquire) {
             let _ = std::fs::remove_file(&self.path);
-            if let Some(folder) = &self.empty_folder {
-                let _ = std::fs::remove_dir(folder);
-            }
         }
     }
 }
@@ -228,17 +224,14 @@ impl MediaBin {
                         paths.iter().map(|path| {
                             let source = media::probe(&path.to_string_lossy())?;
                             let display_name = source.to_new_media().name;
-                            let media_folder = project.join("media");
-                            let media_folder_existed = media_folder.exists();
-                            let (destination, created) = media::copy_to_project(&project, &source.path)?;
-                            let cleanup = created.then(|| Arc::new(PendingMediaCleanup {
-                                path: destination.clone(),
-                                empty_folder: (!media_folder_existed).then_some(media_folder),
+                            let copied = media::copy_to_project(&project, &source.path)?;
+                            let cleanup = copied.created_file.then(|| Arc::new(PendingMediaCleanup {
+                                path: copied.path.clone(),
                                 keep: AtomicBool::new(false),
                             }));
                             let source_path = PathBuf::from(&source.path);
-                            let summary = if created || destination != source_path {
-                                let destination = destination.to_str()
+                            let summary = if copied.created_file || copied.path != source_path {
+                                let destination = copied.path.to_str()
                                     .ok_or_else(|| "project media path is not valid Unicode".to_owned())?;
                                 media::probe(destination)?
                             } else {

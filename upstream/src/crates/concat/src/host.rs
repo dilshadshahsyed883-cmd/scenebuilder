@@ -578,21 +578,16 @@ fn local_media_path(path: &std::path::Path) -> bool {
 #[derive(Default)]
 struct PendingLiveMediaImport {
     path: Option<std::path::PathBuf>,
-    empty_folder: Option<std::path::PathBuf>,
 }
 impl PendingLiveMediaImport {
     fn keep(&mut self) {
         self.path = None;
-        self.empty_folder = None;
     }
 }
 impl Drop for PendingLiveMediaImport {
     fn drop(&mut self) {
         if let Some(path) = self.path.take() {
             let _ = std::fs::remove_file(path);
-        }
-        if let Some(folder) = self.empty_folder.take() {
-            let _ = std::fs::remove_dir(folder);
         }
     }
 }
@@ -653,18 +648,14 @@ pub(crate) fn live_request(
                 return Err(ApiError::new(ErrorCode::Refused, "Live MCP media import supports still images and screenshots only; use the GUI or Headless MCP for video/audio imports."));
             }
             let project_root = std::path::Path::new(&path).canonicalize().map_err(|e| ApiError::failed(e.to_string()))?;
-            let media_folder = project_root.join("media");
-            let media_folder_existed = media_folder.exists();
             let (import_path, created) = if copy_to_project {
-                concat_host::media::copy_to_project(&project_root, file).map_err(ApiError::failed)?
+                let copied = concat_host::media::copy_to_project(&project_root, file).map_err(ApiError::failed)?;
+                (copied.path, copied.created_file)
             } else {
                 (canonical, false)
             };
             if created {
                 pending_media_import.path = Some(import_path.clone());
-                if !media_folder_existed {
-                    pending_media_import.empty_folder = Some(media_folder);
-                }
             }
             let import_size = std::fs::metadata(&import_path)
                 .map_err(|e| ApiError::failed(e.to_string()))?.len();

@@ -894,21 +894,16 @@ pub fn sync<T: Clone + PartialEq + 'static>(model: &VecModel<T>, next: Vec<T>) {
 #[derive(Default)]
 struct PendingStudioMediaCopy {
     path: Option<std::path::PathBuf>,
-    empty_folder: Option<std::path::PathBuf>,
 }
 impl PendingStudioMediaCopy {
     fn keep(&mut self) {
         self.path = None;
-        self.empty_folder = None;
     }
 }
 impl Drop for PendingStudioMediaCopy {
     fn drop(&mut self) {
         if let Some(path) = self.path.take() {
             let _ = std::fs::remove_file(path);
-        }
-        if let Some(folder) = self.empty_folder.take() {
-            let _ = std::fs::remove_dir(folder);
         }
     }
 }
@@ -3329,16 +3324,12 @@ impl Studio {
                 }
                 let project_root = Path::new(&project_path).canonicalize()
                     .map_err(|e| refusal(format!("Could not resolve project folder: {e}")))?;
-                let media_folder = project_root.join("media");
-                let media_folder_existed = media_folder.exists();
                 let cleanup_copy = |path: &Path| {
                     let _ = std::fs::remove_file(path);
-                    if !media_folder_existed {
-                        let _ = std::fs::remove_dir(&media_folder);
-                    }
                 };
                 let (import_path, created) = if copy_to_project {
-                    concat_host::media::copy_to_project(&project_root, source_text).map_err(refusal)?
+                    let copied = concat_host::media::copy_to_project(&project_root, source_text).map_err(refusal)?;
+                    (copied.path, copied.created_file)
                 } else {
                     (Path::new(source_text).to_path_buf(), false)
                 };
@@ -15116,15 +15107,12 @@ impl Studio {
                             let display_name = source.to_new_media().name;
                             let project = std::path::PathBuf::from(project_path).canonicalize()
                                 .map_err(|e| format!("Could not resolve project folder: {e}"))?;
-                            let media_folder = project.join("media");
-                            let media_folder_existed = media_folder.exists();
-                            let (destination, created) = concat_host::media::copy_to_project(&project, &source.path)?;
+                            let copied = concat_host::media::copy_to_project(&project, &source.path)?;
+                            let destination = copied.path.clone();
+                            let created = copied.created_file;
                             let mut cleanup = PendingStudioMediaCopy::default();
                             if created {
                                 cleanup.path = Some(destination.clone());
-                                if !media_folder_existed {
-                                    cleanup.empty_folder = Some(media_folder);
-                                }
                             }
                             let destination_text = destination.to_str()
                                 .ok_or_else(|| "project media path is not valid Unicode".to_owned())?;
