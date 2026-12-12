@@ -4274,6 +4274,74 @@ mod tests{
     }
 
     #[test]
+    fn native_documentary_media_slots_can_be_filled_without_rebuilding_the_composition(){
+        use super::*;
+        use concat_project::commands::NewMedia;
+        use concat_project::model::MediaKind;
+
+        let root=tempfile::tempdir().unwrap();
+        let info=concat_host::projects::create(root.path().to_str().unwrap(),"Overlay media slots",1920,1080,30,1).unwrap();
+        let mut session=concat_host::Session::open_info(&info).unwrap();
+        let editable=session.project().active().tracks.iter().map(|track|track.id.clone()).collect();
+        let mut editor=SavedEditor{session:&mut session,editable};
+        let operation=json!({"action":"overlay_add","start":0.0,"duration":5.0,"layers":[
+            {"kind":"image","slot":{"id":"story-image","label":"Story Image"},"scale":0.24},
+            {"kind":"video","slot":{"id":"story-video","label":"Story Video"},"scale":0.24}
+        ]});
+        editor.native_overlay_add(&operation).expect("inserts native media slots");
+
+        let (image_clip_id,image_slot_id,video_clip_id,video_slot_id,group_id)={
+            let project=editor.project();
+            let image=project.active().clips.iter().find(|clip|clip.kind==ClipKind::Image
+                &&project.media_by_id(&clip.media_id).is_some_and(|media|media.placeholder)).unwrap();
+            let video=project.active().clips.iter().find(|clip|clip.kind==ClipKind::Video
+                &&project.media_by_id(&clip.media_id).is_some_and(|media|media.placeholder)).unwrap();
+            let group=concat_project::drag_edit::group_of(image).unwrap().to_owned();
+            assert_eq!(concat_project::drag_edit::group_of(video),Some(group.as_str()));
+            (image.id.clone(),image.media_id.clone(),video.id.clone(),video.media_id.clone(),group)
+        };
+        assert!(editor.project().media_by_id(&image_slot_id).unwrap().placeholder);
+        assert!(editor.project().media_by_id(&video_slot_id).unwrap().placeholder);
+        assert!(concat_export::flatten::flatten_timeline(editor.project(),None).is_empty(),
+            "unfilled slots must not be sent to preview/export as missing files");
+        let saved=overlay_snapshot(editor.project(),&group_id,root.path()).unwrap();
+        assert!(saved["layers"].as_array().unwrap().iter().any(|layer|layer["slot"]["label"]=="Story Image"));
+        assert!(saved["layers"].as_array().unwrap().iter().any(|layer|layer["slot"]["label"]=="Story Video"));
+
+        let image_path=root.path().join("replacement.png");
+        let video_path=root.path().join("replacement.mp4");
+        std::fs::write(&image_path,b"PNG fixture bytes").unwrap();
+        std::fs::write(&video_path,b"video fixture bytes").unwrap();
+        let image_id=editor.session.apply(Command::AddMedia{item:NewMedia{
+            path:image_path.to_string_lossy().into_owned(),name:"replacement.png".into(),duration:None,
+            kind:MediaKind::Image,width:Some(1920),height:Some(1080),frame_rate:None,frame_rate_fraction:None,
+            video_codec:Some("png".into()),audio_codec:None,has_audio:false,audio_tracks:Vec::new(),
+            origin:None,color_space:Default::default(),
+        }}).unwrap().created_id.unwrap();
+        let video_id=editor.session.apply(Command::AddMedia{item:NewMedia{
+            path:video_path.to_string_lossy().into_owned(),name:"replacement.mp4".into(),duration:Some(10.0),
+            kind:MediaKind::Video,width:Some(1920),height:Some(1080),frame_rate:None,frame_rate_fraction:None,
+            video_codec:Some("h264".into()),audio_codec:None,has_audio:false,audio_tracks:Vec::new(),
+            origin:None,color_space:Default::default(),
+        }}).unwrap().created_id.unwrap();
+        editor.native_overlay_group(&json!({"action":"overlay_group","groupId":group_id,"mode":"parameters","parameters":[
+            {"clipId":image_clip_id,"field":"mediaId","value":image_id},
+            {"clipId":video_clip_id,"field":"mediaId","value":video_id}
+        ]})).expect("fills both slots through the existing instance parameter path");
+
+        let project=editor.project();
+        assert!(!project.media_by_id(&image_slot_id).unwrap().placeholder);
+        assert!(!project.media_by_id(&video_slot_id).unwrap().placeholder);
+        assert_eq!(project.media_by_id(&image_slot_id).unwrap().path,image_path.to_string_lossy());
+        assert_eq!(project.media_by_id(&video_slot_id).unwrap().path,video_path.to_string_lossy());
+        let video=project.active().clip(&video_clip_id).unwrap();
+        assert_eq!(video.media_id,video_slot_id);
+        assert_eq!(video.kind,ClipKind::Video);
+        assert_eq!(video.muted,Some(true));
+        assert_eq!(concat_export::flatten::flatten_timeline(project,None).len(),2);
+    }
+
+    #[test]
     fn every_registered_png_decodes_and_materializes_through_the_native_asset_path() {
         use super::*;
         let project = tempfile::tempdir().unwrap();
