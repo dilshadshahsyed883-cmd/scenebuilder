@@ -773,6 +773,11 @@ impl Toolbox {
     /// Panics on a tool whose method or command the API does not have: a
     /// test builds this, so the panic is a failed build, not a user's.
     pub fn new() -> Toolbox {
+        Self::new_for_mode("live")
+    }
+
+    /// Builds discovery for the connected backend mode.
+    pub fn new_for_mode(mode: &str) -> Toolbox {
         let schemas = Schemas::generate();
         let tools: Vec<(Tool, Value)> = catalogue()
             .into_iter()
@@ -783,7 +788,7 @@ impl Toolbox {
             })
             .collect();
         let capabilities = crate::capabilities::registry();
-        let listed = Self::advertise(&tools, capabilities);
+        let listed = Self::advertise(&tools, capabilities, mode);
         Toolbox {
             tools,
             schemas,
@@ -800,6 +805,7 @@ impl Toolbox {
     fn advertise(
         tools: &[(Tool, Value)],
         capabilities: &crate::capabilities::Registry,
+        mode: &str,
     ) -> Vec<Value> {
         tools
             .iter()
@@ -814,7 +820,7 @@ impl Toolbox {
                         crate::schema::compact(schema.clone())
                     };
                 if let Action::Production(name) = tool.action {
-                    if let Some(capability) = capabilities.schema_extension(name) {
+                    if let Some(capability) = capabilities.schema_extension(name, mode) {
                         discovery_schema["x-scene-builder-capability"] = capability;
                     }
                 }
@@ -1494,7 +1500,7 @@ fn preview_frame_samples(arguments: &Value) -> Result<PreviewFrameBatch<'_>, Api
             .as_array()
             .filter(|ids| ids.len() == times.len())
             .ok_or_else(|| ApiError::invalid("frameIds must contain one ID for every timestamp"))?;
-        let mut output = Vec::with_capacity(ids.len());
+        let mut output: Vec<String> = Vec::with_capacity(ids.len());
         for value in ids {
             let id = value
                 .as_str()
@@ -2111,6 +2117,32 @@ mod tests {
                 json!({"path":"/tmp/Cut","job":"preview-00000001","mode":"failed"}),
             ),
         ]
+    }
+
+    #[test]
+    fn discovery_capability_extensions_follow_backend_mode() {
+        let live = Toolbox::new_for_mode("live")
+            .list()
+            .into_iter()
+            .find(|tool| tool["name"] == "batch_edit")
+            .expect("live batch_edit tool");
+        let headless = Toolbox::new_for_mode("headless")
+            .list()
+            .into_iter()
+            .find(|tool| tool["name"] == "batch_edit")
+            .expect("headless batch_edit tool");
+        let live_capability = &live["inputSchema"]["x-scene-builder-capability"];
+        let headless_capability = &headless["inputSchema"]["x-scene-builder-capability"];
+        let has_live_audio = |capability: &Value| {
+            capability["batchActions"]
+                .as_array()
+                .is_some_and(|actions| actions.contains(&json!("bulk_audio")))
+        };
+
+        assert!(has_live_audio(live_capability));
+        assert!(!has_live_audio(headless_capability));
+        assert!(live_capability["batchOperationCapabilities"].get("bulk_audio").is_some());
+        assert!(headless_capability["batchOperationCapabilities"].get("bulk_audio").is_none());
     }
 
     #[test]
