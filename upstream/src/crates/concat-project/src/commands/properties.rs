@@ -692,6 +692,24 @@ mod mask_transition_behavior_tests {
     }
 
     #[test]
+    fn combine_rejects_invisible_masks_and_invalid_entrance_ranges() {
+        let mut invisible=project_with_incoming_transition();
+        let mut command=set_mask(Some(crate::model::MaskTransitionBehavior::Combine));
+        if let Command::SetClipMask{mask,..}=&mut command {
+            *mask=serde_json::json!({"shape":"circle","opacity":0.0});
+        }
+        assert!(apply(&mut invisible,&mut IdMint::default(),command).is_err());
+
+        let mut invalid_time=project_with_incoming_transition();
+        let mut command=set_mask(Some(crate::model::MaskTransitionBehavior::Combine));
+        if let Command::SetClipMask{entrance_start_at,entrance_end_at,..}=&mut command {
+            *entrance_start_at=Some(0.5);
+            *entrance_end_at=Some(0.2);
+        }
+        assert!(apply(&mut invalid_time,&mut IdMint::default(),command).is_err());
+    }
+
+    #[test]
     fn combine_refuses_to_overwrite_existing_mask_opacity_keys() {
         let mut project=project_with_incoming_transition();
         let clip=project.active_mut().clip_mut("c1").unwrap();
