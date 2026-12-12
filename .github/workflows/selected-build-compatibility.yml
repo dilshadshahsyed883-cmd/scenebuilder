@@ -1,0 +1,105 @@
+name: Selected EXE and image compatibility
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/selected-build-compatibility.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  selected-pair:
+    name: EXE 48998443284 and image 49000766559
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9bec9f0a00e1816cc0538774c0049bf7fc50b3d3
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify selected build provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+          runs = {}
+          for run, sha in [(48998443284, "7968f5b98053b151915b3b348206b9998d72cfb4"), (49000766559, "9bec9f0a00e1816cc0538774c0049bf7fc50b3d3")]:
+              data = json.loads(subprocess.check_output(["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{run}"], text=True))
+              runs[str(run)] = {key: data[key] for key in ("head_sha", "status", "conclusion", "html_url")}
+              assert data["head_sha"] == sha, f"Unexpected source for {run}"
+              assert data["status"] == "completed" and data["conclusion"] == "success", f"Build {run} has not succeeded"
+          Path("selected-builds.json").write_text(json.dumps(runs, indent=2))
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48998443284
+          name: SceneBuilder-Windows-x64-dev
+          path: windows-bundle
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49000766559
+          name: SceneBuilder-Salad-image-reference
+          path: gpu-metadata
+      - name: Compare contracts and verify EXE integrity
+        run: |
+          python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          def one(root, name):
+              files = list(Path(root).rglob(name))
+              assert len(files) == 1, f"Expected one {name}, found {len(files)}"
+              return files[0]
+          win_path = one("windows-bundle", "release-metadata.json")
+          image_path = one("gpu-metadata", "image-reference.json")
+          win = json.loads(win_path.read_text(encoding="utf-8-sig"))
+          image = json.loads(image_path.read_text(encoding="utf-8-sig"))
+          exe_hash = hashlib.sha256(one("windows-bundle", "SceneBuilder.exe").read_bytes()).hexdigest()
+          expected = {"id": "concat-cuda-hybrid-v1", "version": 2}
+          checks = {
+              "windows_source": win["source_sha"] == "7968f5b98053b151915b3b348206b9998d72cfb4",
+              "image_source": image["source_sha"] == "9bec9f0a00e1816cc0538774c0049bf7fc50b3d3",
+              "render_contract_match": win["render_contract"] == image["render_contract"] == expected,
+              "executable_hash_match": exe_hash == win["executable_sha256"],
+              "windows_smoke_passed": win["smoke"] == "passed",
+              "worker_startup_passed": image["worker_startup"] == "passed",
+              "authenticated_capabilities_passed": image["authenticated_capabilities"] == "passed",
+              "same_revision": win["source_sha"] == image["source_sha"],
+          }
+          report = {
+              "windows_run": 48998443284, "image_run": 49000766559,
+              "windows_sha": win["source_sha"], "image_sha": image["source_sha"],
+              "checks": checks, "physical_gpu_verified": False,
+              "scope": "Artifact integrity, recorded smoke evidence and render contract comparison; no live EXE-to-GPU render was performed.",
+              "release_gate": "Same-revision matching release is required. Different revisions fail this gate even when render contracts match.",
+          }
+          Path("selected-pair-compatibility.json").write_text(json.dumps(report, indent=2))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("## Selected EXE and image compatibility\n\n")
+              summary.write("| Check | Result |\n| --- | --- |\n")
+              for name, passed in checks.items():
+                  summary.write(f"| {name} | {'PASS' if passed else 'FAIL'} |\n")
+              summary.write("\n" + report["scope"] + "\n\n" + report["release_gate"] + "\n")
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              env.write(f"WINDOWS_METADATA={win_path}\nIMAGE_METADATA={image_path}\n")
+          assert all(value for key, value in checks.items() if key != "same_revision"), "Artifact contract or integrity check failed"
+          PY
+      - name: Enforce existing matching-release gate
+        env:
+          GITHUB_SHA: 9bec9f0a00e1816cc0538774c0049bf7fc50b3d3
+        run: python tools/verify_matching_release.py "$WINDOWS_METADATA" "$IMAGE_METADATA"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Selected-EXE-image-compatibility
+          path: |
+            selected-builds.json
+            selected-pair-compatibility.json
+            matching-release.json
+          if-no-files-found: warn
