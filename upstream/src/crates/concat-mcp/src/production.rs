@@ -1127,6 +1127,8 @@ pub(crate) fn framing_plan(args:&Value)->Result<Value,ApiError>{
     let visible_top=min_y.max(top).min(crop_bottom);
     let visible_right=max_x.max(left).min(crop_right);
     let visible_bottom=max_y.max(top).min(crop_bottom);
+    let focal_offset_supported=offset_x.abs()<=concat_project::model::ranges::MAX_OFFSET
+        &&offset_y.abs()<=concat_project::model::ranges::MAX_OFFSET;
     Ok(json!({
         "framing":if framing==concat_project::model::Framing::Fit {"fit"} else {"fill"},
         "source":{"width":source_width,"height":source_height},
@@ -1136,7 +1138,10 @@ pub(crate) fn framing_plan(args:&Value)->Result<Value,ApiError>{
         "containFit":{"width":fitted_width,"height":fitted_height},
         "resolvedScale":scale,
         "focalPoint":{"x":focal.0,"y":focal.1,"unit":"fraction of cropped picture"},
-        "resolvedOffset":{"x":offset_x,"y":offset_y,"unit":"fraction of canvas width/height"},
+        "resolvedOffset":{"x":offset_x,"y":offset_y,"unit":"fraction of canvas width/height",
+            "withinNativeRange":focal_offset_supported,"nativeRange":[-3.0,3.0],
+            "status":if focal_offset_supported {"supported"} else {"out_of_range"},
+            "recovery":if focal_offset_supported {Value::Null} else {json!("Choose a nearer focal point; the editor refuses offsets beyond ±3 frame widths/heights.")}},
         "visibleSourceQuadPx":quad,
         "visibleSourceBoundsPx":{"left":visible_left,"top":visible_top,"right":visible_right,"bottom":visible_bottom,
             "width":(visible_right-visible_left).max(0.0),"height":(visible_bottom-visible_top).max(0.0),
