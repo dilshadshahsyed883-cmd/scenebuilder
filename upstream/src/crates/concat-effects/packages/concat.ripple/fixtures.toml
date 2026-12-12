@@ -1,0 +1,31 @@
+# Uniform-colour probes pin endpoint and alpha-aware blend behavior.
+# Spatial displacement is covered by the CUDA transition regression test.
+
+[[probe]]
+name = "outgoing endpoint"
+input = [0.2, 0.4, 0.6, 1.0]
+to = [0.7, 0.3, 0.1, 1.0]
+progress = 0.0
+expect = [0.2, 0.4, 0.6, 1.0]
+
+[[probe]]
+name = "smooth midpoint"
+input = [0.2, 0.4, 0.6, 1.0]
+to = [0.7, 0.3, 0.1, 1.0]
+progress = 0.5
+expect = [0.45, 0.35, 0.35, 1.0]
+
+[[probe]]
+name = "incoming endpoint"
+input = [0.2, 0.4, 0.6, 1.0]
+to = [0.7, 0.3, 0.1, 1.0]
+progress = 1.0
+expect = [0.7, 0.3, 0.1, 1.0]
+
+[[probe]]
+name = "zero intensity remains a smooth blend"
+at = "min"
+input = [0.2, 0.4, 0.6, 1.0]
+to = [0.7, 0.3, 0.1, 1.0]
+progress = 0.5
+expect = [0.45, 0.35, 0.35, 1.0]
