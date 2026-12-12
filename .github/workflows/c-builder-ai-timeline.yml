@@ -2,11 +2,14 @@ name: C Builder AI timeline verification (no EXE)
 
 on:
   push:
-    branches: [c-builder]
+    branches: [main, c-builder]
     paths:
       - "upstream/src/crates/concat/src/**"
+      - "upstream/src/crates/concat/tests/**"
       - "upstream/src/crates/concat-api/src/**"
       - "upstream/src/crates/concat-mcp/src/**"
+      - "docs/c-builder-ai-timeline-plan-v1.md"
+      - "docs/c-builder-home-workflow.md"
       - ".github/workflows/c-builder-ai-timeline.yml"
   workflow_dispatch:
 
@@ -15,7 +18,7 @@ permissions:
 
 concurrency:
   group: c-builder-ai-timeline-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   linux:
@@ -104,7 +107,7 @@ jobs:
           test -d "sherpa/$stem/lib"
           echo "SHERPA_ONNX_LIB_DIR=$PWD/sherpa/$stem/lib" >> "$GITHUB_ENV"
 
-      - name: Parse changed Rust sources and check new validator formatting
+      - name: Parse changed Rust sources
         working-directory: upstream/src
         shell: bash
         run: |
@@ -114,7 +117,10 @@ jobs:
             crates/concat/src/c_builder_timeline.rs
             crates/concat/src/c_builder.rs
             crates/concat/src/c_builder_package.rs
+            crates/concat/src/c_builder_input.rs
+            crates/concat/src/c_builder_used.rs
             crates/concat/src/headless_builder_mcp.rs
+            crates/concat/src/studio/c_builder_home.rs
             crates/concat/src/lib.rs
             crates/concat-api/src/lib.rs
             crates/concat-mcp/src/tools.rs
@@ -123,6 +129,9 @@ jobs:
           for file in "${files[@]}"; do
             rustfmt --edition 2024 --emit stdout "$file" > /dev/null
           done
+
+      - name: Run C Builder Python source-contract tests
+        run: python -m unittest discover -s upstream/src/crates/concat/tests -p "test_c_builder_linked_ui_contract.py"
 
       - name: Check C Builder and MCP Rust packages
         working-directory: upstream/src

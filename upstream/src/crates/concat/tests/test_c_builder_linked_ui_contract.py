@@ -335,7 +335,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn("pending.intro.as_ref(),&cancel", generate.replace(" ", ""))
         self.assertIn("studio.builder_archive_finished(pending,finish)", generate)
         self.assertIn("supporting_job", self.headless)
-        self.assertIn("let expected=normal.len()+supporting_job.as_ref()", self.headless.replace(" ", ""))
+        self.assertIn("letexpected=normal.len()+supporting_job.as_ref()", self.headless.replace(" ", ""))
 
     def test_generate_timeline_uses_inline_busy_feedback_not_progress_panel(self):
         self.assertNotIn('if root.generating || root.generation-stage != "": Rectangle', self.home)

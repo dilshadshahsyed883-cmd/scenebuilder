@@ -140,7 +140,7 @@ pub fn validate(
     if plan.source.asset_ids.len() > 1_000 {
         return Err("Timeline plan may select at most 1,000 inventory assets".into());
     }
-    let declared_ids: HashSet<String> = plan.source.asset_ids.iter().cloned().collect();
+    let declared_ids: BTreeSet<String> = plan.source.asset_ids.iter().cloned().collect();
     if declared_ids.len() != plan.source.asset_ids.len() {
         return Err("Timeline plan source.assetIds contains duplicates".into());
     }
