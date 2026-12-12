@@ -288,10 +288,9 @@ impl Clip {
 
     /// The keyframe clock is independent of frame-quantized media placement.
     pub fn animation_fraction_at(&self, time: Rational) -> f64 {
-        if let Some((start, duration)) = self.animation_timing {
-            if start.is_finite() && duration.is_finite() && duration > 0.0 {
-                return ((time.as_f64() - start) / duration).clamp(0.0, 1.0);
-            }
+        if let Some((start, duration)) = self.animation_timing
+            && start.is_finite() && duration.is_finite() && duration > 0.0 {
+            return ((time.as_f64() - start) / duration).clamp(0.0, 1.0);
         }
         self.fraction_at(time)
     }

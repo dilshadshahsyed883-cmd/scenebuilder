@@ -26,6 +26,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -2495,7 +2496,6 @@ impl Studio {
             crate::panes::start::default_location().into(),
             start.location.clone().into(), cb_output_folder.clone().into(),
         ];
-        #[cfg(windows)]
         if let Some(root) = &shared_workspace { recent_roots.push(root.join("Projects")); }
         let recents = projects::recents_in_folders(&host.dirs.config, &recent_roots);
         let transition_draft_duration = prefs.transition_default_duration
@@ -3351,12 +3351,12 @@ impl Studio {
                 let source_size = std::fs::metadata(&source_path).map_err(|e|
                     refusal(format!("Could not inspect source image: {e}")))?.len();
                 if source_size > 256 * 1024 * 1024 {
-                    return Err(refusal("Live MCP screenshot/image import is limited to 256 MiB; use Headless MCP for larger media."));
+                    return Err(refusal("Live MCP screenshot/image import is limited to 256 MiB; use Headless MCP for larger media.".into()));
                 }
                 let source = concat_host::media::probe(source_text).map_err(refusal)?;
                 let display_name = source.to_new_media().name;
                 if source.kind != model::MediaKind::Image {
-                    return Err(refusal("Live MCP media import supports still images and screenshots only; use the GUI or Headless MCP for video/audio imports."));
+                    return Err(refusal("Live MCP media import supports still images and screenshots only; use the GUI or Headless MCP for video/audio imports.".into()));
                 }
                 let project_root = Path::new(&project_path).canonicalize()
                     .map_err(|e| refusal(format!("Could not resolve project folder: {e}")))?;
@@ -3378,7 +3378,7 @@ impl Studio {
                 };
                 if import_size > 256 * 1024 * 1024 {
                     if created { cleanup_copy(&import_path); }
-                    return Err(refusal("Live MCP screenshot/image import is limited to 256 MiB; use Headless MCP for larger media."));
+                    return Err(refusal("Live MCP screenshot/image import is limited to 256 MiB; use Headless MCP for larger media.".into()));
                 }
                 let import_path_text = match import_path.to_str() {
                     Some(path) => path,
@@ -3387,7 +3387,6 @@ impl Studio {
                         return Err(ApiError::invalid("Media path is not valid Unicode"));
                     }
                 };
-                let display_name = source.to_new_media().name;
                 let summary = if copy_to_project {
                     match concat_host::media::probe(import_path_text) {
                         Ok(summary) => summary,

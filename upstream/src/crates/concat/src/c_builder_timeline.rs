@@ -395,7 +395,7 @@ pub fn validate(
             narration_timeline.push((clip.start, clip.start + clip.duration, index, clip.source_start, clip.id.clone()));
         }
         if (cursor - source_duration).abs() > 0.002 {
-            return Err(format!("Timeline omits part of narration source {} ({cursor:.3}s of {source_duration:.3}s)", source.path.display(), source_duration));
+            return Err(format!("Timeline omits part of narration source {} ({cursor:.3}s of {source_duration:.3}s)", source.path.display()));
         }
     }
     narration_timeline.sort_by(|a,b|a.0.total_cmp(&b.0));

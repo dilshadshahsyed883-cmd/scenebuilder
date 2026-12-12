@@ -685,10 +685,11 @@ mod mask_transition_behavior_tests {
             set_mask(Some(crate::model::MaskTransitionBehavior::Combine))).unwrap();
         let clip=&project.active().clips[0];
         assert_eq!(clip.transition_in.as_ref().unwrap().id,"cross-fade");
-        assert_eq!(clip.keys_on(KeyProperty::MaskOpacity).len(),2);
-        assert_eq!(clip.keys_on(KeyProperty::MaskOpacity)[0].value,1.0);
-        assert_eq!(clip.keys_on(KeyProperty::MaskOpacity)[1].value,0.0);
-        assert_eq!(clip.keys_on(KeyProperty::Opacity).len(),0);
+        let mask_keys: Vec<_> = clip.keys_on(KeyProperty::MaskOpacity).collect();
+        assert_eq!(mask_keys.len(),2);
+        assert_eq!(mask_keys[0].value,1.0);
+        assert_eq!(mask_keys[1].value,0.0);
+        assert_eq!(clip.keys_on(KeyProperty::Opacity).count(),0);
     }
 
     #[test]

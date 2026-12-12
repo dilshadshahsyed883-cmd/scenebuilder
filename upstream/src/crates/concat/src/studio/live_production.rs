@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use super::*;
 use concat_api::{ApiError, ErrorCode, Reply};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use sha2::{Digest, Sha256};
 
@@ -1238,7 +1238,7 @@ impl Studio {
                 (1..=concat_mcp::production::MAX_BATCH_OPERATIONS).contains(&operations.len())
             })
             .ok_or_else(|| {
-                invalid(format!(
+                invalid(&format!(
                     "Supply 1 to {} scoped operations",
                     concat_mcp::production::MAX_BATCH_OPERATIONS
                 ))

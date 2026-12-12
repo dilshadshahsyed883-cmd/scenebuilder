@@ -82,7 +82,7 @@ impl Studio {
                 // full rescan. Refresh shared rules before rebuilding automatic matches.
                 self.refresh_c_builder_learned_rules();
                 self.c_builder.invalidate_narration_matching();
-                let mut base_status=format!("{} media archived in their library used/ folders ({} archived now, {} already completed); {} remaining; 0 archival failures. {} compatibility links created.{}",
+                let base_status=format!("{} media archived in their library used/ folders ({} archived now, {} already completed); {} remaining; 0 archival failures. {} compatibility links created.{}",
                     report.entries.len()+report.already_archived,report.entries.len(),report.already_archived,self.c_builder.assets.len(),report.compatibility_links,
                     finish.cache_warning.map(|e|format!(" Cache warning: {e}")).unwrap_or_default());
                 if let Some(analysis)=self.c_builder.narration_analysis.clone().filter(|_|!self.c_builder.assets.is_empty()) {

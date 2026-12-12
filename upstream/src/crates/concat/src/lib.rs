@@ -17,7 +17,6 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use slint::{Model, ModelRc, SharedString, VecModel};
-use concat_project::Command;
 
 // `DataTransfer` is what a drag carries. Slint keeps the platform's drag
 // object opaque and leaves building and reading one to the host language.

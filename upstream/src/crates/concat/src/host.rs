@@ -630,7 +630,7 @@ pub(crate) fn live_request(
             prepared_speech = Some(concat_host::session::PreparedSpeechDucking::prepare(path.clone(), snapshot, (*command).clone()).map_err(ApiError::failed)?);
             Request::EditApply { path, command }
         }
-        Request::MediaImport { path, file, copy_to_project } => {
+        Request::MediaImport { path, file, copy_to_project, provenance } => {
             // Verify project before any file I/O; check epoch again at commit.
             live_request(Request::ProjectOpen { path: path.clone() }, grant.clone())?;
             check_live_generation(initial_grant, grant.load(Ordering::Acquire))?;
@@ -653,15 +653,18 @@ pub(crate) fn live_request(
                 return Err(ApiError::new(ErrorCode::Refused, "Live MCP media import supports still images and screenshots only; use the GUI or Headless MCP for video/audio imports."));
             }
             let project_root = std::path::Path::new(&path).canonicalize().map_err(|e| ApiError::failed(e.to_string()))?;
-            let (import_path, created) = if copy_to_project {
+            let (import_path, created, digest) = if copy_to_project {
                 let copied = concat_host::media::copy_to_project(&project_root, file).map_err(ApiError::failed)?;
-                (copied.path, copied.created_file)
+                (copied.path, copied.created_file, copied.sha256)
             } else {
-                (canonical, false)
+                let digest = concat_host::media::sha256_file(&canonical).map_err(ApiError::failed)?;
+                (canonical.clone(), false, digest)
             };
             if created {
                 pending_media_import.path = Some(import_path.clone());
             }
+            let provenance = concat_host::media::make_provenance(&canonical, &digest, provenance)
+                .map_err(ApiError::failed)?;
             let import_size = std::fs::metadata(&import_path)
                 .map_err(|e| ApiError::failed(e.to_string()))?.len();
             if import_size > 256 * 1024 * 1024 {
@@ -678,7 +681,7 @@ pub(crate) fn live_request(
             item.name = display_name;
             Request::EditApply {
                 path,
-                command: Box::new(concat_project::Command::AddMedia { item }),
+                command: Box::new(concat_project::Command::AddMediaWithProvenance { item, provenance }),
             }
         }
         other => other,

@@ -485,6 +485,8 @@ mod tests {
             clip_id: clip_id.clone(),
             framing,
             at: 0.0,
+            focal_x: None,
+            focal_y: None,
         };
         assert!(editor.apply(frame(Framing::Fill)).expect("fills").applied);
         let clip = &editor.project().active().clips[0];
@@ -525,6 +527,8 @@ mod tests {
                 clip_id: clip_id.clone(),
                 framing: Framing::Fill,
                 at: 0.5,
+                focal_x: None,
+                focal_y: None,
             })
             .expect("fills");
         let clip = &editor.project().active().clips[0];
@@ -4797,6 +4801,7 @@ mod tests {
             id: id.clone(),
             path: "/does/not/exist.mp4".to_owned(),
             name: "Missing Clip".to_owned(),
+            provenance: None,
             duration: Some(10.0),
             kind: MediaKind::Video,
             width: Some(1920),
@@ -4836,6 +4841,7 @@ mod tests {
             id: "m2".to_owned(),
             path: existing,
             name: "Existing Clip".to_owned(),
+            provenance: None,
             duration: Some(5.0),
             kind: MediaKind::Video,
             width: Some(1920),
