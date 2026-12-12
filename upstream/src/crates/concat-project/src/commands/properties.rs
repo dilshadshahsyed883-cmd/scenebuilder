@@ -491,7 +491,7 @@ pub(super) fn apply(
                 let clip = timeline.clip(&clip_id).ok_or_else(||CommandError::UnsafeEdit {
                     reason:"The framing target no longer exists; re-read the selected clips".into()
                 })?;
-                if !clip.kind.is_visual() {
+                if !matches!(clip.kind,crate::model::ClipKind::Image|crate::model::ClipKind::Video) {
                     return Err(CommandError::UnsafeEdit { reason: "Fit/Fill only supports original image and video clips".into() });
                 }
                 let media = project.media_by_id(&clip.media_id).ok_or(CommandError::MediaGone)?;
