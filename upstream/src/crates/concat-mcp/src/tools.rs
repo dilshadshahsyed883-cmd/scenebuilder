@@ -495,11 +495,20 @@ pub fn catalogue() -> Vec<Tool> {
         Tool {
             name: "clip_mask",
             title: "Mask a clip",
-            description: "Keeps part of a clip's picture with a shape, or with `mask: null` takes the mask off. `shape` is linear, mirror, circle, rectangle, heart or star; `x`/`y` move its centre as fractions of the picture's width/height (positive right/down); `width`/`height` are fractions of the picture's shorter side; `rotation` in degrees; `roundness` (rectangle corners) and `feather` (edge softness) 0-1; `expansion` moves the signed edge by -1 to 1 short-side units, `opacity` controls mask strength (0 bypass, 1 full), and `invert` keeps the outside. Fields left out take the default circle's. For an explicitly scoped compound child, supply `compoundGroupId`; parent masks use the compound style command. Animate it with `keyframe_set` on maskX, maskY, maskWidth, maskHeight, maskRotation, maskRoundness, maskFeather, maskExpansion or maskOpacity.",
+            description: "Keeps part of a clip's picture with a shape, or with `mask: null` takes the mask off. The mask is evaluated on the effective picture after crop and flips, before clip placement. `x`/`y` are centre offsets as fractions of that picture's width/height (positive right/down); `width`/`height` are fractions of its shorter side; `rotation` is clockwise degrees in picture space; `roundness` and `feather` are 0-1; `expansion` is -1 to 1 shorter-side units; `opacity` is independent of clip opacity (0 bypasses the mask completely, 1 applies it fully); `invert` keeps the outside. Use `mask_geometry` to convert canvas-pixel offsets and get a full-reveal keyframe that preserves the existing mask and PNG alpha. Fields left out take the default circle's. For an explicitly scoped compound child, supply `compoundGroupId`; parent masks use the compound style command. Animate it with `keyframe_set` on maskX, maskY, maskWidth, maskHeight, maskRotation, maskRoundness, maskFeather, maskExpansion or maskOpacity.",
             read_only: false,
             destructive: false,
             idempotent: true,
             action: Action::Mask,
+        },
+        Tool {
+            name: "mask_geometry",
+            title: "Convert mask geometry",
+            description: "Read-only calculation: provide decoded source dimensions, timeline canvas dimensions, optional crop fractions, effective composed X/Y scale and clip rotation, plus a desired mask-centre offset in canvas pixels. Returns renderer-matched fitted dimensions and picture-relative mask x/y, and flags offsets outside the native ±2 range instead of clamping. The full-reveal helper uses keyframe_set maskOpacity=0, which bypasses the shape without changing clip opacity, existing mask geometry or PNG alpha. Works for portrait, landscape and panoramic sources; does not render or mutate.",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            action: Action::Production("mask_geometry"),
         },
         command(
             "clip_stabilize",
@@ -1687,6 +1696,10 @@ mod tests {
                 "clip_mask",
                 json!({ "path": "/tmp/Cut", "clipId": "c1", "mask": { "shape": "heart", "width": 0.5, "feather": 0.1, "invert": true } }),
             ),
+            ("mask_geometry", json!({"sourceWidth":4000,"sourceHeight":1000,
+                "canvasWidth":1920,"canvasHeight":1080,"cropLeft":0.1,"cropRight":0.1,
+                "effectiveScaleX":1.2,"effectiveScaleY":0.9,"clipRotationDegrees":15.0,
+                "canvasOffsetXPx":120.0,"canvasOffsetYPx":-40.0})),
             (
                 "clip_stabilize",
                 json!({ "path": "/tmp/Cut", "clipId": "c1", "stabilize": { "smoothness": 0.7, "maxZoom": 1.2, "tripod": false } }),
@@ -1851,6 +1864,10 @@ mod tests {
         for (name, sample) in samples() {
             let (tool, schema) = toolbox.find(name).unwrap_or_else(|| panic!("no {name}"));
             check(schema, &sample, schema, name).unwrap_or_else(|why| panic!("{why}"));
+            if matches!(tool.action, Action::Production("mask_geometry")) {
+                assert!(crate::production::mask_geometry(&sample).is_ok(), "mask_geometry calculation");
+                continue;
+            }
             let built = match tool.action {
                 Action::Method { method, .. } => request(method, sample.clone()),
                 Action::Command { op } => edit(op, sample.clone()),
