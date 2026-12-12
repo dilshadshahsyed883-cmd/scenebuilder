@@ -5,6 +5,7 @@ from unittest.mock import patch
 from cloud_render.scenebuilder.hybrid.contract import FrameSpan, cuda
 from cloud_render.scenebuilder.hybrid.project import NativeCut, Picture
 from cloud_render.scenebuilder.hybrid.render import native_transition_frame
+from cloud_render.scenebuilder.hybrid.creative_transitions import ripple_offset
 from cloud_render.scenebuilder.hybrid.transitions import (Transition, render_transition,
     PROFESSIONAL_IDS, professional_controls, NATIVE_PRESET_IDS, NATIVE_PRESET_KINDS,
     native_preset_controls, NATIVE_TRANSITIONS, TRANSITION_TIMINGS, apply_timing)
@@ -78,6 +79,26 @@ class TransitionTimingTests(unittest.TestCase):
         for kind, params in invalid:
             with self.subTest(kind=kind), self.assertRaises(ValueError):
                 Transition(kind, FrameSpan(10, 14), params=tuple(params.items()))
+
+    def test_ripple_controls_are_registered_and_bounded(self):
+        self.assertEqual(NATIVE_TRANSITIONS["concat.ripple"], "ripple")
+        transition = Transition(
+            "ripple", FrameSpan(10, 14),
+            params=(("amplitude", 42.), ("frequency", 7.), ("decay", 2.)),
+        )
+        self.assertEqual(transition.progress(12), .5)
+        with self.assertRaises(ValueError):
+            Transition("ripple", FrameSpan(10, 14), params=(("amplitude", 65.),))
+        with self.assertRaises(ValueError):
+            Transition("page-curl", FrameSpan(10, 14), params=(("amplitude", 20.),))
+
+    def test_ripple_reference_offsets_are_bounded_and_endpoint_exact(self):
+        self.assertEqual(ripple_offset(.8, .5, 0., 1920, 1080), (0.0, 0.0))
+        self.assertEqual(ripple_offset(.8, .5, 1., 1920, 1080), (0.0, 0.0))
+        dx, dy = ripple_offset(.8, .5, .5, 1920, 1080)
+        self.assertGreater(abs(dx) + abs(dy), 0.0)
+        self.assertLess(abs(dx), .01)
+        self.assertEqual(dy, 0.0)
 
     def test_native_stage_composites_both_stacks_and_holds_the_outgoing_source(self):
         outgoing = Picture("old", "image", None, FrameSpan(0, 10), 0., 1., {})
@@ -186,6 +207,25 @@ class TransitionGpuTests(unittest.TestCase):
             Transition("iris", FrameSpan(10, 14)), 12)
         self.assertGreater(float(iris[1, 1, 2]), float(iris[1, 1, 0]))
         self.assertGreater(float(iris[0, 0, 0]), float(iris[0, 0, 2]))
+
+    def test_ripple_distorts_the_outgoing_surface_and_preserves_endpoints(self):
+        cp = self.cp
+        height, width = 64, 96
+        y, x = cp.mgrid[0:height, 0:width]
+        outgoing = cp.empty((height, width, 4), dtype=cp.float32)
+        outgoing[..., 0] = x / (width - 1)
+        outgoing[..., 1] = y / (height - 1)
+        outgoing[..., 2] = .1
+        outgoing[..., 3] = 1
+        incoming = cp.empty_like(outgoing)
+        incoming[:] = cp.asarray([.1, .2, .9, 1.], dtype=cp.float32)
+        transition = Transition("ripple", FrameSpan(10, 14))
+        self.assertIs(render_transition(outgoing, incoming, transition, 10), outgoing)
+        self.assertIs(render_transition(outgoing, incoming, transition, 14), incoming)
+        frame = render_transition(outgoing, incoming, transition, 12)
+        unwarped = outgoing * .5 + incoming * .5
+        self.assertGreater(float(cp.max(cp.abs(frame - unwarped)).get()), 1e-4)
+        self.assertTrue(bool(cp.isfinite(frame).all()))
 
     def test_fade_middle_is_black(self):
         cp = self.cp
