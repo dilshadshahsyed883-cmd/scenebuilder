@@ -2322,6 +2322,24 @@ mod tests{
         assert_eq!(compact(&view).unwrap()["tracks"][1]["originalPictures"],0);
     }
     #[test]
+    fn direct_live_bulk_schemas_require_revision_and_batches_use_one_outer_revision() {
+        for name in ["bulk_animation", "bulk_transition", "bulk_effects", "bulk_canvas", "bulk_adjustment"] {
+            let direct = schema(name);
+            assert!(direct["properties"].get("expectedRevision").is_some(), "{name}");
+            assert!(direct["required"].as_array().unwrap().iter()
+                .any(|field| field.as_str() == Some("expectedRevision")), "{name}");
+        }
+        let batch = schema("batch_edit");
+        assert!(batch["required"].as_array().unwrap().iter()
+            .any(|field| field.as_str() == Some("expectedRevision")));
+        for operation in batch["properties"]["operations"]["items"]["oneOf"].as_array().unwrap() {
+            assert!(operation["properties"].get("expectedRevision").is_none());
+            assert!(!operation["required"].as_array().unwrap().iter()
+                .any(|field| field.as_str() == Some("expectedRevision")));
+        }
+    }
+
+    #[test]
     fn batch_schema_accepts_scoped_visual_ops_and_rejects_nested_or_ambiguous_ops(){
         let schema=schema("batch_edit");
         let check_raw=|value: Value|crate::schema::check(&schema,&value,&schema,"batch");
