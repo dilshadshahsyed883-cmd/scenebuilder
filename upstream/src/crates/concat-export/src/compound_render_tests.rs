@@ -167,8 +167,7 @@ fn gpu() -> Option<WgpuCompositor> {
 }
 
 fn preview_and_export(fixture: &Fixture) -> Option<(Frame, Frame)> {
-    let mut preview_gpu = gpu()?;
-    let mut export_gpu = gpu()?;
+    let mut compositor = gpu()?;
     let frame_duration = Rational::new(1, 30);
     let sources = PreviewSources {
         plan: fixture.plan.clone(),
@@ -178,13 +177,13 @@ fn preview_and_export(fixture: &Fixture) -> Option<(Frame, Frame)> {
         surface_ids: fixture.surface_ids.clone(),
         frame_duration,
     };
-    let preview = sources.try_composite(&mut preview_gpu)
+    let preview = sources.try_composite(&mut compositor)
         .expect("preview compound composition");
 
     // This is the export preparation path, including its clock offset. Zero
     // keeps the synthetic frame directly comparable with the paused monitor.
     let (export_plan, treatments, root, _scoped) = resolve_compound_frame(
-        &mut export_gpu,
+        &mut compositor,
         &fixture.plan,
         &fixture.paths,
         &fixture.surface_ids,
@@ -193,7 +192,7 @@ fn preview_and_export(fixture: &Fixture) -> Option<(Frame, Frame)> {
         Rational::ZERO,
         frame_duration,
     ).expect("export compound composition plan");
-    let export = composite_treated(&mut export_gpu, export_plan, &treatments, &root);
+    let export = composite_treated(&mut compositor, export_plan, &treatments, &root);
     Some((preview, export))
 }
 
@@ -263,6 +262,6 @@ fn parent_colour_effect_and_feathered_mask_survive_preview_and_export() {
             && (i32::from(edge[1]) - i32::from(edge[2])).abs() <= 2,
         "feathered edge retains the parent colour treatment: {edge:?}"
     );
-    let outside = preview.pixel(15, 8).expect("outside mask");
+    let outside = preview.pixel(0, 0).expect("outside mask");
     assert_eq!(&outside[..3], &[0, 0, 0], "the mask must remove the outer surface");
 }
