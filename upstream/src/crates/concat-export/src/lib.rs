@@ -2216,15 +2216,18 @@ fn render_picture(
             };
             let mut rendered = Vec::with_capacity(weights.len());
             for (sample_index, weight) in weights {
-                let sample_plan = if *sample_index == index {
-                    frame_plan.clone()
+                let sample = if *sample_index == index {
+                    compose_export_frame(
+                        device, &frame_plan, &treatments, &transitions,
+                        &compound_paths, &surface_ids, effect_offset, rate.frame_duration(),
+                    )?
                 } else {
-                    fill_sample_plan(*sample_index)?
+                    let sample_plan = fill_sample_plan(*sample_index)?;
+                    compose_export_frame(
+                        device, &sample_plan, &treatments, &transitions,
+                        &compound_paths, &surface_ids, effect_offset, rate.frame_duration(),
+                    )?
                 };
-                let sample = compose_export_frame(
-                    device, &sample_plan, &treatments, &transitions,
-                    &compound_paths, &surface_ids, effect_offset, rate.frame_duration(),
-                )?;
                 if device.lost() {
                     return Ok(sample);
                 }
