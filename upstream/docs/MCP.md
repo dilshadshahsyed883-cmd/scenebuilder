@@ -311,3 +311,5 @@ The native batch limit is 1024 operations. The runtime refusal message, tool des
 The capability report also exposes a structured `executionConstraints` field for direct tools. Batch operations distinguish project-timing edits, authored text, audio insertion, overlay composition, native command execution and preset-driven visual operations; audio insertion does not claim a rendered-frame preview. Library-only actions and job-control actions report no timeline preview/export path.
 
 The batch limits exposed by `editing_capabilities`, `concat_version` and the `batch_edit` schema are sourced from the runtime constants: 1024 operations per batch, 512 native commands per `native_commands` group, and 8192 native work units per batch. These limits are separate from the 2048-key limit used by GPU caption configuration.
+
+Before mutation, direct bulk target filters and nested `batch_edit` target filters are checked against the same per-operation target policy used by `editing_capabilities`. The `both` selector is accepted only when the operation supports both image and video; unsupported kinds receive an explicit refusal before the transaction starts.
