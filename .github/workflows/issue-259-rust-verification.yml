@@ -127,6 +127,7 @@ jobs:
             crates/concat-api/src/native_production.rs
             crates/concat-api/src/preview_jobs.rs
             crates/concat-host/src/media.rs
+            crates/concat-host/tests/export.rs
             crates/concat-mcp/src/production.rs
             crates/concat-mcp/src/capabilities.rs
             crates/concat-mcp/src/tools.rs
@@ -158,6 +159,7 @@ jobs:
             crates/concat-api/src/native_production.rs \
             crates/concat-api/src/preview_jobs.rs \
             crates/concat-host/src/media.rs \
+            crates/concat-host/tests/export.rs \
             crates/concat-mcp/src/production.rs \
             crates/concat-mcp/src/capabilities.rs \
             crates/concat-mcp/src/tools.rs \
@@ -180,6 +182,8 @@ jobs:
             crates/concat/src/studio/live_production.rs \
             crates/concat-api/src/native_production.rs \
             crates/concat-api/src/preview_jobs.rs \
+            crates/concat-host/src/media.rs \
+            crates/concat-host/tests/export.rs \
             crates/concat-mcp/src/production.rs \
             crates/concat-mcp/src/capabilities.rs \
             crates/concat-mcp/src/tools.rs \
@@ -304,6 +308,8 @@ jobs:
             crates/concat/src/studio/live_production.rs \
             crates/concat-api/src/native_production.rs \
             crates/concat-api/src/preview_jobs.rs \
+            crates/concat-host/src/media.rs \
+            crates/concat-host/tests/export.rs \
             crates/concat-mcp/src/production.rs \
             crates/concat-mcp/src/capabilities.rs \
             crates/concat-mcp/src/tools.rs \
@@ -313,6 +319,8 @@ jobs:
             crates/concat/src/studio/live_production.rs \
             crates/concat-api/src/native_production.rs \
             crates/concat-api/src/preview_jobs.rs \
+            crates/concat-host/src/media.rs \
+            crates/concat-host/tests/export.rs \
             crates/concat-mcp/src/production.rs \
             crates/concat-mcp/src/capabilities.rs \
             crates/concat-mcp/src/tools.rs \
