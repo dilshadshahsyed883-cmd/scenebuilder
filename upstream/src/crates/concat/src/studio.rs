@@ -14364,6 +14364,7 @@ impl Studio {
         );
         editor.set_media_selected_count(self.media.selected.len() as i32);
         editor.set_media_filter(self.media.filter);
+        editor.set_media_query(self.media.query.as_str().into());
         editor.set_media_jump_token(self.media_jump);
         editor.set_importing(false);
 
