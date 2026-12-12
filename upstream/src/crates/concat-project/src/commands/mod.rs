@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::{
     AppliedFilter, AudioTrack, Background, Clip, ClipKind, ClipMask, ColorRange, ColorSpace, Crop,
     CustomFont, Cutout, CutoutMode, Enhanced, Framing, KeyEase, KeyProperty, MediaItem, MediaKind,
-    MediaOrigin, Project, ShapeStyle, SpeedPoint, Stabilize, Stroke, TextStyle, Timeline, Track,
+    MediaOrigin, MediaProvenance, Project, ShapeStyle, SpeedPoint, Stabilize, Stroke, TextStyle, Timeline, Track,
     Transition, VideoSettings,
 };
 
@@ -321,6 +321,14 @@ pub enum Command {
     AddMedia {
         /// The probed file, as described by the host.
         item: NewMedia,
+    },
+    /// Imports a file with a validated source/provenance record. Duplicate
+    /// paths remain idempotent; existing provenance is never overwritten.
+    AddMediaWithProvenance {
+        /// The probed file, as described by the host.
+        item: NewMedia,
+        /// Caller claims and importer-recorded facts, kept separately.
+        provenance: MediaProvenance,
     },
     /// Removes a bin item and every clip referencing it, on *all* timelines
     /// - a clip whose media is gone would linger as a dead reference.
@@ -1239,6 +1247,7 @@ impl Command {
             Command::InsertMedia { time, .. } => bad([*time]),
             Command::CloseTrackGaps { at, .. } => bad(*at),
             Command::AddMedia { item }
+            | Command::AddMediaWithProvenance { item, .. }
             | Command::ReplaceMediaFromFile { item, .. }
             | Command::FillSlot { item, .. }
             | Command::ConsolidateClips { item, .. } => bad(item.duration) || bad(item.frame_rate),
@@ -1618,6 +1627,7 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
         command @ (Command::InsertMedia { .. } | Command::ReplaceMediaInSlot { .. }
             | Command::CloseTrackGaps { .. } | Command::CloseAllTrackGaps { .. } | Command::SetClipGroup { .. } | Command::SetClipGroupCollapsed { .. } | Command::SetNestedClipGroupCollapsed { .. } | Command::SetTimelineMagnetic { .. } | Command::SetGpuCaptionRequest { .. } | Command::SetCaptionPresetSettings { .. } | Command::RegroupCaptions { .. } | Command::SetPlanningProfile { .. } | Command::ImportGpuCaptions { .. } | Command::ScopedMoveClips { .. } | Command::ReplaceMediaFromFile { .. }) => editing::apply(project, mint, command),
         command @ (Command::AddMedia { .. }
+        | Command::AddMediaWithProvenance { .. }
         | Command::SetMediaPlaceholder { .. }
         | Command::FillSlot { .. }
         | Command::RemoveMedia { .. }
