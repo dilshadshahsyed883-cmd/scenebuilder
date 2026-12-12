@@ -158,7 +158,7 @@ impl CanvasMotionPreset {
             // returning. The shared center scale peak is independent.
             Self::BoomerangReturn => ([-0.3, -0.12], [0.3, 0.18]),
             Self::Alternating => {
-                if seed % 2 == 0 {
+                if seed.is_multiple_of(2) {
                     ([-0.32, -0.32], [0.0, 0.0])
                 } else {
                     ([0.32, 0.32], [0.0, 0.0])

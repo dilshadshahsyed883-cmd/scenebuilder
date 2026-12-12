@@ -81,14 +81,13 @@ fn gap_link_parents(clip: &Clip) -> impl Iterator<Item = &str> {
 fn links(project: &Project, tracks: &[String], from: f64) -> Result<(), CommandError> {
     let timeline = project.active();
     for clip in &timeline.clips {
-        if let Some(parent) = clip.detached_from.as_ref().and_then(|id| timeline.clip(id)) {
-            if (clip.end() > from || parent.end() > from)
-                && tracks.contains(&clip.track_id) != tracks.contains(&parent.track_id)
-            {
-                return Err(refused(
-                    "Include both linked audio and video tracks to preserve sync",
-                ));
-            }
+        if let Some(parent) = clip.detached_from.as_ref().and_then(|id| timeline.clip(id))
+            && (clip.end() > from || parent.end() > from)
+            && tracks.contains(&clip.track_id) != tracks.contains(&parent.track_id)
+        {
+            return Err(refused(
+                "Include both linked audio and video tracks to preserve sync",
+            ));
         }
         for key in ["gpuCaptionSource", "canvasOwner"] {
             if let Some(parent) = clip
@@ -96,14 +95,12 @@ fn links(project: &Project, tracks: &[String], from: f64) -> Result<(), CommandE
                 .get(key)
                 .and_then(serde_json::Value::as_str)
                 .and_then(|id| timeline.clip(id))
+                && (clip.end() > from || parent.end() > from)
+                && tracks.contains(&clip.track_id) != tracks.contains(&parent.track_id)
             {
-                if (clip.end() > from || parent.end() > from)
-                    && tracks.contains(&clip.track_id) != tracks.contains(&parent.track_id)
-                {
-                    return Err(refused(
-                        "Include source and linked caption/canvas tracks in the ripple scope",
-                    ));
-                }
+                return Err(refused(
+                    "Include source and linked caption/canvas tracks in the ripple scope",
+                ));
             }
         }
     }
@@ -1257,11 +1254,10 @@ pub(super) fn apply(
                     .and_then(|v| v.get("wordGroup")),
             )
             .map_err(|e| refused(&e))?
+                && artifact.cues.iter().all(|cue| !cue.words.is_empty())
             {
-                if artifact.cues.iter().all(|cue| !cue.words.is_empty()) {
-                    artifact.regroup(min, max).map_err(|e| refused(&e))?;
-                    commands = artifact.commands().map_err(|e| refused(&e))?;
-                }
+                artifact.regroup(min, max).map_err(|e| refused(&e))?;
+                commands = artifact.commands().map_err(|e| refused(&e))?;
             }
             // Import exact speech timing, then restore the user's saved look
             // rather than replacing nine gallery styles with a legacy default.
@@ -1291,30 +1287,30 @@ pub(super) fn apply(
             let mut created = None;
             for command in commands {
                 let outcome = super::apply(&mut staged, mint, command)?;
-                if let Some(id) = &outcome.created_id {
-                    if let Some(index) = staged.active().clips.iter().position(|c| &c.id == id) {
-                        let clip = staged.active_mut().clip_at_mut(index);
-                        clip.extra.insert(
-                            "gpuCaptionSource".into(),
-                            serde_json::Value::String(artifact.source_clip_id.clone()),
-                        );
-                        if let (Some(saved), Some(generated)) =
-                            (saved_style.as_ref(), clip.text.as_ref())
-                        {
-                            let mut styled = saved.clone();
-                            styled.content = generated.content.clone();
-                            styled.karaoke_words = generated.karaoke_words.clone();
-                            styled.karaoke_word = None;
-                            // Never show fake karaoke alignment without true word times.
-                            if styled.karaoke_words.is_empty() {
-                                styled.karaoke = false;
-                                styled.karaoke_background.clear();
-                            }
-                            clip.text = Some(styled);
+                if let Some(id) = &outcome.created_id
+                    && let Some(index) = staged.active().clips.iter().position(|c| &c.id == id)
+                {
+                    let clip = staged.active_mut().clip_at_mut(index);
+                    clip.extra.insert(
+                        "gpuCaptionSource".into(),
+                        serde_json::Value::String(artifact.source_clip_id.clone()),
+                    );
+                    if let (Some(saved), Some(generated)) =
+                        (saved_style.as_ref(), clip.text.as_ref())
+                    {
+                        let mut styled = saved.clone();
+                        styled.content = generated.content.clone();
+                        styled.karaoke_words = generated.karaoke_words.clone();
+                        styled.karaoke_word = None;
+                        // Never show fake karaoke alignment without true word times.
+                        if styled.karaoke_words.is_empty() {
+                            styled.karaoke = false;
+                            styled.karaoke_background.clear();
                         }
-                        if let Some(y) = saved_offset_y {
-                            clip.offset_y = y;
-                        }
+                        clip.text = Some(styled);
+                    }
+                    if let Some(y) = saved_offset_y {
+                        clip.offset_y = y;
                     }
                 }
                 created = outcome.created_id;
@@ -1353,16 +1349,14 @@ pub(super) fn apply(
                             .and_then(serde_json::Value::as_str)
                     })
                     .and_then(|id| staged.active().clip(id))
+                    && delta.abs() > 1e-8
+                    && !moves.iter().any(|m| {
+                        m.clip_id == parent.id && (m.start - parent.start - delta).abs() < 1e-6
+                    })
                 {
-                    if delta.abs() > 1e-8
-                        && !moves.iter().any(|m| {
-                            m.clip_id == parent.id && (m.start - parent.start - delta).abs() < 1e-6
-                        })
-                    {
-                        return Err(refused(
-                            "Select the linked source before moving its sound/captions",
-                        ));
-                    }
+                    return Err(refused(
+                        "Select the linked source before moving its sound/captions",
+                    ));
                 }
                 for linked in &originals {
                     if linked

@@ -14,17 +14,24 @@ const MAX_CLIPS: usize = 8192;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+/// Reusable project appearance and authoring settings.
 pub struct ProjectStyle {
+    /// Version of the stored style format.
     pub version: u32,
     // Pools contain distinct settings only, never the source sequence/count.
+    /// Appearance examples indexed by clip role.
     pub roles: BTreeMap<String, Vec<Appearance>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Optional caption preset settings.
     pub caption_preset: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Optional timeline background.
     pub timeline_background: Option<Background>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Stored compound appearance settings.
     pub compound_styles: Vec<crate::compound::CompoundStyle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Optional editor authoring settings.
     pub authoring: Option<AuthoringSettings>,
 }
 
@@ -32,25 +39,49 @@ pub struct ProjectStyle {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct AuthoringSettings {
+    /// Default transition duration in seconds.
     pub transition_duration: f64,
+    /// Optional default transition intensity.
     pub transition_intensity: Option<f64>,
+    /// Optional selected effect and its parameters.
     pub selected_effect: Option<AppliedFilter>,
     #[serde(default,skip_serializing_if="Option::is_none")]
+    /// Optional animation draft settings.
     pub animation: Option<AnimationDraft>,
     #[serde(default,skip_serializing_if="Option::is_none")]
+    /// Optional canvas preset draft.
     pub canvas_draft: Option<crate::canvas_preset::Config>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
+/// Editor draft for independently selected animation phases.
 pub struct AnimationDraft {
-    pub selected:i32,pub phase:i32,pub full:i32,pub entrance:i32,pub exit:i32,
-    pub entrance_seconds:f64,pub exit_seconds:f64,
-    pub smart:bool,pub smart_scales:[f64;3],
+    /// Selected animation category index.
+    pub selected:i32,
+    /// Selected animation phase index.
+    pub phase:i32,
+    /// Selected full-duration animation index.
+    pub full:i32,
+    /// Selected entrance animation index.
+    pub entrance:i32,
+    /// Selected exit animation index.
+    pub exit:i32,
+    /// Entrance duration in seconds.
+    pub entrance_seconds:f64,
+    /// Exit duration in seconds.
+    pub exit_seconds:f64,
+    /// Whether smart animation is enabled.
+    pub smart:bool,
+    /// Scale controls for the smart animation.
+    pub smart_scales:[f64;3],
+    /// Additional smart animation controls.
     pub smart_extra:crate::canvas_motion::SmartMotionExtra,
     // Native typed settings are canonicalized at capture and validation.
+    /// Native settings to preserve or apply.
     pub settings:Value,
 }
 impl AnimationDraft {
+    /// Validate the stored settings before applying them.
     pub fn validate(&self)->Result<(),String>{
         if [self.selected,self.full,self.entrance,self.exit].into_iter().any(|n|!(-1..=58).contains(&n))
             ||!(0..=2).contains(&self.phase)
@@ -65,6 +96,7 @@ impl AnimationDraft {
     }
 }
 impl AuthoringSettings {
+    /// Validate the stored settings before applying them.
     pub fn validate(&self)->Result<(),String>{
         if !self.transition_duration.is_finite()||!(0.1..=5.0).contains(&self.transition_duration)
             ||self.transition_intensity.is_some_and(|v|!v.is_finite()||!(0.0..=1.0).contains(&v)){
@@ -75,18 +107,18 @@ impl AuthoringSettings {
             canvas.validate()?;
             if !canvas.headline.text.is_empty()||!canvas.badge.text.is_empty()||canvas.adaptive_palette.is_some()||!portable_id(&canvas.headline.font_family)||!portable_id(&canvas.badge.font_family){return Err("Nonportable Canvas draft content".into());}
         }
-        if let Some(effect)=&self.selected_effect{
-            if !portable_id(&effect.id)||!effect.keys.is_empty()||effect.params.len()>128
-                ||effect.params.iter().any(|(k,v)|!portable_id(k)||!v.is_finite()){
+        if let Some(effect)=&self.selected_effect
+            && (!portable_id(&effect.id)||!effect.keys.is_empty()||effect.params.len()>128
+                ||effect.params.iter().any(|(k,v)|!portable_id(k)||!v.is_finite())){
                 return Err("Invalid portable effect draft controls".into());
             }
-        }
         Ok(())
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+/// Reusable appearance settings for a clip role.
 pub struct Appearance {
     scale: f64, x: f64, y: f64, rotation: f64, stretch_x: f64, stretch_y: f64,
     opacity: f64, flip_h: bool, flip_v: bool, blend: String,
@@ -137,9 +169,9 @@ fn portable_slots(value:&Value)->Option<Value>{
                 // Native controls only; no free-form metadata or source references.
                 let scalar=matches!(key.as_str(),"strength"|"speed"|"intensity"|"start_scale"|"middle_scale"|"end_scale"|"peak_time"|"entry_seconds"|"hold_seconds"|"exit_seconds"|"focus_hold_seconds"|"delay_seconds"|"reverse");
                 let pair=matches!(key.as_str(),"focus_middle"|"start_anchor"|"end_anchor");
-                if scalar && (v.is_number()||v.is_boolean()) {map.insert(key.clone(),v.clone());}
-                else if pair && (v.is_null()||v.as_array().is_some_and(|a|a.len()==2&&a.iter().all(Value::is_number))){map.insert(key.clone(),v.clone());}
-                else if key=="easing" && v.as_str().is_some_and(|s|matches!(s,"Linear"|"Smooth"|"Cinematic")) {map.insert(key.clone(),v.clone());}
+                if (scalar && (v.is_number()||v.is_boolean()))
+                    || (pair && (v.is_null()||v.as_array().is_some_and(|a|a.len()==2&&a.iter().all(Value::is_number))))
+                    || (key=="easing" && v.as_str().is_some_and(|s|matches!(s,"Linear"|"Smooth"|"Cinematic"))) {map.insert(key.clone(),v.clone());}
                 else if key=="smart_extra"{
                     let mut extra=serde_json::Map::new();
                     for (k,x) in v.as_object()?{
@@ -270,10 +302,10 @@ fn capture_appearance(c: &Clip) -> Result<Appearance, String> {
     let canvas=portable_canvas(c)?;
     let motion = capture_motion(c);
     let owned = crate::motion_preset::generated_ownership(c).and_then(|o|o.style);
-    let background = if canvas.is_some() {None} else if owned.as_ref().is_some_and(|s|s.owns_background && s.applied_background==c.background) {
+    let background = if canvas.is_some() || owned.as_ref().is_some_and(|s|s.owns_background && s.applied_background==c.background) {
         None
     } else { c.background.clone().filter(portable_background) };
-    let mask = if canvas.is_some() {None} else if owned.as_ref().is_some_and(|s|s.owns_mask && s.applied_mask==c.mask) {None} else {c.mask};
+    let mask = if canvas.is_some() || owned.as_ref().is_some_and(|s|s.owns_mask && s.applied_mask==c.mask) {None} else {c.mask};
     let text_style = c.text.as_ref().map(style_only).transpose()?;
     let transition = c.transition_in.clone().filter(|t|portable_id(&t.id));
     let keys=if motion.is_none()&&canvas.is_none(){c.keys.iter().copied().filter(|k|k.property!=crate::model::KeyProperty::Volume).collect()}else{Vec::new()};
@@ -284,6 +316,7 @@ fn capture_appearance(c: &Clip) -> Result<Appearance, String> {
         shape_stroke:c.shape.as_ref().map(|s|s.stroke.clone()),motion,transition,canvas,keys })
 }
 
+/// Capture reusable appearance settings from a project.
 pub fn capture(project: &Project) -> Result<ProjectStyle, String> {
     let timeline = project.active();
     let mut roles: BTreeMap<String,Vec<Appearance>> = BTreeMap::new();
@@ -323,8 +356,24 @@ pub fn capture(project: &Project) -> Result<ProjectStyle, String> {
     Ok(ProjectStyle {version:1,roles,caption_preset,timeline_background,compound_styles,authoring:None})
 }
 
-pub struct SlotPlan {pub base:Clip,pub settings:Value}
-pub struct ApplyPlan { pub commands: Vec<Command>, pub targets: usize, pub skipped: usize, pub slots:Vec<SlotPlan>, pub authoring:Option<AuthoringSettings> }
+/// Style application settings for one destination clip.
+pub struct SlotPlan {
+/// Base clip whose appearance is reused.
+pub base:Clip,
+/// Native settings to preserve or apply.
+pub settings:Value}
+/// Native edits and accounting for a style application.
+pub struct ApplyPlan {
+/// Native commands that apply the style.
+pub commands: Vec<Command>,
+/// Number or identifiers of applicable targets.
+pub targets: usize,
+/// Number of incompatible items skipped.
+pub skipped: usize,
+/// Per-clip style application plans.
+pub slots:Vec<SlotPlan>,
+/// Optional editor authoring settings.
+pub authoring:Option<AuthoringSettings> }
 
 /// Resolve destination scopes only at application time. Multiple distinct
 /// settings for a role are cycled in canonical order, not by source media IDs
@@ -369,7 +418,7 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
         let a=&pool[*index%pool.len()];*index+=1;
         // Existing authored Canvas layouts may only be changed by the
         // existing Canvas command. Never copy their generated companion IDs.
-        if crate::motion_preset::has_canvas_preset(c)&&a.canvas.is_none()&&!a.motion.as_ref().is_some_and(|m|m.preset==crate::unified_motion::ID){skipped+=1;continue;}
+        if crate::motion_preset::has_canvas_preset(c)&&a.canvas.is_none()&&a.motion.as_ref().is_none_or(|m| m.preset != crate::unified_motion::ID){skipped+=1;continue;}
         let canvas=if let Some(config)=&a.canvas{
             if !c.kind.is_visual() {skipped+=1;continue;}
             let mut config=config.clone();
@@ -385,7 +434,7 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
             if config.headline.text.is_empty(){config.headline.enabled=false;}
             if config.badge.text.is_empty(){config.badge.enabled=false;}
             config.validate()?;
-            if !crate::canvas_preset::conflicts(project,&[c.id.clone()]).is_empty(){
+            if !crate::canvas_preset::conflicts(project,std::slice::from_ref(&c.id)).is_empty(){
                 skipped+=1;continue;
             }
             Some(config)
@@ -540,15 +589,12 @@ mod tests {
 
     #[test]
     fn text_settings_never_contain_source_words() {
-        let mut source=TextStyle::default();
-        source.content="PRIVATE SOURCE TRANSCRIPT".into();
-        source.font_size=0.05; source.color="#ffff00".into();
+        let source = TextStyle { content: "PRIVATE SOURCE TRANSCRIPT".into(), font_size: 0.05, color: "#ffff00".into(), ..Default::default() };
         let saved=style_only(&source).unwrap();
         assert!(saved.get("content").is_none());
         assert!(saved.get("karaokeWords").is_none());
         assert!(!saved.to_string().contains("PRIVATE SOURCE TRANSCRIPT"));
-        let mut destination=TextStyle::default();
-        destination.content="DESTINATION WORDS".into();
+        let destination = TextStyle { content: "DESTINATION WORDS".into(), ..Default::default() };
         let applied=decode_text(&saved,&destination).unwrap();
         assert_eq!(applied.content,destination.content);
         assert_eq!(applied.font_size,source.font_size);

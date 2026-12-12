@@ -87,9 +87,9 @@ pub(super) fn apply(
                 }
                 if link.is_null(){applied|=clip.extra.remove("concatTypographyLink").is_some();}
                 else{
-                    if !link.as_object().is_some_and(|m|m.len()==3)
+                    if link.as_object().is_none_or(|m| m.len() != 3)
                         || !link["id"].as_str().is_some_and(|v|!v.is_empty()&&v.len()<=128)
-                        || !link["slot"].as_u64().is_some_and(|v|v<24)
+                        || link["slot"].as_u64().is_none_or(|v| v >= 24)
                         || !link["baseline"].is_object() || link.to_string().len()>8192 {
                         return Err(CommandError::UnsafeEdit{reason:"Invalid typography link".into()});
                     }
@@ -100,7 +100,7 @@ pub(super) fn apply(
                 let color=|key:&str|g[key].as_str().is_some_and(|s|matches!(s.len(),7|9)&&s.starts_with('#')&&s.as_bytes()[1..].iter().all(|b|b.is_ascii_hexdigit()));
                 if clip.kind!=crate::model::ClipKind::Image||clip.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true)
                     ||!color("from")||!color("to")||!g["angle"].as_f64().is_some_and(|n|n.is_finite()&&(-360.0..=360.0).contains(&n))
-                    ||!g.as_object().is_some_and(|o|o.len()==3){return Err(CommandError::UnsafeEdit{reason:"Invalid editable overlay gradient".into()});}
+                    ||g.as_object().is_none_or(|o| o.len() != 3){return Err(CommandError::UnsafeEdit{reason:"Invalid editable overlay gradient".into()});}
                 applied|=clip.extra.insert("concatOverlayGradient".into(),g.clone()).as_ref()!=Some(&g);
             }
             if let Some(name) = patch.name {

@@ -21,6 +21,7 @@ pub fn caption_target(clip: &Clip) -> bool {
         && !clip.extra.contains_key("concatTypographyLink")
 }
 
+/// Return whether this clip has a recognized caption identity.
 pub fn identified_caption(clip: &Clip) -> bool {
     caption_target(clip) && (caption_hidden(clip)
         || clip.extra.contains_key("gpuCaptionSource")
@@ -118,12 +119,11 @@ pub fn style_for_clip(
         original.content.clone()
     };
     style.karaoke_words = original.karaoke_words.clone();
-    if style.karaoke_words.is_empty() {
-        if let Some(words) = source.extra.get("captionWords") {
+    if style.karaoke_words.is_empty()
+        && let Some(words) = source.extra.get("captionWords") {
             style.karaoke_words = serde_json::from_value(words.clone())
                 .map_err(|e| format!("Invalid caption word timings: {e}"))?;
         }
-    }
     if uppercase {
         for word in &mut style.karaoke_words {
             word.text = word.text.to_uppercase();

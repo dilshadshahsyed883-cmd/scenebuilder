@@ -66,8 +66,7 @@ mod tests {
             assert!(ui_endpoint(above, lower, upper) > upper);
             assert!(ui_endpoint(f32::NAN, lower, upper).is_nan());
         }
-        let mut controls = CanvasMotionControls::default();
-        controls.peak_time = ui_endpoint(0.8, 0.2, 0.8);
+        let mut controls = CanvasMotionControls { peak_time: ui_endpoint(0.8, 0.2, 0.8), ..Default::default() };
         assert!(controls.valid());
         controls.peak_time = ui_endpoint(f32::from_bits(0.8f32.to_bits()+1), 0.2, 0.8);
         assert!(!controls.valid());

@@ -188,6 +188,7 @@ pub fn valid_cinematic_luts(chain: &[AppliedFilter]) -> bool {
     true
 }
 
+/// Replace the matching effect or append it when absent.
 pub fn upsert_effect(chain:&mut Vec<AppliedFilter>,mut entry:AppliedFilter) {
     if entry.id.starts_with("concat.lut-") {
         let first = chain.iter().position(|old| old.id.starts_with("concat.lut-"));
@@ -1822,22 +1823,30 @@ impl Default for ShapeStyle {
 pub struct TextAccent {
     /// 1,2,3 select a family preset; zero disables it.
     pub kind: u8,
+    /// Colour used to render this accent.
     pub color: String,
     /// Width as frame width; height/thickness and spacing as frame height.
     pub width: f64,
+    /// Height of the rendered element.
     pub height: f64,
+    /// Spacing around the rendered element.
     pub spacing: f64,
     /// Local offset from the text block center (frame fractions).
     pub offset_x: f64,
+    /// Vertical offset from the frame centre.
     pub offset_y: f64,
+    /// Opacity of the rendered element.
     pub opacity: f64,
+    /// Softness of the rendered edge.
     pub feather: f64,
 }
 impl Default for TextAccent {
     fn default()->Self{Self{kind:0,color:"#F6C648".into(),width:0.30,height:0.018,spacing:0.012,offset_x:0.0,offset_y:0.0,opacity:0.9,feather:0.25}}
 }
 impl TextAccent {
+    /// Default background accent for text.
     pub fn backdrop()->Self{Self{color:"#000000".into(),width:0.45,height:0.22,opacity:0.65,feather:0.65,..Self::default()}}
+    /// Normalize accent values to their supported ranges.
     pub fn tidy(mut self)->Self{
         fn bound(v:f64,lo:f64,hi:f64,default:f64)->f64{if v.is_finite(){v.clamp(lo,hi)}else{default}}
         self.kind=self.kind.min(3);
@@ -1852,12 +1861,15 @@ impl TextAccent {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+/// Native text appearance and layout settings.
 pub struct TextStyle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Optional foreground text accent.
     pub decoration: Option<TextAccent>,
     /// Fit solid backgrounds to shaped words plus padding, not the wrap box.
     pub background_fit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Optional background text accent.
     pub backdrop: Option<TextAccent>,
     /// The words themselves, newlines included. The clip's display name is
     /// snapshotted from the first non-empty line.

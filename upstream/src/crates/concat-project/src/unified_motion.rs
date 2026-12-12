@@ -68,9 +68,8 @@ fn schedule_segments(duration:f64,slots:&Slots)->Result<(Vec<MotionSegment>,f64,
     let out_start=if slots.out.is_some(){(duration-out_duration).max(0.0)}else{duration};
     let gap=(out_start-in_end).max(0.0);
     let mut segments:Vec<MotionSegment>=Vec::new();
-    if let Some(slot)=slots.entrance{
-        if in_end>0.0{segments.push((Phase::In,slot,0.0,in_end));}
-    }
+    if let Some(slot)=slots.entrance
+        && in_end>0.0{segments.push((Phase::In,slot,0.0,in_end));}
     if let Some(slot)=slots.combo.filter(|_|gap>MIN_MOTION_SECONDS){
         if whole_shot_camera_move(slot.preset_index){
             // Camera moves traverse the available Combo span once; shared speed
@@ -91,9 +90,8 @@ fn schedule_segments(duration:f64,slots:&Slots)->Result<(Vec<MotionSegment>,f64,
             }
         }
     }
-    if let Some(slot)=slots.out{
-        if out_start<duration{segments.push((Phase::Out,slot,out_start,duration));}
-    }
+    if let Some(slot)=slots.out
+        && out_start<duration{segments.push((Phase::Out,slot,out_start,duration));}
     Ok((segments,in_end,out_start))
 }
 /// Phase-specific library membership. These are intentionally curated rather
@@ -1205,9 +1203,7 @@ mod phase_catalogue_tests {
         let clip=Clip::blank("speed","T1",ClipKind::Video,"video",0.0,6.0);
         for index in [8,0,9] { // Basic Fade In, Physics Spring Zoom, Canvas Top-left
             let make=|speed:f64|{
-                let mut slots=Slots::default();
-                slots.entrance=Some(Slot{preset_index:index});
-                slots.speed=speed;
+                let slots = Slots { entrance: Some(Slot{preset_index:index}), speed, ..Default::default() };
                 keys_with_geometry(&clip,1.0/30.0,&slots,None).unwrap()
             };
             let slow=make(0.5);
@@ -1220,9 +1216,7 @@ mod phase_catalogue_tests {
 
     #[test]
     fn speed_is_persisted_and_legacy_slot_recipes_default_to_normal_rate(){
-        let mut slots=Slots::default();
-        slots.entrance=Some(Slot{preset_index:8});
-        slots.speed=2.0;
+        let slots = Slots { entrance: Some(Slot{preset_index:8}), speed: 2.0, ..Default::default() };
         let saved=serde_json::to_value(&slots).unwrap();
         assert_eq!(saved["speed"].as_f64(),Some(2.0));
         let restored:Slots=serde_json::from_value(saved).unwrap();
@@ -1249,14 +1243,10 @@ mod phase_catalogue_tests {
     fn short_clips_remain_valid_when_animation_timing_exceeds_clip_length(){
         let clip=Clip::blank("short-speed","T1",ClipKind::Video,"video",0.0,0.5);
         for index in [8,0,9] {
-            let mut slots=Slots::default();
-            slots.entrance=Some(Slot{preset_index:index});
-            slots.speed=0.25;
+            let slots = Slots { entrance: Some(Slot{preset_index:index}), speed: 0.25, ..Default::default() };
             assert!(!keys_with_geometry(&clip,1.0/30.0,&slots,None).unwrap().is_empty());
         }
-        let mut combo=Slots::default();
-        combo.combo=Some(Slot{preset_index:27});
-        combo.speed=3.0;
+        let combo = Slots { combo: Some(Slot{preset_index:27}), speed: 3.0, ..Default::default() };
         assert!(!keys_with_geometry(&clip,1.0/30.0,&combo,None).unwrap().is_empty());
     }
 

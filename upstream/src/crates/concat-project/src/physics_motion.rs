@@ -20,18 +20,31 @@ fn damped_release(t:f64,decay:f64,frequency:f64)->f64{
 /// Stable IDs are used by app preferences, never by the project manifest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PhysicsPreset {
+    /// Spring zoom.
     SpringZoom,
+    /// Pendulum.
     Pendulum,
+    /// Gravity bounce.
     GravityBounce,
+    /// Elastic pop.
     ElasticPop,
+    /// Inertia glide.
     InertiaGlide,
+    /// Damped shake.
     DampedShake,
+    /// Spring slide.
     SpringSlide,
+    /// Floating bob.
     FloatingBob,
+    /// Recoil kick.
     RecoilKick,
+    /// Spiral zoom.
     SpiralZoom,
+    /// Orbit motion.
     OrbitMotion,
+    /// Zigzag drift.
     ZigzagDrift,
+    /// Tumble settle.
     TumbleSettle,
 }
 
@@ -39,9 +52,11 @@ pub enum PhysicsPreset {
 /// manifest does not need a desktop-only physics extension.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PhysicsControls {
+    /// Strength of the motion.
     pub strength: f64,
     /// Fraction of the clip over which the motion evolves (0.1..=1).
     pub duration: f64,
+    /// Speed of the motion.
     pub speed: f64,
     /// Energy/springiness: higher values retain oscillation for longer.
     pub intensity: f64,
@@ -74,6 +89,7 @@ impl PhysicsControls {
 }
 
 impl PhysicsPreset {
+    /// Every physics preset in catalogue order.
     pub const ALL: [Self; 13] = [
         Self::SpringZoom,
         Self::Pendulum,
@@ -90,10 +106,12 @@ impl PhysicsPreset {
         Self::TumbleSettle,
     ];
 
+    /// Resolve a preset from its catalogue index.
     pub fn from_index(index: i32) -> Option<Self> {
         usize::try_from(index).ok().and_then(|i| Self::ALL.get(i).copied())
     }
 
+    /// Stable identifier for this preset.
     pub const fn id(self) -> &'static str {
         match self {
             Self::SpringZoom => "physics.spring-zoom",
@@ -237,7 +255,7 @@ impl PhysicsPreset {
         let controls = controls.safe();
         let active = (last * controls.duration).ceil().clamp(2.0, last);
         let steps = (active as usize)
-            .min((96.0 * controls.speed.max(1.0)).ceil() as usize).min(240).max(2);
+            .min((96.0 * controls.speed.max(1.0)).ceil() as usize).clamp(2, 240);
         let mut frames: Vec<f64> = (0..=steps)
             .map(|i| (i as f64 * active / steps as f64).round()).collect();
         frames.push(last);
@@ -275,12 +293,7 @@ impl PhysicsPreset {
         Ok((keys, preview))
     }
 
-    /// Sample physically modelled displacement at normalized clip time.
-    /// Motion is expressed in the same transform units as the native editor.
-    fn value(self, clip: &Clip, t: f64) -> f64 {
-        self.value_with(clip, t, PhysicsControls::default())
-    }
-
+    /// Sample physically modelled displacement in native transform units.
     fn value_with(self, clip: &Clip, t: f64, controls: PhysicsControls) -> f64 {
         if !self.extended_properties().is_empty() {
             return self.extended_value(clip, self.property(), t, controls);
@@ -352,10 +365,12 @@ impl PhysicsPreset {
         base + (original - base) * controls.strength
     }
 
+    /// Generate native motion keys using default controls.
     pub fn keys(self, clip: &Clip, frame: f64) -> Result<(Vec<ClipKey>, f64), PresetError> {
         self.keys_with(clip, frame, PhysicsControls::default())
     }
 
+    /// Generate native motion keys using the supplied controls.
     pub fn keys_with(
         self, clip: &Clip, frame: f64, controls: PhysicsControls,
     ) -> Result<(Vec<ClipKey>, f64), PresetError> {
@@ -413,10 +428,12 @@ impl PhysicsPreset {
         Ok((keys, preview))
     }
 
+    /// Build the native edit using default controls.
     pub fn command(self, clip: &Clip, frame: f64) -> Result<(Command, f64), PresetError> {
         self.command_with(clip, frame, PhysicsControls::default())
     }
 
+    /// Build the native edit using the supplied controls.
     pub fn command_with(
         self, clip: &Clip, frame: f64, controls: PhysicsControls,
     ) -> Result<(Command, f64), PresetError> {
