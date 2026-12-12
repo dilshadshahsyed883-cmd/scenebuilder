@@ -1001,6 +1001,45 @@ pub fn framing_focal_offset(
     (offset_x.is_finite()&&offset_y.is_finite()).then_some((f64::from(offset_x),f64::from(offset_y)))
 }
 
+/// Whether the entire output frame maps inside the cropped picture after
+/// scale, rotation and translation. Fit intentionally returns false when
+/// the aspect ratios differ; fill callers use this to refuse blank edges.
+pub fn framing_covers_canvas(
+    picture:(f64,f64),
+    frame:(u32,u32),
+    scale:f64,
+    rotation:f64,
+    offset:(f64,f64),
+)->bool{
+    let (picture_width,picture_height)=(picture.0 as f32,picture.1 as f32);
+    let (frame_width,frame_height)=(frame.0 as f32,frame.1 as f32);
+    let (scale,rotation)=(scale as f32,rotation as f32);
+    let (offset_x,offset_y)=(offset.0 as f32,offset.1 as f32);
+    if !(picture_width.is_finite()&&picture_height.is_finite()
+        &&picture_width>0.0&&picture_height>0.0
+        &&frame_width>0.0&&frame_height>0.0
+        &&scale.is_finite()&&scale>0.0&&rotation.is_finite()
+        &&offset_x.is_finite()&&offset_y.is_finite()) {
+        return false;
+    }
+    let fit=(frame_width/picture_width).min(frame_height/picture_height);
+    let fitted_width=(picture_width*fit).round().max(1.0);
+    let fitted_height=(picture_height*fit).round().max(1.0);
+    let centre_x=frame_width*0.5+offset_x*frame_width;
+    let centre_y=frame_height*0.5+offset_y*frame_height;
+    let (sin,cos)=rotation.to_radians().sin_cos();
+    for (x,y) in [(0.0,0.0),(frame_width,0.0),(frame_width,frame_height),(0.0,frame_height)] {
+        let dx=x-centre_x;
+        let dy=y-centre_y;
+        let local_x=(dx*cos+dy*sin)/scale;
+        let local_y=(-dx*sin+dy*cos)/scale;
+        let u=local_x/fitted_width+0.5;
+        let v=local_y/fitted_height+0.5;
+        if !(u>=0.0&&u<=1.0&&v>=0.0&&v<=1.0) {return false;}
+    }
+    true
+}
+
 /// Which shape a clip's mask keeps. The names are written into project
 /// files, so they are stable for ever.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -3318,6 +3357,17 @@ mod framing_focal_tests {
         let left=framing_focal_offset((1920.0,1080.0),(1920,1080),1.0,0.0,(0.0,0.5)).unwrap();
         assert!(left.0>0.0);
         assert_eq!(left.1,0.0);
+    }
+
+    #[test]
+    fn fill_requires_the_frame_corners_to_remain_inside_the_picture() {
+        let picture=(1920.0,1080.0);
+        let frame=(1080,1920);
+        let fill=framing_scale(Framing::Fill,picture,(1080.0,1920.0),0.0).unwrap();
+        assert!(framing_covers_canvas(picture,frame,fill,0.0,(0.0,0.0)));
+        assert!(!framing_covers_canvas(picture,frame,fill,0.0,(-3.0,0.0)));
+        let fit=framing_scale(Framing::Fit,picture,(1080.0,1920.0),0.0).unwrap();
+        assert!(!framing_covers_canvas(picture,frame,fit,0.0,(0.0,0.0)));
     }
 
     #[test]
