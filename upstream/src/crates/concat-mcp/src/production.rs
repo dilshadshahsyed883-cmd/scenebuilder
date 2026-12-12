@@ -2178,6 +2178,31 @@ mod compositing_inspect_tests {
     }
 
     #[test]
+    fn inspection_supports_bounded_ranges_and_requested_fields() {
+        let mut project=concat_project::model::Project::new();
+        let base=concat_project::model::Clip::blank(
+            "base","T1",concat_project::model::ClipKind::Video,"base",0.0,5.0);
+        let overlay=concat_project::model::Clip::blank(
+            "overlay","T2",concat_project::model::ClipKind::Video,"overlay",0.0,5.0);
+        project.active_mut().clips.push(Arc::new(base));
+        project.active_mut().clips.push(Arc::new(overlay));
+        let view=json!({"project":serde_json::to_value(&project).unwrap()});
+        let result=compositing_inspect(&view,&json!({
+            "clipId":"overlay","startTime":1.0,"endTime":3.0,
+            "fields":["opacity","underlyingLayers"]
+        })).unwrap();
+        assert_eq!(result["inspectionRange"]["start"],1.0);
+        assert_eq!(result["inspectionRange"]["end"],3.0);
+        assert_eq!(result["sampleTime"],2.0);
+        assert!(result["target"]["effectiveOpacityAtTime"].is_number());
+        assert!(result["target"].get("blendMode").is_none());
+        assert!(result.get("crop").is_none());
+        assert!(result.get("isolationPlan").is_none());
+        assert!(result["layersOverlappingRangeBottomToTop"].is_array());
+        assert!(result.get("visibleLayerStackBottomToTop").is_none());
+    }
+
+    #[test]
     fn inspection_rejects_times_outside_the_selected_clip() {
         let mut project=concat_project::model::Project::new();
         let clip=concat_project::model::Clip::blank(
