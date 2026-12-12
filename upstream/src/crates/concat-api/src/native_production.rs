@@ -1475,6 +1475,28 @@ pub fn shared_overlay_asset_catalogue(config:&std::path::Path)->Result<Value,Api
     let mut rows=overlay_asset_catalogue()?.as_array().cloned().unwrap_or_default();
     if !config.join("overlay-assets").exists(){return Ok(json!(rows));}
     let folder=video_asset_folder(config,false)?;
+    // The catalogue is requested by the UI during refreshes. Reuse probed
+    // metadata while every file's name, size and modification time is stable.
+    let mut fingerprint_parts=Vec::new();
+    for entry in std::fs::read_dir(&folder).map_err(|e|ApiError::failed(e.to_string()))?{
+        let path=entry.map_err(|e|ApiError::failed(e.to_string()))?.path();
+        let Some(name)=path.file_name().and_then(|s|s.to_str()) else{continue;};
+        let meta=std::fs::symlink_metadata(&path).map_err(|e|ApiError::failed(e.to_string()))?;
+        let modified=meta.modified().ok()
+            .and_then(|time|time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|time|time.as_nanos()).unwrap_or_default();
+        fingerprint_parts.push(format!("{name}:{}:{modified}:{}",meta.len(),meta.file_type().is_symlink()));
+    }
+    fingerprint_parts.sort();
+    use sha2::{Digest,Sha256};
+    let fingerprint=format!("{:x}",Sha256::digest(fingerprint_parts.join("\n").as_bytes()));
+    static SHARED_CACHE:std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf,(String,Value)>>> =
+        std::sync::OnceLock::new();
+    if let Ok(cache)=SHARED_CACHE.get_or_init(||std::sync::Mutex::new(std::collections::HashMap::new())).lock(){
+        if let Some((cached_fingerprint,catalogue))=cache.get(&folder){
+            if cached_fingerprint==&fingerprint{return Ok(catalogue.clone());}
+        }
+    }
     let mut custom=std::collections::BTreeMap::<String,std::path::PathBuf>::new();
     for entry in std::fs::read_dir(&folder).map_err(|e|ApiError::failed(e.to_string()))?{
         let path=entry.map_err(|e|ApiError::failed(e.to_string()))?.path();
@@ -1560,7 +1582,11 @@ pub fn shared_overlay_asset_catalogue(config:&std::path::Path)->Result<Value,Api
             "placementAction":"overlay_add","layerKind":"video"
         }));
     }
-    Ok(json!(rows))
+    let catalogue=json!(rows);
+    if let Ok(mut cache)=SHARED_CACHE.get_or_init(||std::sync::Mutex::new(std::collections::HashMap::new())).lock(){
+        cache.insert(folder,(fingerprint,catalogue.clone()));
+    }
+    Ok(catalogue)
 }
 
 /// Asset preparation does not edit the timeline or import media. It must run
