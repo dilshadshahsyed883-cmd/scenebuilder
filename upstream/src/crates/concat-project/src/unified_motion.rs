@@ -43,7 +43,8 @@ pub fn preset_id(i:i32)->Option<&'static str>{Some(match curve(i)?{
     Curve::Basic(p)=>p.id(),Curve::Physics(p)=>p.id(),Curve::Path(p)=>p.id()
 })}
 const COMBO_CYCLE_SECONDS:f64=7.0;
-fn whole_shot_camera_move(index:i32)->bool{matches!(index,59..=61)}
+pub fn image_only(index:i32)->bool{matches!(index,59..=61)}
+fn whole_shot_camera_move(index:i32)->bool{image_only(index)}
 fn combo_reference_seconds(index:i32,middle:f64)->f64{
     if whole_shot_camera_move(index){middle.max(MIN_MOTION_SECONDS)}else{COMBO_CYCLE_SECONDS}
 }
@@ -463,7 +464,7 @@ impl Coverage {
             (self.bounds[1]+ty+(self.bounds[0]+self.travel[0])*turn)/self.half[1],
         ]
     }
-    fn plan(&self,samples:&mut [Sample]){
+    fn plan(&self,samples:&mut [Sample])->f64{
         let original:Vec<_>=samples.iter().map(|s|s.1).collect();
         let attenuate=|v:[f64;5],fraction:f64|{
             let mut pose=v;
@@ -494,6 +495,7 @@ impl Coverage {
             let needed=self.required(sample.1);
             sample.1[0]=sample.1[0].max(needed[0]).max(needed[1]).min(ranges::MAX_SCALE);
         }
+        fraction
     }
     fn contains(&self,v:[f64;5])->bool{
         let needed=self.required(v);
@@ -681,6 +683,9 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     let middle=(out_start-in_end).max(0.0);
     let has_combo=segments.iter().any(|segment|segment.0==Phase::Combo);
     if segments.is_empty(){return Ok(Vec::new());}
+    if has_combo&&slots.combo.is_some_and(|slot|image_only(slot.preset_index))&&geometry.is_none(){
+        return Err(error("Image camera moves require known source dimensions to verify safe coverage."));
+    }
     // Reserve room for neutral gaps and endpoints. Distribute remaining
     // samples by each segment's unmet demand, not equally by phase count.
     // Build each primitive once. Count the union of potentially animated
@@ -860,7 +865,12 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
         push_sample(&mut samples,at,evaluate(at),rest);
     }
     let coverage=geometry.map(|g|Coverage::new(base,g,&samples));
-    if let Some(coverage)=&coverage{coverage.plan(&mut samples);}
+    if let Some(coverage)=&coverage{
+        let fraction=coverage.plan(&mut samples);
+        if slots.combo.is_some_and(|slot|image_only(slot.preset_index))&&fraction<1.0-1e-6{
+            return Err(format!("Image camera move refused: only {:.1}% of the requested motion fits safe source coverage.",fraction*100.0));
+        }
+    }
     let mut tangents:[Vec<f64>;5]=std::array::from_fn(|n|smooth_tangents(&samples,n));
     let mut incoming=tangents.clone();
     for (i,sample) in samples.iter().enumerate(){
@@ -1273,6 +1283,7 @@ mod phase_catalogue_tests {
         for (offset,id) in expected.into_iter().enumerate(){
             let index=59+offset as i32;
             assert_eq!(preset_id(index),Some(id));
+            assert!(image_only(index));
             assert!(compatible(index,Phase::Combo));
             assert!(!compatible(index,Phase::In));
             assert!(!compatible(index,Phase::Out));
@@ -1286,13 +1297,13 @@ mod phase_catalogue_tests {
             let slots=Slots{combo:Some(Slot{preset_index:index}),..Slots::default()};
             keys_with_geometry(&clip,1.0/30.0,&slots,geometry).unwrap()
         };
-        let push=make(59,None);
-        let pull=make(61,None);
+        let geometry=Geometry::for_size(&clip,(1920,1080),(1920,1080)).unwrap();
+        let push=make(59,Some(geometry));
+        let pull=make(61,Some(geometry));
         let push_scale:Vec<_>=push.iter().filter(|key|key.property==KeyProperty::Scale).collect();
         let pull_scale:Vec<_>=pull.iter().filter(|key|key.property==KeyProperty::Scale).collect();
         assert!((push_scale.last().unwrap().value/push_scale.first().unwrap().value-1.05).abs()<1e-4);
         assert!((pull_scale.first().unwrap().value/pull_scale.last().unwrap().value-1.05).abs()<1e-4);
-        let geometry=Geometry::for_size(&clip,(1920,1080),(1920,1080)).unwrap();
         let pan=make(60,Some(geometry));
         let x:Vec<_>=pan.iter().filter(|key|key.property==KeyProperty::OffsetX).collect();
         assert!((x.last().unwrap().value-x.first().unwrap().value-0.03).abs()<1e-4);
@@ -1306,4 +1317,16 @@ mod phase_catalogue_tests {
             assert_eq!(end-first,4.0);
         }
     }
+    #[test]
+    fn image_camera_moves_require_dimensions_and_refuse_unsafe_coverage(){
+        let clip=Clip::blank("camera-coverage","T1",ClipKind::Image,"source",0.0,4.0);
+        let slots=Slots{combo:Some(Slot{preset_index:60}),..Slots::default()};
+        let missing=keys_with_geometry(&clip,1.0/30.0,&slots,None).unwrap_err();
+        assert!(missing.contains("source dimensions"));
+        let unsafe_geometry=Geometry{aspect:1.0,source_width:0.001,source_height:0.001,aperture_width:1.0,aperture_height:1.0};
+        let refused=keys_with_geometry(&clip,1.0/30.0,&slots,Some(unsafe_geometry)).unwrap_err();
+        assert!(refused.contains("safe source coverage"));
+        assert!(refused.contains("%"));
+    }
+
 }

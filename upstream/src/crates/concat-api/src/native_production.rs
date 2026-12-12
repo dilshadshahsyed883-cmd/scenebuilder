@@ -6345,7 +6345,7 @@ pub trait NativeEditor {
                         }
                     }
                 }
-                let pool: Vec<_> = (0..=61)
+                let mut pool: Vec<_> = (0..=61)
                     .filter(|i| unified_motion::compatible(*i, phase))
                     .filter(|i| !path_only || canvas_preset_index(*i).is_some())
                     .filter(|i| !basic_only || canvas_preset_index(*i).is_none())
@@ -6355,6 +6355,11 @@ pub trait NativeEditor {
                                 .is_some_and(|id| starred(prefs, "physicsMotionFavourites", id))
                     })
                     .collect();
+                let has_image_target=ids.iter().any(|id|self.clip(id).is_some_and(|clip|clip.kind==concat_project::model::ClipKind::Image));
+                if fixed.is_some_and(unified_motion::image_only)&&!has_image_target{
+                    return Err(refused("Slow Push-in, Gentle Pan and Pull-out require image clip targets."));
+                }
+                if !has_image_target { pool.retain(|index|!unified_motion::image_only(*index)); }
                 if mode != "unified_remove" && pool.is_empty() {
                     return Err(refused("Star a compatible animation first"));
                 }
@@ -6370,6 +6375,7 @@ pub trait NativeEditor {
                 let mut previous = None;
                 for id in &ordered {
                     let clip = self.clip(id).ok_or_else(|| refused("Missing clip"))?;
+                    if fixed.is_some_and(unified_motion::image_only)&&clip.kind!=concat_project::model::ClipKind::Image{continue;}
                     if mode == "unified_remove" {
                         if let Some(command) = unified_motion::command_with_geometry(
                             clip,
@@ -6404,6 +6410,9 @@ pub trait NativeEditor {
                         .and_then(|s| s.get(phase))
                         .map(|s| s.preset_index);
                     let mut candidates = pool.clone();
+                    if clip.kind!=concat_project::model::ClipKind::Image {
+                        candidates.retain(|index|!unified_motion::image_only(*index));
+                    }
                     candidates.sort_by_key(|i| {
                         (
                             !unified_motion::preferred(*i, phase, clip.duration),
