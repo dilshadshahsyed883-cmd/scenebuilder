@@ -20,6 +20,8 @@ jobs:
   linux:
     name: Linux Rust checks and software-Vulkan tests
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     timeout-minutes: 130
     env:
       CARGO_TERM_COLOR: always
@@ -31,7 +33,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          persist-credentials: false
+          persist-credentials: true
 
       - name: Read the pinned Rust toolchain
         id: toolchain
@@ -108,6 +110,13 @@ jobs:
         continue-on-error: true
         run: cargo fmt --all -- --check
 
+      - name: Raise concat-api JSON macro recursion limit
+        working-directory: upstream/src
+        shell: bash
+        run: |
+          grep -Fq '#![recursion_limit = "256"]' crates/concat-api/src/lib.rs || \
+            sed -i '3i#![recursion_limit = "256"]' crates/concat-api/src/lib.rs
+
       - name: Format Rust files changed for issues 256–258
         working-directory: upstream/src
         shell: bash
@@ -129,6 +138,35 @@ jobs:
             cp "$file" "$destination"
           done
           tar -czf "$RUNNER_TEMP/issue-259-formatted.tar.gz" -C "$RUNNER_TEMP" issue-259-formatted
+
+      - name: Commit scoped formatting and compiler fix to working branch
+        id: format_commit
+        working-directory: upstream/src
+        shell: bash
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          test "$BRANCH" = "11dec-improvements"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- \
+            crates/concat/src/studio/live_production.rs \
+            crates/concat-api/src/lib.rs \
+            crates/concat-api/src/native_production.rs \
+            crates/concat-api/src/preview_jobs.rs \
+            crates/concat-mcp/src/production.rs \
+            crates/concat-mcp/src/tools.rs \
+            crates/concat-export/src/compound_render_tests.rs \
+            crates/concat-export/src/lib.rs
+          git diff --cached --check
+          if ! git diff --cached --quiet; then
+            git commit -m "fix: format issue 259 sources and raise JSON macro limit"
+            git push origin "HEAD:refs/heads/$BRANCH"
+          fi
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Source verification commit: `$sha`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify issue-specific Rust formatting
         working-directory: upstream/src
@@ -245,6 +283,13 @@ jobs:
           key: issue-259-windows-rust
           cache-on-failure: true
           env-vars: CARGO CC CFLAGS CXX CMAKE RUST ORT
+
+      - name: Raise concat-api JSON macro recursion limit
+        working-directory: upstream/src
+        shell: bash
+        run: |
+          grep -Fq '#![recursion_limit = "256"]' crates/concat-api/src/lib.rs || \
+            sed -i '3i#![recursion_limit = "256"]' crates/concat-api/src/lib.rs
 
       - name: Format and verify issue-specific Rust files
         working-directory: upstream/src
