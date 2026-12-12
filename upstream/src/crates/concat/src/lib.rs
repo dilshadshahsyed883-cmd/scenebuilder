@@ -4074,7 +4074,6 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
     let intro_library=std::path::PathBuf::from(&studio.c_builder.intro_folder);
     let intro_assets=(!studio.c_builder.intro_assets.is_empty()).then(||studio.c_builder.intro_assets.clone());
     let desktop=dirs::desktop_dir().unwrap_or_else(||output.parent().unwrap_or(&output).to_path_buf());
-    let intro_cache=studio.host.dirs.data.join("c-builder-intro-cache.json");
     if profile.video_intro_seconds>0{if let Err(e)=check_cb_libraries(&library,&intro_library){studio.notify(&e,true);return false;}}
     let cancel=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));studio.cb_generation_cancel=Some(cancel.clone());
     // Keep the accepted normalized profile visible to GUI, MCP status and the
@@ -4176,18 +4175,28 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
             let used: Vec<String> = final_shots.iter().map(|s| s.asset.path.clone())
                 .collect::<std::collections::HashSet<_>>().into_iter().collect();
             let intro_paths:std::collections::HashSet<_>=eligible_intro_assets.iter().flatten().map(|a|a.path.as_str()).collect();
-            // Supporting clips are stored in the sibling Supporting clips library,
-            // not the imported main-media folder; keep them out of its archival transaction.
-            let (intro_used,normal_used):(Vec<_>,Vec<_>)=used.into_iter().partition(|p|profile.video_intro_seconds>0&&intro_paths.contains(p.as_str()));
-            let normal_used=normal_used.into_iter().filter(|p|std::path::Path::new(p).starts_with(&library)).collect::<Vec<_>>();
+            let supporting_sources=supporting.as_ref().map(|plan|plan.placements.iter()
+                .map(|placement|std::path::PathBuf::from(&placement.asset.path))
+                .collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()).unwrap_or_default();
+            let supporting_set=supporting_sources.iter().cloned().collect::<std::collections::HashSet<_>>();
+            let supporting_folder=if supporting_sources.is_empty(){None}
+                else if let Some(folder)=package.as_ref().and_then(|p|p.supporting_folder.clone()){Some(folder)}
+                else{Some(c_builder_headless::supporting_library_for_audio(&library,&audio)?
+                    .ok_or("Supporting clips folder is missing after assembly")?)};
+            let supporting_job=supporting_folder.map(|folder|(
+                c_builder_used::supporting_archive_root(&folder),supporting_sources));
+            let normal_used=used.into_iter().filter(|path|{
+                let source=std::path::Path::new(path);
+                !(profile.video_intro_seconds>0&&intro_paths.contains(path.as_str()))
+                    &&source.starts_with(&library)&&!supporting_set.contains(source)
+            }).collect::<Vec<_>>();
             let sources=normal_used.into_iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
-            let intro=(!intro_used.is_empty()).then(||(intro_library,intro_used.into_iter().map(std::path::PathBuf::from).collect(),intro_cache));
-            // Supporting clips are already scoped to this project. Keep their
-            // source files and project references exactly where they are.
-            let pending=crate::studio::c_builder_home::PendingUsed{library,project:folder,sources,cache:cache_path,intro};
-            publish_stage("archival", 2, "Finalizing normal and intro media; supporting clips stay in place...");
-            let finish=c_builder_used::finish_all_libraries(&pending.library,&pending.project,&pending.sources,&pending.cache,
-                pending.intro.as_ref(),&cancel);
+            let pending=crate::studio::c_builder_home::PendingUsed{
+                library,project:folder,sources,cache:cache_path,supporting:supporting_job,intro:None
+            };
+            publish_stage("archival", 2, "Finalizing main and Supporting clips media; intro, Music and Narration stay in place...");
+            let finish=c_builder_used::finish_all_libraries_with_supporting(&pending.library,&pending.project,
+                &pending.sources,&pending.cache,pending.supporting.as_ref(),pending.intro.as_ref(),&cancel);
             Ok::<_, String>((pending,finish))
         },
         |studio, _, _, result| {
