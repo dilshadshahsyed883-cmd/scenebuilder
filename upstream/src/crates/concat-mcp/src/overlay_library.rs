@@ -413,11 +413,12 @@ fn asset_known(config:&Path,lib:&Library,id:&str)->Result<bool,ApiError>{
 }
 
 /// Attach user tags to catalogue rows while preserving curated system tags.
-/// id_prefix is png: for the overlay-asset family and empty for overlays.
+/// id_prefix is png: for image assets and empty for overlays; video rows use video:.
 pub fn decorate_catalogue(rows:&mut [Value],lib:&Library,id_prefix:&str){
     for row in rows{
         let Some(raw_id)=row["id"].as_str() else{continue;};
-        let id=format!("{id_prefix}{raw_id}");
+        let prefix=if row["mediaKind"]=="video"{"video:"}else{id_prefix};
+        let id=format!("{prefix}{raw_id}");
         let user=lib.asset_tags.get(&id).cloned().unwrap_or_default();
         let mut tags=row["tags"].as_array().into_iter().flatten()
             .filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
