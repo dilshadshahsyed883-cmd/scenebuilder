@@ -235,10 +235,18 @@ pub fn probe(path: &str) -> Result<MediaSummary, String> {
 pub const PROJECT_MEDIA_COPY_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
 static PROJECT_MEDIA_TEMP_ID: AtomicU64 = AtomicU64::new(1);
 
-struct PendingProjectMedia(PathBuf);
+struct PendingProjectMedia {
+    temp_path: PathBuf,
+    created_folder: Option<PathBuf>,
+}
 impl Drop for PendingProjectMedia {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = fs::remove_file(&self.temp_path);
+        if let Some(folder) = &self.created_folder {
+            // Only remove a folder this import created, and only if it is
+            // still empty. Another concurrent import may already use it.
+            let _ = fs::remove_dir(folder);
+        }
     }
 }
 
@@ -281,8 +289,8 @@ pub fn copy_to_project(project_dir: &Path, source: &str) -> Result<(PathBuf, boo
 
     let root = project_dir.canonicalize()
         .map_err(|e| format!("could not resolve project folder {}: {e}", project_dir.display()))?;
-    if !root.is_dir() {
-        return Err("project-local import requires an existing project directory".into());
+    if !root.is_dir() || !projects::is_project(&root) {
+        return Err("project-local import requires an existing Scene Builder project folder".into());
     }
     let source = Path::new(source).canonicalize()
         .map_err(|e| format!("could not resolve source media: {e}"))?;
@@ -302,13 +310,14 @@ pub fn copy_to_project(project_dir: &Path, source: &str) -> Result<(PathBuf, boo
     }
 
     let folder = root.join("media");
+    let mut created_folder = false;
     match fs::symlink_metadata(&folder) {
         Ok(meta) if !meta.is_dir() || meta.file_type().is_symlink() =>
             return Err("unsafe project media directory".into()),
         Ok(_) => {},
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             match fs::create_dir(&folder) {
-                Ok(()) => {},
+                Ok(()) => created_folder = true,
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {},
                 Err(error) => return Err(format!("could not create project media folder: {error}")),
             }
@@ -335,7 +344,10 @@ pub fn copy_to_project(project_dir: &Path, source: &str) -> Result<(PathBuf, boo
             Err(error) => return Err(format!("could not stage project media: {error}")),
         }
     };
-    let pending = PendingProjectMedia(temp_path.clone());
+    let mut pending = PendingProjectMedia {
+        temp_path: temp_path.clone(),
+        created_folder: created_folder.then(|| folder.clone()),
+    };
     let mut input = File::open(&source).map_err(|e| format!("could not open source media: {e}"))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 1024 * 1024];
@@ -362,25 +374,77 @@ pub fn copy_to_project(project_dir: &Path, source: &str) -> Result<(PathBuf, boo
     };
     let destination = folder.join(filename);
 
+    let reuse_existing = || -> Result<(PathBuf, bool), String> {
+        let meta = fs::symlink_metadata(&destination)
+            .map_err(|e| format!("could not inspect existing project media: {e}"))?;
+        if !meta.is_file() || meta.file_type().is_symlink() || meta.len() != total {
+            return Err("existing project media entry is unsafe or has conflicting content".into());
+        }
+        let (existing_size, existing_digest) = project_media_digest(&destination)?;
+        if existing_size != total || existing_digest != digest {
+            return Err("existing project media content does not match its content ID".into());
+        }
+        Ok((destination.clone(), false))
+    };
+
     match fs::hard_link(&temp_path, &destination) {
         Ok(()) => {
+            pending.created_folder = None;
             drop(pending);
-            Ok((destination, true))
+            Ok((destination.clone(), true))
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let meta = fs::symlink_metadata(&destination)
-                .map_err(|e| format!("could not inspect existing project media: {e}"))?;
-            if !meta.is_file() || meta.file_type().is_symlink() || meta.len() != total {
-                return Err("existing project media entry is unsafe or has conflicting content".into());
-            }
-            let (existing_size, existing_digest) = project_media_digest(&destination)?;
-            if existing_size != total || existing_digest != digest {
-                return Err("existing project media content does not match its content ID".into());
-            }
+            let result = reuse_existing()?;
+            pending.created_folder = None;
             drop(pending);
-            Ok((destination, false))
+            Ok(result)
         }
-        Err(error) => Err(format!("could not commit project media copy: {error}")),
+        Err(link_error) => {
+            // Some removable and cross-platform filesystems (notably
+            // exFAT) do not support hard links. Fall back to an exclusive
+            // create-new copy; never overwrite an existing project asset.
+            match OpenOptions::new().write(true).create_new(true).open(&destination) {
+                Ok(mut output) => {
+                    let copied = File::open(&temp_path)
+                        .map_err(|e| format!("could not reopen staged project media: {e}"))
+                        .and_then(|mut input| {
+                            std::io::copy(&mut input, &mut output)
+                                .map_err(|e| format!("could not publish project media: {e}"))
+                        })
+                        .and_then(|_| output.sync_all()
+                            .map_err(|e| format!("could not sync published project media: {e}")));
+                    drop(output);
+                    if let Err(error) = copied {
+                        let _ = fs::remove_file(&destination);
+                        return Err(error);
+                    }
+                    match project_media_digest(&destination) {
+                        Ok((copied_size, copied_digest)) if copied_size == total && copied_digest == digest => {
+                            pending.created_folder = None;
+                            drop(pending);
+                            Ok((destination.clone(), true))
+                        }
+                        Ok(_) => {
+                            let _ = fs::remove_file(&destination);
+                            Err("published project media failed content verification".into())
+                        }
+                        Err(error) => {
+                            let _ = fs::remove_file(&destination);
+                            Err(error)
+                        }
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let result = reuse_existing()?;
+                    pending.created_folder = None;
+                    drop(pending);
+                    Ok(result)
+                }
+                Err(error) => Err(format!(
+                    "could not commit project media (hard-link unavailable: {link_error}; copy fallback failed: {error})"
+                )),
+            }
+        }
     }
 }
 
@@ -1285,5 +1349,21 @@ mod tests {
         ).expect("reuses existing content");
         assert!(!created);
         assert_eq!(again, copied);
+    }
+
+    #[test]
+    fn project_media_copy_rejects_a_non_project_folder_without_side_effects() {
+        let destination = tempfile::tempdir().expect("temporary destination");
+        let source_root = tempfile::tempdir().expect("temporary source");
+        let source = source_root.path().join("screenshot.png");
+        std::fs::write(&source, b"screenshot bytes").expect("writes source");
+
+        let error = copy_to_project(
+            destination.path(),
+            source.to_str().expect("source path"),
+        ).expect_err("ordinary folders are not projects");
+        assert!(error.contains("Scene Builder project"));
+        assert!(!destination.path().join("media").exists());
+        assert_eq!(std::fs::read(&source).expect("source remains"), b"screenshot bytes");
     }
 }

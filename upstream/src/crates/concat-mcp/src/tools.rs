@@ -1621,7 +1621,7 @@ mod tests {
             ("media_probe", json!({ "path": "/tmp/a.mp4" })),
             (
                 "media_import",
-                json!({ "path": "/tmp/Cut", "file": "/tmp/a.mp4" }),
+                json!({ "path": "/tmp/Cut", "file": "/tmp/a.mp4", "copyToProject": true }),
             ),
             (
                 "edit_apply",
