@@ -1423,6 +1423,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     editor.on_cb_keyword_changed(on_window!(|studio,json:SharedString,video:bool,keyword:SharedString,selected:bool,weight:i32| {
         studio.set_c_builder_keyword(&json,video,&keyword,selected,weight);
     }));
+    editor.on_cb_select_all_keywords(on_window!(|studio,json:SharedString,video:bool| {
+        studio.select_all_c_builder_keywords(&json,video);
+    }));
     editor.on_cb_equalize_keywords(on_window!(|studio,json:SharedString,video:bool| {
         studio.equalize_c_builder_keywords(&json,video);
     }));

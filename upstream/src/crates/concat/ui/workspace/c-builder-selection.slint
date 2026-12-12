@@ -12,16 +12,14 @@ component KeywordTile inherits Rectangle {
     in property <CBuilderKeywordData> entry;
     in property <bool> busy;
     property <float> weight: root.entry.weight;
-    property <bool> details-requested: false;
     property <bool> insufficient: root.entry.selected && root.entry.required > root.entry.available;
     callback changed(selected: bool, weight: int);
+    callback show-details();
     changed entry => {
         if (Math.round(root.weight) != Math.round(root.entry.weight)) {
             root.weight = root.entry.weight;
         }
         if !root.entry.selected { share-popup.close(); }
-        if !root.entry.selected || !root.insufficient { details-popup.close(); }
-        else if root.details-requested { details-popup.show(); }
     }
     changed busy => { if root.busy { share-popup.close(); } }
 
@@ -38,7 +36,6 @@ component KeywordTile inherits Rectangle {
         enabled: !root.busy;
         mouse-cursor: pointer;
         clicked => {
-            root.details-requested = true;
             root.changed(!root.entry.selected, Math.round(root.entry.weight));
         }
     }
@@ -49,8 +46,7 @@ component KeywordTile inherits Rectangle {
         enabled: !root.busy;
         mouse-cursor: pointer;
         clicked => {
-            root.details-requested = true;
-            if root.insufficient { details-popup.show(); }
+            if root.insufficient { root.show-details(); }
             else { root.changed(!root.entry.selected, Math.round(root.entry.weight)); }
         }
     }
@@ -103,30 +99,6 @@ component KeywordTile inherits Rectangle {
             clicked => { root.weight = root.entry.weight; share-popup.show(); }
         }
     }
-    details-popup := PopupWindow {
-        x: Math.max(0px, root.width - self.width);
-        y: root.height + 4px;
-        width: 220px;
-        height: 68px;
-        close-policy: close-on-click-outside;
-        Rectangle {
-            background: Theme.raised;
-            border-radius: Theme.r;
-            border-width: 1px;
-            border-color: #E05252;
-            VerticalLayout {
-                padding: 10px; spacing: 5px;
-                Text {
-                    text: "Media shortage";
-                    color: #FFB0B0; font-size: Theme.fs-sm; font-weight: Theme.weight-title;
-                }
-                Text {
-                    text: "Required: " + root.entry.required + "  /  Available: " + root.entry.available;
-                    color: Theme.fg; font-size: Theme.fs;
-                }
-            }
-        }
-    }
     share-popup := PopupWindow {
         x: Math.max(0px, root.width - self.width);
         y: root.height + 4px;
@@ -169,6 +141,13 @@ component KeywordGrid inherits Rectangle {
     in property <[CBuilderKeywordData]> entries;
     in property <bool> busy;
     callback changed(keyword: string, selected: bool, weight: int);
+    // One shortage popup per grid. Model updates never open it.
+    property <CBuilderKeywordData> details-entry;
+    property <length> details-x;
+    property <length> details-y;
+    changed entries => { details-popup.close(); }
+    changed busy => { if root.busy { details-popup.close(); } }
+
     property <int> columns: root.width >= 720px ? 3 : root.width >= 480px ? 2 : 1;
     property <int> rows: Math.floor((root.entries.length + root.columns - 1) / root.columns);
     property <length> tile-width: (root.width - (root.columns - 1) * 6px) / root.columns;
@@ -180,6 +159,36 @@ component KeywordGrid inherits Rectangle {
         entry: entry;
         busy: root.busy;
         changed(selected, weight) => { root.changed(entry.keyword, selected, weight); }
+        show-details => {
+            root.details-entry = entry;
+            root.details-x = Math.max(0px, Math.mod(index, root.columns) * (root.tile-width + 6px) + root.tile-width - 220px);
+            root.details-y = Math.floor(index / root.columns) * 54px + 52px;
+            details-popup.show();
+        }
+    }
+    details-popup := PopupWindow {
+        x: root.details-x;
+        y: root.details-y;
+        width: 220px;
+        height: 68px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.raised;
+            border-radius: Theme.r;
+            border-width: 1px;
+            border-color: #E05252;
+            VerticalLayout {
+                padding: 10px; spacing: 5px;
+                Text {
+                    text: "Media shortage";
+                    color: #FFB0B0; font-size: Theme.fs-sm; font-weight: Theme.weight-title;
+                }
+                Text {
+                    text: "Required: " + root.details-entry.required + "  /  Available: " + root.details-entry.available;
+                    color: Theme.fg; font-size: Theme.fs;
+                }
+            }
+        }
     }
 }
 
@@ -197,6 +206,7 @@ export component CBuilderSelectionPanel inherits VerticalLayout {
     in property <string> video-summary;
     callback changed(video: bool, keyword: string, selected: bool, weight: int);
     callback equalize(video: bool);
+    callback select-all(video: bool);
     callback videos-toggled(on: bool);
     spacing: 8px;
 
@@ -211,6 +221,8 @@ export component CBuilderSelectionPanel inherits VerticalLayout {
         spacing: 8px;
         Text { text: "Images · 100% budget"; color: Theme.fg; font-size: Theme.fs;
             font-weight: Theme.weight-title; vertical-alignment: center; horizontal-stretch: 1; }
+        Button { label: "Select All Images"; enabled: !root.busy && root.images.length > 0;
+            clicked => { root.select-all(false); } }
         Button { label: "Equalize Images"; enabled: !root.busy && root.images.length > 0;
             clicked => { root.equalize(false); } }
     }
@@ -228,6 +240,8 @@ export component CBuilderSelectionPanel inherits VerticalLayout {
         spacing: 8px;
         Text { text: "Videos · independent 100% budget"; color: Theme.fg; font-size: Theme.fs;
             font-weight: Theme.weight-title; vertical-alignment: center; horizontal-stretch: 1; }
+        Button { label: "Select All Videos"; enabled: !root.busy && root.videos.length > 0;
+            clicked => { root.select-all(true); } }
         Button { label: "Equalize Videos"; enabled: !root.busy && root.videos.length > 0;
             clicked => { root.equalize(true); } }
     }
