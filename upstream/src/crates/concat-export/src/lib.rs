@@ -2899,10 +2899,10 @@ fn frame_request(
         .deep_when_untreated(!plan.built.cutouts.contains_key(&layer.clip))
 }
 
-/// [`preview_sources`] for one instant of a plan already built. With
-/// `proxy`, a file with a stand-in is read from it. This inner form never
-/// samples neighboring times, which prevents temporal-preview recursion.
-fn preview_sources_of_single(
+/// Decodes the paused monitor's frame, adding opt-in transition shutter
+/// accumulation when an active transition requests it. Neighboring instants
+/// are rendered without temporal recursion on the monitor's headless WGPU device.
+pub fn preview_sources_of(
     pool: &concat_media::ReaderPool,
     plan: &PreviewPlan,
     seconds: f64,
@@ -3056,11 +3056,15 @@ fn blend_temporal_frames(
     Ok(accumulated)
 }
 
-/// The pool's request for one planned layer: the source frame at the
-/// level that covers the output, so the cached picture is the file's and
-/// no knob invalidates it. `proxy` reads the file's stand-in where it has
-/// one: for a picture that is moving, never for the paused monitor.
-fn frame_request(
+/// [`preview_sources`] for one instant of a plan already built. With
+/// `proxy`, a file with a stand-in is read from it. This inner form never
+/// samples neighboring times, which prevents temporal-preview recursion.
+fn preview_sources_of_single(
+    pool: &concat_media::ReaderPool,
+    plan: &PreviewPlan,
+    seconds: f64,
+    proxy: bool,
+) -> Result<PreviewSources, String> {
     let rate = plan.rate;
     let BuiltTimeline {
         timeline,
