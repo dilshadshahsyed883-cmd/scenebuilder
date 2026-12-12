@@ -3442,9 +3442,9 @@ export component MediaPane inherits Rectangle {
                         changed(index) => { root.overlay-section = index == 1 ? 5 : 4; OverlayControls.refresh(); }
                     }
                     if !root.typography-shelf: SegmentedControl {
-                        options: ["Presets", "PNG Assets", "Custom", "Favorites"];
-                        current: root.overlay-section;
-                        changed(index) => { root.overlay-section = index; OverlayControls.refresh(); }
+                        options: ["Presets", "PNG Assets", "Custom", "Favorites", "Animated"];
+                        current: root.overlay-section == 6 ? 4 : root.overlay-section;
+                        changed(index) => { root.overlay-section = index == 4 ? 6 : index; OverlayControls.refresh(); }
                     }
                     SearchField { text <=> OverlayControls.query; placeholder: root.typography-shelf ? "Search typography" : "Search overlays"; edited(value) => { OverlayControls.query = value; OverlayControls.refresh(); } }
                     OverlayCardGrid {
@@ -3458,6 +3458,11 @@ export component MediaPane inherits Rectangle {
                             LibraryFocus.selected-id = id;
                             if kind == 1 {
                                 root.add-shape("overlay-favorite-" + id,name);
+                            } else if kind == 6 {
+                                // Select/manage animated assets without treating them as PNGs or presets.
+                                OverlayControls.preset = "";
+                                OverlayControls.preset-label = name;
+                                OverlayControls.selected-custom = "";
                             } else {
                                 OverlayControls.preset = id;
                                 OverlayControls.preset-label = name;
@@ -3466,7 +3471,7 @@ export component MediaPane inherits Rectangle {
                             }
                         }
                     }
-                    if OverlayControls.entries.length == 0: Text { text: root.typography-shelf ? "No saved typography presets match this view." : "No overlays match this view."; color: Theme.fg-muted; wrap: word-wrap; }
+                    if OverlayControls.entries.length == 0: Text { text: root.typography-shelf ? "No saved typography presets match this view." : (root.overlay-section == 6 ? "No animated assets match this view." : "No overlays match this view."); color: Theme.fg-muted; wrap: word-wrap; }
                     if !root.typography-shelf && OverlayControls.selected-library-id != "": VerticalLayout {
                         spacing: 4px;
                         Text { text: "Asset tags"; color: Theme.fg; }

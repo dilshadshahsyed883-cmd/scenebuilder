@@ -5642,6 +5642,97 @@ impl Studio {
         }
     }
 
+    fn overlay_thumbnail_cache_key(namespace:&str,identity:&str)->String{
+        use sha2::{Digest,Sha256};
+        format!("{namespace}-v2-{:x}",Sha256::digest(identity.as_bytes()))
+    }
+
+    fn overlay_thumbnail_cache_path(data:&std::path::Path,key:&str)->std::path::PathBuf{
+        data.join("overlay-asset-thumbnails").join(format!("{key}.png"))
+    }
+
+    fn read_overlay_thumbnail_cache(data:&std::path::Path,key:&str)->Option<(Vec<u8>,u32,u32)>{
+        if key.is_empty()||!key.chars().all(|c|c.is_ascii_alphanumeric()||c=='-'||c=='_'){return None;}
+        let path=Self::overlay_thumbnail_cache_path(data,key);
+        let meta=std::fs::symlink_metadata(&path).ok()?;
+        if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>2*1024*1024{
+            let _=std::fs::remove_file(&path);return None;
+        }
+        let bytes=std::fs::read(&path).ok()?;
+        let image=match image::load_from_memory(&bytes){
+            Ok(image)=>image.to_rgba8(),
+            Err(_)=>{let _=std::fs::remove_file(&path);return None;}
+        };
+        let (width,height)=(image.width(),image.height());
+        if width==0||height==0||width>320||height>180{
+            let _=std::fs::remove_file(&path);return None;
+        }
+        Some((image.into_raw(),width,height))
+    }
+
+    fn write_overlay_thumbnail_cache(data:&std::path::Path,key:&str,pixels:&[u8],width:u32,height:u32)->Result<(),String>{
+        if key.is_empty()||!key.chars().all(|c|c.is_ascii_alphanumeric()||c=='-'||c=='_'){
+            return Err("Invalid thumbnail cache key".into());
+        }
+        if width==0||height==0||width>320||height>180||pixels.len()!=width as usize*height as usize*4{
+            return Err("Invalid thumbnail pixel buffer".into());
+        }
+        let rgba=image::RgbaImage::from_raw(width,height,pixels.to_vec()).ok_or("Invalid thumbnail RGBA data")?;
+        let mut encoded=Vec::new();
+        image::DynamicImage::ImageRgba8(rgba).write_to(
+            &mut std::io::Cursor::new(&mut encoded),image::ImageFormat::Png
+        ).map_err(|e|e.to_string())?;
+        let folder=data.join("overlay-asset-thumbnails");
+        std::fs::create_dir_all(&folder).map_err(|e|e.to_string())?;
+        let path=Self::overlay_thumbnail_cache_path(data,key);
+        let temp=folder.join(format!(".{key}-{}.tmp",std::process::id()));
+        std::fs::write(&temp,&encoded).map_err(|e|e.to_string())?;
+        if path.exists(){std::fs::remove_file(&path).map_err(|e|e.to_string())?;}
+        if let Err(error)=std::fs::rename(&temp,&path){
+            let _=std::fs::remove_file(&temp);return Err(error.to_string());
+        }
+        Ok(())
+    }
+
+    fn render_overlay_asset_thumbnail(dirs:concat_host::AppDirs,id:String)->Result<(Vec<u8>,u32,u32),String>{
+        let (source,key)=if let Some(asset)=id.strip_prefix("png:"){
+            let bytes=if let Some(bytes)=concat_project::overlay_assets::builtin_png(asset){
+                bytes.to_vec()
+            }else{
+                let (path,_,_)=concat_api::native_production::materialize_portable_overlay_asset(
+                    &dirs.config,&dirs.config,asset
+                ).map_err(|e|e.message)?;
+                std::fs::read(path).map_err(|e|e.to_string())?
+            };
+            use sha2::{Digest,Sha256};
+            let identity=format!("{id}:{:x}",Sha256::digest(&bytes));
+            let key=Self::overlay_thumbnail_cache_key("asset",&identity);
+            if let Some(cached)=Self::read_overlay_thumbnail_cache(&dirs.data,&key){return Ok(cached);}
+            let source=image::load_from_memory(&bytes).map_err(|e|e.to_string())?;
+            (source,key)
+        }else if let Some(asset)=id.strip_prefix("video:"){
+            let key=Self::overlay_thumbnail_cache_key("asset",&id);
+            if let Some(cached)=Self::read_overlay_thumbnail_cache(&dirs.data,&key){return Ok(cached);}
+            let path=concat_api::native_production::shared_portable_overlay_video_path(&dirs.config,asset)
+                .map_err(|e|e.message)?;
+            let path_text=path.to_str().ok_or("Invalid animated asset path")?;
+            let summary=concat_host::media::probe(path_text)?;
+            let duration=summary.duration.filter(|d|d.is_finite()&&*d>0.0).unwrap_or(0.0);
+            let sample_time=if duration>0.05{(duration*0.5).min(duration-0.025)}else{0.0};
+            let frame=concat_host::media::still_at(path_text,sample_time,320)?;
+            let rgba=image::RgbaImage::from_raw(frame.width(),frame.height(),frame.pixels().to_vec())
+                .ok_or("Invalid decoded video thumbnail frame")?;
+            (image::DynamicImage::ImageRgba8(rgba),key)
+        }else{return Err("Unsupported overlay asset thumbnail ID".into());};
+        let thumbnail=source.thumbnail(320,180).to_rgba8();
+        let (width,height)=(thumbnail.width(),thumbnail.height());
+        let pixels=thumbnail.into_raw();
+        if let Err(error)=Self::write_overlay_thumbnail_cache(&dirs.data,&key,&pixels,width,height){
+            log::warn!("Overlay asset thumbnail cache {id}: {error}");
+        }
+        Ok((pixels,width,height))
+    }
+
     /// Build thumbnails in a throwaway native session, never in the user's
     /// timeline. Titles/shapes and the final compositing use the same engine
     /// as the editor/export, including portable PNGs, opacity and motion keys.
@@ -5657,6 +5748,10 @@ impl Studio {
         }
         const W:u32=320;
         const H:u32=180;
+        let cache_key=Self::overlay_thumbnail_cache_key("composition",&op.to_string());
+        if let Some((pixels,width,height))=Self::read_overlay_thumbnail_cache(&dirs.data,&cache_key){
+            if width==W&&height==H{return Ok(pixels);}
+        }
         let duration=op["duration"].as_f64().filter(|d|d.is_finite()&&*d>=0.034&&*d<=14400.0)
             .ok_or("Invalid thumbnail duration")?;
         op["start"]=serde_json::json!(0.0);
@@ -5725,6 +5820,9 @@ impl Studio {
             time,width:W,height:H,moving:false,proxy:false,color_space:session.video().color_space,
         })?;
         if pixels.len()!=W as usize*H as usize*4{return Err("Unexpected thumbnail frame size".into());}
+        if let Err(error)=Self::write_overlay_thumbnail_cache(&dirs.data,&cache_key,&pixels,W,H){
+            log::warn!("Overlay composition thumbnail cache: {error}");
+        }
         Ok(pixels)
     }
 
@@ -5745,28 +5843,52 @@ impl Studio {
             static ART: RefCell<HashMap<String,(String,slint::Image)>> = RefCell::new(HashMap::new());
             static FAILED: RefCell<HashMap<String,(String,std::time::Instant)>> = RefCell::new(HashMap::new());
             static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+            static ASSET_PENDING: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+            static ASSET_ACTIVE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         }
         ART.with(|art|art.borrow_mut().retain(|id,_|
             !id.starts_with("custom:")||self.prefs.overlay_presets.contains_key(&id[7..])));
         let preview=|id:&str|->slint::Image{
-            if let Some(png)=id.strip_prefix("png:"){
-                return ART.with(|art|art.borrow_mut().entry(id.to_owned()).or_insert_with(||{
-                    let decoded=concat_project::overlay_assets::builtin_png(png)
-                        .and_then(|bytes|image::load_from_memory(bytes).ok())
-                        .or_else(||{
-                            let (path,_,_)=concat_api::native_production::materialize_portable_overlay_asset(
-                                &self.host.dirs.config,&self.host.dirs.config,png).ok()?;
-                            let bytes=std::fs::read(path).ok()?;
-                            image::load_from_memory(&bytes).ok()
+            if id.starts_with("png:")||id.starts_with("video:"){
+                if let Some(image)=ART.with(|art|art.borrow().get(id)
+                    .filter(|(key,_)|key==id).map(|(_,image)|image.clone())){return image;}
+                let cooling_down=FAILED.with(|failed|{
+                    let mut failed=failed.borrow_mut();
+                    failed.retain(|_,(_,at)|at.elapsed()<std::time::Duration::from_secs(10));
+                    failed.get(id).is_some_and(|(key,_)|key==id)
+                });
+                let pending=ASSET_PENDING.with(|items|items.borrow().contains(id));
+                if !cooling_down&&!pending{
+                    let slot=ASSET_ACTIVE.with(|active|{
+                        let count=active.get();
+                        if count>=3{false}else{active.set(count+1);true}
+                    });
+                    if slot{
+                        let asset_id=id.to_owned();
+                        ASSET_PENDING.with(|items|{items.borrow_mut().insert(asset_id.clone());});
+                        let dirs=self.host.dirs.clone();
+                        let worker_id=asset_id.clone();
+                        spawn(move||Self::render_overlay_asset_thumbnail(dirs,worker_id),move|_studio,app,_,result|{
+                            ASSET_PENDING.with(|items|{items.borrow_mut().remove(&asset_id);});
+                            ASSET_ACTIVE.with(|active|active.set(active.get().saturating_sub(1)));
+                            match result{
+                                Ok((pixels,width,height))=>{
+                                    FAILED.with(|failed|{failed.borrow_mut().remove(&asset_id);});
+                                    let image=slint::Image::from_rgba8(
+                                        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&pixels,width,height));
+                                    ART.with(|art|{art.borrow_mut().insert(asset_id.clone(),(asset_id.clone(),image));});
+                                    app.global::<crate::ui::OverlayControls>().set_entries(ModelRc::new(
+                                        VecModel::<CatalogueEntryData>::default()));
+                                }
+                                Err(error)=>{
+                                    log::warn!("Overlay asset thumbnail {asset_id}: {error}");
+                                    FAILED.with(|failed|{failed.borrow_mut().insert(asset_id.clone(),(asset_id.clone(),std::time::Instant::now()));});
+                                }
+                            }
                         });
-                    let image=decoded.map(|i|i.to_rgba8());
-                    let image=image.map(|pixels|{
-                        let buffer=slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-                            pixels.as_raw(),pixels.width(),pixels.height());
-                        slint::Image::from_rgba8(buffer)
-                    }).unwrap_or_default();
-                    (String::new(),image)
-                }).1.clone());
+                    }
+                }
+                return slint::Image::default();
             }
             let recipe=if let Some(name)=id.strip_prefix("custom:"){
                 let Some(recipe)=self.prefs.overlay_presets.get(name)else{return slint::Image::default();};
@@ -5832,7 +5954,7 @@ impl Studio {
             let tag_search=searchable_tags.join(" ");
             if !q.is_empty()&&![&id,&name,&category,&tag_search].iter().any(|s|s.to_lowercase().contains(&q)){return;}
             rows.push(CatalogueEntryData{id:id.as_str().into(),name:name.into(),category:category.into(),group:kind,
-                description:if kind==1{"Transparent PNG asset".into()}else{"Editable native composition".into()},
+                description:if kind==1{"Transparent PNG asset".into()}else if kind==6{"Animated video asset — prepare with overlay_asset_prepare".into()}else{"Editable native composition".into()},
                 tags:searchable_tags.join(", ").into(),user_tags:user_tags.join(", ").into(),
                 art:preview(&id),favourite});
         };
@@ -5849,11 +5971,12 @@ impl Studio {
             .or_else(|_|concat_api::native_production::overlay_asset_catalogue());
         if let Ok(assets)=assets{
             for asset in assets.as_array().into_iter().flatten(){
-                // Keep the PNG-only card renderer from decoding video bytes as PNG.
-                if asset["mediaKind"]=="video"{continue;}
                 if let (Some(id),Some(name),Some(category))=(asset["id"].as_str(),asset["name"].as_str(),asset["category"].as_str()){
+                    let animated=asset["mediaKind"]=="video";
+                    let library_id=if animated{format!("video:{id}")}else{format!("png:{id}")};
+                    let kind=if animated{6}else{1};
                     let tags=asset["tags"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).map(str::to_owned).collect();
-                    push(format!("png:{id}"),name.to_owned(),category.to_owned(),1,tags);
+                    push(library_id,name.to_owned(),category.to_owned(),kind,tags);
                 }
             }
         }
@@ -16499,5 +16622,25 @@ mod tests {
                 "one undo puts {id} back"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod overlay_thumbnail_cache_tests {
+    use super::*;
+
+    #[test]
+    fn thumbnail_cache_round_trips_and_regenerates_corrupt_entries() {
+        let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let data=std::env::temp_dir().join(format!("scenebuilder-thumb-cache-{}-{stamp}",std::process::id()));
+        let pixels=vec![255u8;2*2*4];
+        Studio::write_overlay_thumbnail_cache(&data,"cache-test",&pixels,2,2).unwrap();
+        assert_eq!(Studio::read_overlay_thumbnail_cache(&data,"cache-test"),Some((pixels.clone(),2,2)));
+        let path=Studio::overlay_thumbnail_cache_path(&data,"cache-test");
+        std::fs::write(&path,b"corrupt cache").unwrap();
+        assert!(Studio::read_overlay_thumbnail_cache(&data,"cache-test").is_none());
+        Studio::write_overlay_thumbnail_cache(&data,"cache-test",&pixels,2,2).unwrap();
+        assert_eq!(Studio::read_overlay_thumbnail_cache(&data,"cache-test"),Some((pixels,2,2)));
+        let _=std::fs::remove_dir_all(data);
     }
 }
