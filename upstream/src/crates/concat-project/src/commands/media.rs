@@ -8,6 +8,44 @@
 
 use super::*;
 
+fn add_media(
+    project: &mut Project,
+    mint: &mut IdMint,
+    item: NewMedia,
+    provenance: Option<MediaProvenance>,
+) -> Result<Outcome, CommandError> {
+    if let Some(existing) = project.media.iter_mut().find(|existing| existing.path == item.path) {
+        if existing.provenance.is_none() && provenance.is_some() {
+            existing.provenance = provenance;
+            return Ok(Outcome { created_id: None, applied: true });
+        }
+        return Ok(Outcome::default());
+    }
+    let id = mint.next("m");
+    project.media.push(MediaItem {
+        id: id.clone(),
+        path: item.path,
+        name: item.name,
+        duration: item.duration,
+        kind: item.kind,
+        width: item.width,
+        height: item.height,
+        frame_rate: item.frame_rate,
+        frame_rate_fraction: item.frame_rate_fraction,
+        video_codec: item.video_codec,
+        audio_codec: item.audio_codec,
+        has_audio: item.has_audio,
+        audio_tracks: item.audio_tracks,
+        origin: item.origin,
+        provenance,
+        placeholder: false,
+        color_range: None,
+        color_space: item.color_space,
+        extra: Default::default(),
+    });
+    Ok(Outcome { created_id: Some(id), applied: true })
+}
+
 /// Applies one of this module's commands. Any other is a routing error.
 pub(super) fn apply(
     project: &mut Project,
@@ -15,39 +53,10 @@ pub(super) fn apply(
     command: Command,
 ) -> Result<Outcome, CommandError> {
     match command {
-        Command::AddMedia { item } => {
-            if project
-                .media
-                .iter()
-                .any(|existing| existing.path == item.path)
-            {
-                return Ok(Outcome::default());
-            }
-            let id = mint.next("m");
-            project.media.push(MediaItem {
-                id: id.clone(),
-                path: item.path,
-                name: item.name,
-                duration: item.duration,
-                kind: item.kind,
-                width: item.width,
-                height: item.height,
-                frame_rate: item.frame_rate,
-                frame_rate_fraction: item.frame_rate_fraction,
-                video_codec: item.video_codec,
-                audio_codec: item.audio_codec,
-                has_audio: item.has_audio,
-                audio_tracks: item.audio_tracks,
-                origin: item.origin,
-                placeholder: false,
-                color_range: None,
-                color_space: item.color_space,
-                extra: Default::default(),
-            });
-            Ok(Outcome {
-                created_id: Some(id),
-                applied: true,
-            })
+        Command::AddMedia { item } => add_media(project, mint, item, None),
+        Command::AddMediaWithProvenance { item, provenance } => {
+            provenance.validate().map_err(|reason| CommandError::UnsafeEdit { reason })?;
+            add_media(project, mint, item, Some(provenance))
         }
 
         Command::SetMediaPlaceholder {
