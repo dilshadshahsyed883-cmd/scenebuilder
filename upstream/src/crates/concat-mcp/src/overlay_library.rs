@@ -204,12 +204,12 @@ pub fn edit(config:&Path,spec:&Value,recipe:Option<Value>)->Result<Value,ApiErro
             lib.favourites.retain(|v|v!=id);
         },
         "favorite"=>{
-            if !asset_known(&config,&lib,id)?{return Err(invalid("Choose an existing overlay preset or PNG asset"));}
+            if !asset_known(&config,&lib,id)?{return Err(invalid("Choose an existing overlay preset or asset"));}
             let starred=spec["favorite"].as_bool().unwrap_or(!lib.favourites.iter().any(|v|v==id));
             lib.favourites.retain(|v|v!=id);if starred{lib.favourites.push(id.to_owned());}
         },
         "tags"=>{
-            if !asset_known(&config,&lib,id)?{return Err(invalid("Choose an existing overlay preset or PNG asset"));}
+            if !asset_known(&config,&lib,id)?{return Err(invalid("Choose an existing overlay preset or asset"));}
             let tags=validated_tags(&spec["tags"])?;
             if tags.is_empty(){lib.asset_tags.remove(id);}else{lib.asset_tags.insert(id.to_owned(),tags);}
             result=id.to_owned();
@@ -223,7 +223,7 @@ pub fn edit(config:&Path,spec:&Value,recipe:Option<Value>)->Result<Value,ApiErro
         "collection_add"=>{
             let key=collection_key(id)?;
             let asset=spec["assetId"].as_str().filter(|v|!v.trim().is_empty()&&v.len()<=128&&!v.chars().any(char::is_control)).ok_or_else(||invalid("Specify one valid assetId"))?;
-            if !asset_known(&config,&lib,asset)?{return Err(invalid("Choose an existing overlay preset or PNG asset"));}
+            if !asset_known(&config,&lib,asset)?{return Err(invalid("Choose an existing overlay preset or asset"));}
             let members=lib.collections.get_mut(key).ok_or_else(||invalid("Asset collection no longer exists"))?;
             if !members.iter().any(|saved|saved==asset){
                 if members.len()>=COLLECTION_MEMBER_LIMIT{return Err(invalid("Asset collection is full"));}
@@ -391,7 +391,9 @@ pub fn filter_collection(rows:&mut Vec<Value>,lib:&Library,family:&str,selected:
     let members=lib.collections.get(key).ok_or_else(||invalid("Asset collection not found"))?;
     rows.retain(|row|{
         let Some(raw_id)=row["id"].as_str() else{return false;};
-        let id=if family=="overlay-asset"{format!("png:{raw_id}")}else{raw_id.to_owned()};
+        let id=if family=="overlay-asset"{
+            if row["mediaKind"]=="video"{format!("video:{raw_id}")}else{format!("png:{raw_id}")}
+        }else{raw_id.to_owned()};
         members.iter().any(|member|member==&id)
     });
     Ok(())
@@ -400,7 +402,10 @@ fn asset_known(config:&Path,lib:&Library,id:&str)->Result<bool,ApiError>{
     if id.len()>128||id.is_empty(){return Ok(false);}
     if let Some(asset)=id.strip_prefix("png:"){
         let rows=concat_api::native_production::shared_overlay_asset_catalogue(config)?;
-        return Ok(rows.as_array().is_some_and(|rows|rows.iter().any(|row|row["id"].as_str()==Some(asset))));
+        return Ok(rows.as_array().is_some_and(|rows|rows.iter().any(|row|row["id"].as_str()==Some(asset)&&row["mediaKind"]=="image")));
+    }
+    if let Some(asset)=id.strip_prefix("video:"){
+        return Ok(concat_api::native_production::shared_portable_overlay_video_path(config,asset).is_ok());
     }
     if let Some(name)=id.strip_prefix("custom:"){return Ok(lib.templates.contains_key(name));}
     Ok(concat_api::native_production::overlay_catalogue(false).as_array()

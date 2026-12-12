@@ -32,6 +32,9 @@ pub struct VideoStreamInfo {
     pub height: u32,
     /// Decimal fps, for display only.
     pub frame_rate: f64,
+    /// Container-reported frame count when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_count: Option<u64>,
     /// The exact fraction the engine actually works in, e.g. "30000/1001".
     pub frame_rate_fraction: String,
     /// The levels the stream says its numbers span, "limited" or "full",
@@ -200,6 +203,7 @@ impl From<concat_media::MediaInfo> for MediaSummary {
                 width: video.width,
                 height: video.height,
                 frame_rate: video.frame_rate.fps().as_f64(),
+                frame_count: video.frame_count,
                 frame_rate_fraction: format!(
                     "{}/{}",
                     video.frame_rate.fps().numerator(),

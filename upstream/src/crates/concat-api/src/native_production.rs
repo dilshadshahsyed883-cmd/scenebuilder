@@ -1512,6 +1512,52 @@ pub fn shared_overlay_asset_catalogue(config:&std::path::Path)->Result<Value,Api
             "prepareTool":"overlay_asset_prepare","placementAction":"overlay_add","layerKind":"image"
         }));
     }
+    // Portable videos and animated GIF/WebP assets use the same immutable
+    // content-ID library. Probe their real stream metadata; do not infer frames
+    // from filenames or assume every saved file is animated.
+    let mut videos=std::collections::BTreeMap::<String,std::path::PathBuf>::new();
+    for entry in std::fs::read_dir(&folder).map_err(|e|ApiError::failed(e.to_string()))?{
+        let path=entry.map_err(|e|ApiError::failed(e.to_string()))?.path();
+        let Some(filename)=path.file_name().and_then(|s|s.to_str()) else{continue;};
+        let filename=filename.rsplit_once("--").map_or(filename,|(_,id)|id);
+        let Some((id,_ext))=filename.rsplit_once('.') else{continue;};
+        if !id.starts_with("video-")||video_asset_filename(id).ok().as_deref()!=Some(filename){continue;}
+        let meta=std::fs::symlink_metadata(&path).map_err(|e|ApiError::failed(e.to_string()))?;
+        if !meta.is_file()||meta.file_type().is_symlink(){return Err(refused("Unsafe shared overlay video"));}
+        if videos.insert(id.to_owned(),path).is_some(){return Err(refused("Duplicate portable video asset IDs"));}
+    }
+    for (id,path) in videos{
+        let ext=id.rsplit_once('-').map(|(_,ext)|ext).ok_or_else(||invalid("Invalid portable video asset ID"))?;
+        if video_asset_id_from_path(&path,ext)?!=id{return Err(refused("Shared overlay video content hash mismatch"));}
+        let path_text=path.to_str().ok_or_else(||invalid("Invalid shared overlay video path"))?;
+        let summary=concat_host::media::probe(path_text).map_err(ApiError::failed)?;
+        let video=summary.video.as_ref().ok_or_else(||refused("Portable overlay asset has no video stream"))?;
+        let duration=summary.duration.filter(|seconds|seconds.is_finite()&&*seconds>0.0);
+        let estimated_frame_count=duration.and_then(|seconds|{
+            let estimate=seconds*video.frame_rate;
+            (estimate.is_finite()&&estimate>0.0&&estimate<=u64::MAX as f64).then(||estimate.round() as u64)
+        });
+        let mut a=video.width;let mut b=video.height;
+        while b!=0{let r=a%b;a=b;b=r;}
+        let divisor=a.max(1);
+        let frame_count_source=if video.frame_count.is_some(){"container"}else if estimated_frame_count.is_some(){"estimated"}else{"unavailable"};
+        rows.push(json!({
+            "id":id,"name":overlay_display_name(&path,&id),"category":"Animated Video","family":"overlay-asset",
+            "mediaKind":"video","animated":true,"width":video.width,"height":video.height,
+            "aspectRatio":format!("{}:{}",video.width/divisor,video.height/divisor),
+            "aspectRatioValue":video.width as f64/video.height as f64,
+            "durationSeconds":duration,"frameRate":video.frame_rate,"frameRateFraction":video.frame_rate_fraction,
+            "frameCount":video.frame_count,"estimatedFrameCount":estimated_frame_count,"frameCountSource":frame_count_source,
+            "codec":video.codec,"colorSpace":format!("{:?}",video.color_space),"colorRange":video.color_range,
+            "hasAudio":summary.audio.is_some(),"byteSize":std::fs::metadata(&path).map_err(|e|ApiError::failed(e.to_string()))?.len(),
+            "license":"Not recorded","source":"User-supplied shared asset","origin":"User-supplied shared asset",
+            "tags":["custom","user-supplied","animated","video",ext],
+            "availability":"shared-library","availableLocally":true,"localAvailability":"shared-library",
+            "livePreviewCompatibility":if duration.is_some(){"supported"}else{"unsupported"},
+            "gpuExportCompatibility":"not-verified","prepareTool":"overlay_asset_prepare",
+            "placementAction":"overlay_add","layerKind":"video"
+        }));
+    }
     Ok(json!(rows))
 }
 
@@ -1741,7 +1787,7 @@ pub fn materialize_portable_overlay_asset(config:&std::path::Path,project:&std::
 const OVERLAY_VIDEO_LIMIT:u64=128*1024*1024;
 fn video_asset_filename(id:&str)->Result<String,ApiError>{
     let (hash,ext)=id.strip_prefix("video-").and_then(|s|s.rsplit_once('-')).ok_or_else(||invalid("Invalid portable video asset ID"))?;
-    if hash.len()!=64||!hash.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))||!matches!(ext,"mp4"|"mov"|"mkv"|"webm"){
+    if hash.len()!=64||!hash.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))||!matches!(ext,"mp4"|"mov"|"mkv"|"webm"|"gif"|"webp"){
         return Err(invalid("Invalid portable video asset ID"));
     }
     Ok(format!("{id}.{ext}"))
@@ -1750,7 +1796,7 @@ fn video_asset_bytes(path:&std::path::Path)->Result<Vec<u8>,ApiError>{
     use std::io::Read;
     let meta=std::fs::symlink_metadata(path).map_err(|e|ApiError::failed(e.to_string()))?;
     if !meta.is_file()||meta.file_type().is_symlink()||meta.len()==0||meta.len()>OVERLAY_VIDEO_LIMIT{
-        return Err(refused("Portable overlay video must be a regular file up to 128 MiB"));
+        return Err(refused("Portable overlay media must be a regular file up to 128 MiB"));
     }
     let mut bytes=Vec::new();
     std::fs::File::open(path).map_err(|e|ApiError::failed(e.to_string()))?.take(OVERLAY_VIDEO_LIMIT+1)
@@ -1761,6 +1807,33 @@ fn video_asset_bytes(path:&std::path::Path)->Result<Vec<u8>,ApiError>{
 fn video_asset_id(bytes:&[u8],ext:&str)->String{
     use sha2::{Digest,Sha256};
     format!("video-{:x}-{ext}",Sha256::digest(bytes))
+}
+fn video_asset_id_from_path(path:&std::path::Path,ext:&str)->Result<String,ApiError>{
+    use std::io::Read;
+    use sha2::{Digest,Sha256};
+    let meta=std::fs::symlink_metadata(path).map_err(|e|ApiError::failed(e.to_string()))?;
+    if !meta.is_file()||meta.file_type().is_symlink()||meta.len()==0||meta.len()>OVERLAY_VIDEO_LIMIT{
+        return Err(refused("Portable overlay media must be a regular file up to 128 MiB"));
+    }
+    let mut file=std::fs::File::open(path).map_err(|e|ApiError::failed(e.to_string()))?;
+    let mut hasher=Sha256::new();let mut total=0u64;let mut buffer=[0u8;64*1024];
+    loop{
+        let count=file.read(&mut buffer).map_err(|e|ApiError::failed(e.to_string()))?;
+        if count==0{break;}
+        total=total.saturating_add(count as u64);
+        if total>OVERLAY_VIDEO_LIMIT{return Err(refused("Overlay media exceeds size limit"));}
+        hasher.update(&buffer[..count]);
+    }
+    Ok(format!("video-{:x}-{ext}",hasher.finalize()))
+}
+pub fn shared_portable_overlay_video_path(config:&std::path::Path,id:&str)->Result<std::path::PathBuf,ApiError>{
+    let filename=video_asset_filename(id)?;
+    let folder=video_asset_folder(config,false)?;
+    let path=shared_asset_path(&folder,&filename)?.ok_or_else(||refused("Shared overlay video asset not found"))?;
+    if path.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=path{return Err(refused("Unsafe shared overlay video path"));}
+    let ext=id.rsplit_once('-').map(|(_,ext)|ext).ok_or_else(||invalid("Invalid portable video asset ID"))?;
+    if video_asset_id_from_path(&path,ext)?!=id{return Err(refused("Shared overlay video content hash mismatch"));}
+    Ok(path)
 }
 fn video_asset_folder(root:&std::path::Path,create:bool)->Result<std::path::PathBuf,ApiError>{
     let root=root.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
@@ -1774,7 +1847,7 @@ fn video_asset_folder(root:&std::path::Path,create:bool)->Result<std::path::Path
 }
 fn save_portable_overlay_video(config:&std::path::Path,path:&std::path::Path)->Result<String,ApiError>{
     let ext=path.extension().and_then(|s|s.to_str()).map(|s|s.to_ascii_lowercase())
-        .filter(|s|matches!(s.as_str(),"mp4"|"mov"|"mkv"|"webm")).ok_or_else(||invalid("Use MP4, MOV, MKV or WebM for portable overlays"))?;
+        .filter(|s|matches!(s.as_str(),"mp4"|"mov"|"mkv"|"webm"|"gif"|"webp")).ok_or_else(||invalid("Use MP4, MOV, MKV, WebM, animated GIF or animated WebP for portable overlays"))?;
     let bytes=video_asset_bytes(path)?;
     let id=video_asset_id(&bytes,&ext);
     let folder=video_asset_folder(config,true)?;
@@ -1819,8 +1892,7 @@ pub fn materialize_portable_overlay_video(config:&std::path::Path,project:&std::
                 if !path.file_name().and_then(|s|s.to_str()).is_some_and(|name|name.ends_with(&suffix)){continue;}
                 let meta=std::fs::symlink_metadata(&path).map_err(|e|ApiError::failed(e.to_string()))?;
                 if !meta.is_file()||meta.file_type().is_symlink(){return Err(refused("Unsafe project overlay video file"));}
-                let bytes=video_asset_bytes(&path)?;
-                if video_asset_id(&bytes,ext)!=id{return Err(refused("Project-local overlay video content hash mismatch"));}
+                if video_asset_id_from_path(&path,ext)?!=id{return Err(refused("Project-local overlay video content hash mismatch"));}
                 if found.is_none(){found=Some(path);}
             }
             found
@@ -1834,9 +1906,7 @@ pub fn materialize_portable_overlay_video(config:&std::path::Path,project:&std::
         let folder=video_asset_folder(config,false)?;
         let source=shared_asset_path(&folder,&filename)?.ok_or_else(||refused("Shared overlay video missing and no project-local copy exists"))?;
         if source.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=source{return Err(refused("Unsafe portable video path"));}
-        let bytes=video_asset_bytes(&source)?;
-        if video_asset_id(&bytes,ext)!=id{return Err(refused("Portable video content hash mismatch"));}
-        drop(bytes);
+        if video_asset_id_from_path(&source,ext)?!=id{return Err(refused("Portable video content hash mismatch"));}
         let source_text=source.to_str().ok_or_else(||invalid("Invalid overlay video path"))?;
         let (destination,created)=concat_host::media::copy_to_project(&project_root,source_text).map_err(ApiError::failed)?;
         (destination,source,created,false)
@@ -1921,7 +1991,7 @@ pub fn overlay_gradient_edit_command(project:&Project,config:&std::path::Path,pr
     ]})
 }
 pub fn prepare_overlay_asset(config:&std::path::Path,project:&std::path::Path,spec:&Value)->Result<Value,ApiError>{
-    if spec["confirm"]!=true{return Err(invalid("Confirm local PNG preparation"));}
+    if spec["confirm"]!=true{return Err(invalid("Confirm local overlay asset preparation"));}
     let name=spec.get("name").map(|v|v.as_str().filter(|s|!s.trim().is_empty()&&s.chars().count()<=80&&!s.chars().any(char::is_control))
         .ok_or_else(||invalid("Invalid overlay asset name"))).transpose()?;
     let id=match (spec["id"].as_str(),spec["gradient"].as_object()){
@@ -3647,6 +3717,17 @@ mod tests{
         let meta=overlay_png_metadata(&rgb).unwrap();
         assert_eq!(meta["hasAlphaChannel"],false);
         assert_eq!(meta["hasTransparency"],false);
+    }
+
+    #[test]
+    fn portable_video_asset_ids_support_animated_image_containers_and_streaming_hashes(){
+        let hash="a".repeat(64);
+        assert!(video_asset_filename(&format!("video-{hash}-gif")).is_ok());
+        assert!(video_asset_filename(&format!("video-{hash}-webp")).is_ok());
+        assert!(video_asset_filename(&format!("video-{hash}-avi")).is_err());
+        let dir=tempfile::tempdir().unwrap();let path=dir.path().join("sample.gif");
+        let bytes=b"portable animated asset bytes";std::fs::write(&path,bytes).unwrap();
+        assert_eq!(video_asset_id_from_path(&path,"gif").unwrap(),video_asset_id(bytes,"gif"));
     }
 
     #[test]
