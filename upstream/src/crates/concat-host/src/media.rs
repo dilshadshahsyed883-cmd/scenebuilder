@@ -298,11 +298,14 @@ pub fn make_provenance(
     content_sha256: &str,
     supplied: Option<MediaProvenanceInput>,
 ) -> Result<MediaProvenance, String> {
-    let source_path = source_path.canonicalize()
+    let source_path = source_path
+        .canonicalize()
         .map_err(|error| format!("could not resolve provenance source path: {error}"))?;
     let source_path_text = source_path.to_str()
         .ok_or_else(|| "provenance source path is not valid Unicode".to_owned())?;
-    let original_filename = source_path.file_name().and_then(|name| name.to_str())
+    let original_filename = source_path
+        .file_name()
+        .and_then(|name| name.to_str())
         .ok_or_else(|| "provenance source filename is not valid Unicode".to_owned())?;
     let imported_at_unix_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
