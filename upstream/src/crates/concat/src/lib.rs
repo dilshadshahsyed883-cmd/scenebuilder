@@ -1432,7 +1432,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     editor.on_cb_tune_profile(on_window!(
         |studio, json:SharedString, opening:f32, closing:f32, intro:f32,
          image_min:SharedString, image_max:SharedString, video_min:SharedString, video_max:SharedString,
-         max_videos:SharedString, max_images:SharedString, cooldown:SharedString, seed:SharedString| {
+         max_videos:SharedString, max_images:SharedString, repeat_limit:SharedString, seed:SharedString| {
             if studio.c_builder.scanning { return; }
             studio.c_builder.planning_settings_saved=false;
             let mut profile=match concat_project::planning::Profile::from_json(&json) {
@@ -1466,7 +1466,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                 ];
                 profile.max_videos=parse_usize("Max video run",&max_videos)?;
                 profile.max_images=parse_usize("Max image run",&max_images)?;
-                profile.cooldown=parse_usize("Cooldown",&cooldown)?;
+                profile.repeat_limit=parse_usize("Repeat limit",&repeat_limit)?;
                 profile.seed=seed.trim().parse::<u64>().map_err(|_|"Seed must be a non-negative integer".to_owned())?;
                 if let Some(selection)=profile.media_selection.as_mut(){selection.normalize();}
                 profile.validate()

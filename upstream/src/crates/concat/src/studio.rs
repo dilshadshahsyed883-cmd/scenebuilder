@@ -11948,7 +11948,7 @@ impl Studio {
         editor.set_cb_plan_video_max(format!("{}",selection_profile.video_seconds[1]).into());
         editor.set_cb_plan_max_videos(selection_profile.max_videos.to_string().into());
         editor.set_cb_plan_max_images(selection_profile.max_images.to_string().into());
-        editor.set_cb_plan_cooldown(selection_profile.cooldown.to_string().into());
+        editor.set_cb_plan_repeat_limit(selection_profile.repeat_limit.to_string().into());
         editor.set_cb_plan_seed(selection_profile.seed.to_string().into());
 
         let(images,image_summary)=self.c_builder_keyword_rows(false,&selection_profile);

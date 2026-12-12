@@ -121,7 +121,7 @@ export component CBuilderPane inherits VerticalLayout {
     in property <string> plan-video-max;
     in property <string> plan-max-videos;
     in property <string> plan-max-images;
-    in property <string> plan-cooldown;
+    in property <string> plan-repeat-limit;
     in property <string> plan-seed;
     property <float> tune-opening: root.plan-opening;
     property <float> tune-closing: root.plan-closing;
@@ -131,7 +131,7 @@ export component CBuilderPane inherits VerticalLayout {
     property <string> tune-video-max: root.plan-video-max;
     property <string> tune-max-videos: root.plan-max-videos;
     property <string> tune-max-images: root.plan-max-images;
-    property <string> tune-cooldown: root.plan-cooldown;
+    property <string> tune-repeat-limit: root.plan-repeat-limit;
     property <string> tune-seed: root.plan-seed;
     changed plan-opening => { root.tune-opening = root.plan-opening; }
     changed plan-closing => { root.tune-closing = root.plan-closing; }
@@ -141,11 +141,11 @@ export component CBuilderPane inherits VerticalLayout {
     changed plan-video-max => { root.tune-video-max = root.plan-video-max; }
     changed plan-max-videos => { root.tune-max-videos = root.plan-max-videos; }
     changed plan-max-images => { root.tune-max-images = root.plan-max-images; }
-    changed plan-cooldown => { root.tune-cooldown = root.plan-cooldown; }
+    changed plan-repeat-limit => { root.tune-repeat-limit = root.plan-repeat-limit; }
     changed plan-seed => { root.tune-seed = root.plan-seed; }
     callback tune-profile(json:string, opening:float, closing:float, intro:float,
         image-min:string, image-max:string, video-min:string, video-max:string,
-        max-videos:string, max-images:string, cooldown:string, seed:string);
+        max-videos:string, max-images:string, repeat-limit:string, seed:string);
     callback equalize-keywords(json:string, video:bool);
     callback select-all-keywords(json:string, video:bool);
     in property <[CBuilderKeywordData]> image-keywords;
@@ -162,7 +162,7 @@ export component CBuilderPane inherits VerticalLayout {
     changed preview => { if root.preview == "" { root.plan-text-visible = false; } }
     callback plan-profile(json: string, images: string, videos: string, action: string);
     out property <string> draft-profile: root.edited-profile;
-    property <string> edited-profile: root.profile == "" ? "{\"version\":1,\"name\":\"Video-Heavy Opening\",\"curve\":[{\"at\":0,\"video\":0.65},{\"at\":0.25,\"video\":0.45},{\"at\":0.75,\"video\":0.2},{\"at\":1,\"video\":0.05}],\"imageSeconds\":[3,5],\"videoSeconds\":[2.5,4],\"maxVideos\":2,\"maxImages\":0,\"cooldown\":3,\"allowRepeats\":true,\"ratioBySeconds\":true,\"seed\":1}" : root.profile;
+    property <string> edited-profile: root.profile == "" ? "{\"version\":1,\"name\":\"Video-Heavy Opening\",\"curve\":[{\"at\":0,\"video\":0.65},{\"at\":0.25,\"video\":0.45},{\"at\":0.75,\"video\":0.2},{\"at\":1,\"video\":0.05}],\"imageSeconds\":[3,5],\"videoSeconds\":[2.5,4],\"maxVideos\":2,\"maxImages\":0,\"repeatLimit\":3,\"allowRepeats\":true,\"ratioBySeconds\":true,\"seed\":1}" : root.profile;
     in property <float> narration-duration;
     in property <bool> music-enabled:true;
     in property <float> music-normal-volume:15;
@@ -342,7 +342,7 @@ export component CBuilderPane inherits VerticalLayout {
                         changed(value) => {
                             root.tune-profile(root.edited-profile, value, root.tune-closing, root.tune-intro,
                                 root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max,
-                                root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed);
+                                root.tune-max-videos, root.tune-max-images, root.tune-repeat-limit, root.tune-seed);
                         }
                     }
                     Param {
@@ -354,7 +354,7 @@ export component CBuilderPane inherits VerticalLayout {
                         changed(value) => {
                             root.tune-profile(root.edited-profile, root.tune-opening, value, root.tune-intro,
                                 root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max,
-                                root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed);
+                                root.tune-max-videos, root.tune-max-images, root.tune-repeat-limit, root.tune-seed);
                         }
                     }
                     Param {
@@ -367,7 +367,7 @@ export component CBuilderPane inherits VerticalLayout {
                         changed(value) => {
                             root.tune-profile(root.edited-profile,root.tune-opening,root.tune-closing,value,
                                 root.tune-image-min,root.tune-image-max,root.tune-video-min,root.tune-video-max,
-                                root.tune-max-videos,root.tune-max-images,root.tune-cooldown,root.tune-seed);
+                                root.tune-max-videos,root.tune-max-images,root.tune-repeat-limit,root.tune-seed);
                         }
                     }
                 }
@@ -533,42 +533,42 @@ export component CBuilderPane inherits VerticalLayout {
                     TuneField {
                         row: 0; col: 0; horizontal-stretch: 1; max-width: 320px;
                         caption: "Image min"; value <=> root.tune-image-min;
-                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, value, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); }
+                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, value, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-repeat-limit, root.tune-seed); }
                     }
                     TuneField {
                         row: 0; col: 1; horizontal-stretch: 1; max-width: 320px;
                         caption: "Image max"; value <=> root.tune-image-max;
-                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, value, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); }
+                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, value, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-repeat-limit, root.tune-seed); }
                     }
                     TuneField {
                         row: 0; col: 2; horizontal-stretch: 1; max-width: 320px;
                         caption: "Video min"; value <=> root.tune-video-min;
-                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, value, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); }
+                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, value, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-repeat-limit, root.tune-seed); }
                     }
                     TuneField {
                         row: 0; col: 3; horizontal-stretch: 1; max-width: 320px;
                         caption: "Video max"; value <=> root.tune-video-max;
-                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, value, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); }
+                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, value, root.tune-max-videos, root.tune-max-images, root.tune-repeat-limit, root.tune-seed); }
                     }
                     TuneField {
                         row: 1; col: 0; horizontal-stretch: 1; max-width: 320px;
                         caption: "Max video run"; value <=> root.tune-max-videos;
-                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, value, root.tune-max-images, root.tune-cooldown, root.tune-seed); }
+                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, value, root.tune-max-images, root.tune-repeat-limit, root.tune-seed); }
                     }
                     TuneField {
                         row: 1; col: 1; horizontal-stretch: 1; max-width: 320px;
                         caption: "Max image run"; value <=> root.tune-max-images;
-                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, value, root.tune-cooldown, root.tune-seed); }
+                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, value, root.tune-repeat-limit, root.tune-seed); }
                     }
                     TuneField {
                         row: 1; col: 2; horizontal-stretch: 1; max-width: 320px;
-                        caption: "Repeat cooldown"; value <=> root.tune-cooldown;
+                        caption: "Repeat limit"; value <=> root.tune-repeat-limit;
                         committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, value, root.tune-seed); }
                     }
                     TuneField {
                         row: 1; col: 3; horizontal-stretch: 1; max-width: 320px;
                         caption: "Random seed"; value <=> root.tune-seed;
-                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, value); }
+                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-repeat-limit, value); }
                     }
                 }
                 HorizontalLayout {

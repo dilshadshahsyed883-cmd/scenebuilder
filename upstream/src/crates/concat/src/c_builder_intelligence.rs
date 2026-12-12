@@ -1181,7 +1181,7 @@ mod tests {
         let analysis=parity_analysis();
         let mut profile=Profile::default();
         profile.image_seconds=[5.0,5.0];
-        profile.cooldown=0;
+        profile.repeat_limit=1;
         profile.overall_video_percent=Some(67);
         let alignment=prepare_profile(&mut profile,&assets,Some(&analysis),30).unwrap();
         let mut effective=profile.clone();

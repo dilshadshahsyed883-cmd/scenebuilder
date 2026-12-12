@@ -2234,6 +2234,7 @@ mod tests {
         second.keyword="Closing".into();
         let mut profile=Profile::default();
         profile.video_intro_seconds=5;
+        profile.repeat_limit=20;
         let result=plan_profile_with_intro(&[normal],Some(&[first.clone(),second.clone()]),30.0,"","",&profile);
         assert!(result.is_ok());
         let (shots,_)=result.unwrap();
@@ -2248,7 +2249,7 @@ mod tests {
         let normal=image("body");
         let mut a=image("intro");a.kind="video".into();a.duration=Some(20.0);
         let mut b=a.clone();b.path="/fake/other.mp4".into();b.keyword="Other".into();
-        let mut p=Profile::default();p.video_intro_seconds=5;p.overall_video_percent=Some(0);
+        let mut p=Profile::default();p.video_intro_seconds=5;p.overall_video_percent=Some(0);p.repeat_limit=20;
         let intro=p.intro_selection.get_or_insert_with(Default::default);
         intro.videos.insert("Eala".into(),KeywordSelection{selected:true,weight:100});
         let (shots,_)=plan_profile_with_intro(&[normal.clone()],Some(&[a.clone(),b]),30.,"","",&p).unwrap();
@@ -2627,7 +2628,7 @@ mod tests {
         let mut selection=MediaSelection::default();selection.images.insert("Antonia".into(),KeywordSelection {selected:true,weight:100});
         selection.images.insert("Maria Sakkari".into(),KeywordSelection {selected:false,weight:100});
         selection.videos.insert("Antonia".into(),KeywordSelection {selected:true,weight:100});
-        let mut profile=Profile::default();profile.media_selection=Some(selection);
+        let mut profile=Profile::default();profile.repeat_limit=100;profile.media_selection=Some(selection);
         let assets=[first,other,video];
         let(shots,_)=plan_profile(&assets,120.,"","",&profile).unwrap();
         assert!(shots.iter().all(|s|s.asset.keyword=="Antonia"&&s.asset.kind=="image"));
@@ -2642,7 +2643,7 @@ mod tests {
         for(group,count)in [("Antonia",113),("Maria Sakkari",10)] {for n in 0..count {let mut a=image(&format!("{group}{n}"));a.keyword=group.into();assets.push(a);}}
         let mut selection=MediaSelection::default();
         selection.images.insert("Antonia".into(),KeywordSelection {selected:true,weight:70});selection.images.insert("Maria Sakkari".into(),KeywordSelection {selected:true,weight:30});
-        let mut profile=Profile::default();profile.curve=vec![Anchor {at:0.,video:0.},Anchor {at:1.,video:0.}];profile.media_selection=Some(selection);
+        let mut profile=Profile::default();profile.repeat_limit=100;profile.curve=vec![Anchor {at:0.,video:0.},Anchor {at:1.,video:0.}];profile.media_selection=Some(selection);
         let(shots,_)=plan_profile(&assets,1200.,"","",&profile).unwrap();
         let ratio=shots.iter().filter(|s|s.asset.keyword=="Antonia").count() as f64/shots.len() as f64;
         assert!((ratio-0.70).abs()<0.10,"actual share {ratio}");
@@ -2659,6 +2660,7 @@ mod tests {
             selection.images.insert(key.into(),KeywordSelection {selected:true,weight:100});
         }
         let mut profile=Profile::default();
+        profile.repeat_limit=100;
         profile.media_selection=Some(selection);
         let (before,_)=plan_profile(&assets,120.,"","",&profile).unwrap();
         profile.media_selection.as_mut().unwrap().normalize();
