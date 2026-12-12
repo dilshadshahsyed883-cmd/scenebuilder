@@ -5705,16 +5705,9 @@ impl Studio {
         Ok(())
     }
 
-    fn render_overlay_asset_thumbnail(dirs:concat_host::AppDirs,id:String)->Result<(Vec<u8>,u32,u32),String>{
+    fn render_overlay_asset_thumbnail(dirs:concat_host::AppDirs,id:String,project:std::path::PathBuf)->Result<(Vec<u8>,u32,u32),String>{
         let (source,key)=if let Some(asset)=id.strip_prefix("png:"){
-            let bytes=if let Some(bytes)=concat_project::overlay_assets::builtin_png(asset){
-                bytes.to_vec()
-            }else{
-                let (path,_,_)=concat_api::native_production::materialize_portable_overlay_asset(
-                    &dirs.config,&dirs.config,asset
-                ).map_err(|e|e.message)?;
-                std::fs::read(path).map_err(|e|e.to_string())?
-            };
+            let bytes=concat_api::native_production::portable_overlay_png_bytes(&dirs.config,&project,asset).map_err(|e|e.message)?;
             use sha2::{Digest,Sha256};
             let identity=format!("{id}:{:x}",Sha256::digest(&bytes));
             let key=Self::overlay_thumbnail_cache_key("asset",&identity);
@@ -5724,8 +5717,7 @@ impl Studio {
         }else if let Some(asset)=id.strip_prefix("video:"){
             let key=Self::overlay_thumbnail_cache_key("asset",&id);
             if let Some(cached)=Self::read_overlay_thumbnail_cache(&dirs.data,&key){return Ok(cached);}
-            let path=concat_api::native_production::shared_portable_overlay_video_path(&dirs.config,asset)
-                .map_err(|e|e.message)?;
+            let path=concat_api::native_production::project_portable_overlay_video_path(&dirs.config,&project,asset).map_err(|e|e.message)?;
             let path_text=path.to_str().ok_or("Invalid animated asset path")?;
             // The resolver already verifies a decodable video stream. Use
             // its first real frame; this avoids a second full media probe.
@@ -5845,7 +5837,7 @@ impl Studio {
         }
     }
 
-    fn overlay_cards(&self,section:i32,query:&str,collection:Option<&str>)->Vec<CatalogueEntryData>{
+    fn overlay_cards(&self,section:i32,query:&str,collection:Option<&str>,availability_filter:i32)->Vec<CatalogueEntryData>{
         // The UI cache is indexed by stable ID and complete recipe; changing
         // a recipe invalidates the old image even when its name is unchanged.
         // One native frame at a time, on the existing background worker pool.
@@ -5877,8 +5869,9 @@ impl Studio {
                         let asset_id=id.to_owned();
                         ASSET_PENDING.with(|items|{items.borrow_mut().insert(asset_id.clone());});
                         let dirs=self.host.dirs.clone();
+                        let project=self.session.as_ref().map(|session|std::path::PathBuf::from(session.path())).unwrap_or_else(||dirs.config.clone());
                         let worker_id=asset_id.clone();
-                        spawn(move||Self::render_overlay_asset_thumbnail(dirs,worker_id),move|_studio,app,_,result|{
+                        spawn(move||Self::render_overlay_asset_thumbnail(dirs,worker_id,project),move|_studio,app,_,result|{
                             ASSET_PENDING.with(|items|{items.borrow_mut().remove(&asset_id);});
                             ASSET_ACTIVE.with(|active|active.set(active.get().saturating_sub(1)));
                             match result{
@@ -5978,7 +5971,9 @@ impl Studio {
                 }
             }
         }
-        let assets=concat_api::native_production::shared_overlay_asset_catalogue(&self.host.dirs.config)
+        let project=self.session.as_ref().map(|session|std::path::PathBuf::from(session.path()));
+        let assets=(if let Some(project)=project.as_deref(){concat_api::native_production::project_overlay_asset_catalogue(&self.host.dirs.config,project)}
+            else{concat_api::native_production::shared_overlay_asset_catalogue(&self.host.dirs.config)})
             .or_else(|_|concat_api::native_production::overlay_asset_catalogue());
         if let Ok(assets)=assets{
             let mut asset_rows=assets.as_array().cloned().unwrap_or_default();
@@ -5995,13 +5990,20 @@ impl Studio {
                             "category":"Unavailable — missing","mediaKind":media_kind,"animated":is_video,
                             "integrityStatus":"missing","thumbnailStatus":"unavailable",
                             "thumbnailError":"Asset file is missing from the shared library.",
-                            "availableLocally":false,"localAvailability":"missing","availability":"missing",
-                            "source":"Missing shared asset","license":"Not recorded",
+                            "availableLocally":false,"localAvailability":"missing","availability":"missing","availableIn":[],"projectLocalAvailable":false,
+                            "source":"Missing asset","license":"Not recorded",
                             "livePreviewCompatibility":"unsupported","gpuExportCompatibility":"not-verified",
                             "tags":["missing","unavailable"]
                         }));
                     }
                 }
+            }
+            if matches!(section,1|6){
+                let selected=match availability_filter{1=>Some("bundled"),2=>Some("shared-library"),3=>Some("project-local"),4=>Some("missing"),_=>None};
+                if let Some(selected)=selected{asset_rows.retain(|asset|{
+                    if selected=="missing"{return asset["availability"]=="missing"||asset["integrityStatus"]=="missing";}
+                    asset["availableIn"].as_array().is_some_and(|values|values.iter().any(|value|value.as_str()==Some(selected)))||asset["availability"]==selected
+                });}
             }
             for asset in &asset_rows{
                 if let (Some(id),Some(name),Some(category))=(asset["id"].as_str(),asset["name"].as_str(),asset["category"].as_str()){
@@ -12228,7 +12230,7 @@ impl Studio {
         }
         let selected_collection=overlays.get_selected_collection();
         let collection_filter=if overlays.get_collection_filter_enabled()&&!selected_collection.as_str().is_empty(){Some(selected_collection.to_string())}else{None};
-        let cards=self.overlay_cards(overlays.get_section(),overlays.get_query().as_str(),collection_filter.as_deref());
+        let cards=self.overlay_cards(overlays.get_section(),overlays.get_query().as_str(),collection_filter.as_deref(),overlays.get_availability_filter());
         let current=overlays.get_entries();
         if current.row_count()!=cards.len()||cards.iter().enumerate().any(|(i,c)|current.row_data(i).is_none_or(|old|old.id!=c.id||old.name!=c.name||old.favourite!=c.favourite||old.tags!=c.tags||old.user_tags!=c.user_tags||old.art!=c.art)){
             overlays.set_entries(ModelRc::new(VecModel::from(cards)));
