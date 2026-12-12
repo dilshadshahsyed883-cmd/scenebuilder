@@ -382,7 +382,7 @@ pub fn catalogue() -> Vec<Tool> {
         Tool { name: "bulk_animation", title: "Bulk animation", description: "Live: apply presetIndex 0–58 with durationSeconds and typed native settings, or in_out with independent slots (presetIndex, durationSeconds, settings); random, favorites, canvas_random, canvas_favorites, remove. Headless: same operation inside revision-bound batch_edit. Protect manual keys.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_animation") },
         Tool { name: "bulk_transition", title: "Bulk transitions", description: "Live standalone or Headless inside batch_edit. Apply catalogue transition presetId and duration with optional normalized intensity (0..1) and numeric package settings from preset_catalogue; random, favorites or remove on explicit original incoming clip IDs; native cut rules apply.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_transition") },
         Tool { name: "bulk_effects", title: "Bulk effects", description: "Live standalone or Headless inside batch_edit. Apply or remove_preset by presetId, particle, random, remove, or remove_particles. Apply/particle accept validated scalar settings. Explicit edits preserve unrelated effects and authored parameter keys. Discover IDs in preset_catalogue.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_effects") },
-        Tool { name: "bulk_adjustment", title: "Bulk adjustments", description: "Live standalone or Headless inside batch_edit: partial transform/opacity/flips, canvas viewport adjustment, fit or fill. Protect keyed fields.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_adjustment") },
+        Tool { name: "bulk_adjustment", title: "Bulk adjustments", description: "Live standalone or Headless inside batch_edit: partial transform/opacity/flips, canvas viewport adjustment, and aspect-preserving fit/fill across mixed portrait and landscape clips. Fit/fill accepts focalX/focalY in cropped-picture fractions and at in normalized clip progress; 0.5/0.5 resets to centre. Missing media or invalid dimensions are refused. Canvas viewport focal framing is explicitly unsupported.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_adjustment") },
         Tool { name: "bulk_canvas", title: "Bulk Canvas presets", description: "Live standalone or Headless inside batch_edit. Apply presetNumber with typed settings or remove owned presets. Headless adaptive uses authorized original source pixels; preserve authored conflicts.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_canvas") },
         Tool { name: "caption_configure", title: "Configure GPU captions", description: "Live or headless. Apply a native cuda-caption presetId, optional fontSizePx and wordGroup min/max, to identified captions and GPU caption configuration. Headless requires expectedRevision. Does not start GPU rendering.", read_only: false, destructive: true, idempotent: false, action: Action::Production("caption_configure") },
         Tool { name: "project_home_list", title: "List Home projects", description: "Live read-only: list Home project cards and configured creation folder; bounded page, no disk search. Requires Home.", read_only: true, destructive: false, idempotent: true, action: Action::Production("project_home_list") },
@@ -519,7 +519,7 @@ pub fn catalogue() -> Vec<Tool> {
         command(
             "clip_frame",
             "Fit or fill the frame",
-            "Sizes a picture to the frame in one step: `framing` \"fit\" shows all of it (bars where the shapes differ), \"fill\" covers the frame and crops the overhang. Where the clip's scale is keyframed, the key goes at `at` (a fraction of the clip, 0-1).",
+            "Sizes a picture to the frame without stretching: `framing` \"fit\" shows all of it (bars where the shapes differ), \"fill\" covers the frame and crops the overhang. Optional `focalX`/`focalY` (0-1 of the cropped picture; 0.5/0.5 is centre/reset) keeps that point aligned to the frame centre. `at` is normalized clip progress for keyed scale and position. Missing media and invalid dimensions return actionable errors; focal positioning on Canvas viewport clips is currently refused.",
             "frameClip",
         ),
         command(
@@ -1599,7 +1599,7 @@ mod tests {
             ("bulk_transition", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
             ("bulk_effects", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
             ("bulk_canvas", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
-            ("bulk_adjustment", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"set","settings":{"scale":1.2}})),
+            ("bulk_adjustment", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"fill","focalX":0.32,"focalY":0.58,"at":0.5})),
             ("caption_configure", json!({"path":"/tmp/Cut","presetId":"cuda-caption.classic-subtitle"})),
             ("project_home_list", json!({})),
             ("project_home_open", json!({"path":"/tmp/Cut","confirm":true})),
@@ -1706,7 +1706,7 @@ mod tests {
             ),
             (
                 "clip_frame",
-                json!({ "path": "/tmp/Cut", "clipId": "c1", "framing": "fill" }),
+                json!({ "path": "/tmp/Cut", "clipId": "c1", "framing": "fill", "focalX": 0.32, "focalY": 0.58, "at": 0.5 }),
             ),
             (
                 "timeline_background",
