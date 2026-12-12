@@ -4274,6 +4274,32 @@ mod tests{
     }
 
     #[test]
+    fn built_in_documentary_templates_publish_their_image_and_video_slots(){
+        use super::*;
+        let catalogue=overlay_catalogue(true);
+        let expected=[
+            ("comparison-two",2usize,"image"),("comparison-three",3,"image"),
+            ("scoreboard",2,"image"),("statistics-board",3,"image"),("story-panels",3,"image"),
+            ("article-card",1,"image"),("quote-card",1,"image"),("highlight-text",1,"image"),
+            ("strike-through",1,"image"),("framed-footage",1,"video"),
+        ];
+        for (id,count,kind) in expected{
+            let row=catalogue.as_array().unwrap().iter().find(|row|row["id"]==id).unwrap();
+            let slots=row["mediaSlots"].as_array().unwrap();
+            assert_eq!(slots.len(),count,"{id} media slot count");
+            assert_eq!(row["mediaSlotCount"],count);
+            for slot in slots{
+                assert_eq!(slot["kind"],kind);
+                assert_eq!(slot["fields"],json!(["mediaId"]));
+                assert!(slot["slot"]["id"].as_str().is_some_and(|value|!value.is_empty()));
+                assert!(slot["slot"]["label"].as_str().is_some_and(|value|!value.is_empty()));
+            }
+            assert!(row["templateParameters"].as_array().unwrap().iter().any(|parameter|
+                parameter.get("slot").is_some()&&parameter["fields"].as_array().is_some_and(|fields|fields.iter().any(|field|field=="mediaId"))));
+        }
+    }
+
+    #[test]
     fn native_documentary_media_slots_can_be_filled_without_rebuilding_the_composition(){
         use super::*;
         use concat_project::commands::NewMedia;
@@ -4332,10 +4358,10 @@ mod tests{
         let project=editor.project();
         assert!(!project.media_by_id(&image_slot_id).unwrap().placeholder);
         assert!(!project.media_by_id(&video_slot_id).unwrap().placeholder);
-        assert_eq!(project.media_by_id(&image_slot_id).unwrap().path,image_path.to_string_lossy());
-        assert_eq!(project.media_by_id(&video_slot_id).unwrap().path,video_path.to_string_lossy());
+        assert_eq!(project.media_by_id(&image_slot_id).unwrap().path.as_str(),image_path.to_string_lossy().as_ref());
+        assert_eq!(project.media_by_id(&video_slot_id).unwrap().path.as_str(),video_path.to_string_lossy().as_ref());
         let video=project.active().clip(&video_clip_id).unwrap();
-        assert_eq!(video.media_id,video_slot_id);
+        assert_eq!(video.media_id.as_str(),video_slot_id.as_str());
         assert_eq!(video.kind,ClipKind::Video);
         assert_eq!(video.muted,Some(true));
         assert_eq!(concat_export::flatten::flatten_timeline(project,None).len(),2);
