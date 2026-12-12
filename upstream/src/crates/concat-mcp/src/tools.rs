@@ -1421,7 +1421,7 @@ fn preview_frame_samples(arguments: &Value) -> Result<PreviewFrameBatch<'_>, Api
         for value in ids {
             let id = value.as_str().filter(|id| !id.trim().is_empty() && id.len() <= 128)
                 .ok_or_else(|| ApiError::invalid("frameIds must be nonempty strings of at most 128 bytes"))?;
-            if output.iter().any(|existing| existing == id) {
+            if output.iter().any(|existing| existing.as_str() == id) {
                 return Err(ApiError::invalid("frameIds must be unique within the request"));
             }
             output.push(id.to_owned());

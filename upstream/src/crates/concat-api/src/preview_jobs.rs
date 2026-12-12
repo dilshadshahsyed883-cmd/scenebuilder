@@ -507,7 +507,7 @@ impl PreviewJobs {
     /// Requests cancellation. Results already completed remain attached to the job.
     pub fn cancel(&self, path: &str, job: &str) -> Result<(), ApiError> {
         let cell = self.lookup(path, job)?;
-        let state = cell.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = cell.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.status == "running" {
             state.status = "cancelling".to_owned();
             cell.cancel.store(true, Ordering::Release);
@@ -530,8 +530,8 @@ impl PreviewJobs {
         self.reap();
         let old_cell = self.lookup(session.path(), job)?;
         let old = old_cell.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if old.status == "running" {
-            return Err(ApiError::new(ErrorCode::Busy, "Wait for the preview job to finish before resuming it"));
+        if matches!(old.status.as_str(), "running" | "cancelling") {
+            return Err(ApiError::new(ErrorCode::Busy, "Wait for the preview job to finish cancelling before resuming it"));
         }
         if old.stale || old.revision != project_revision(session.project())? {
             return Err(ApiError::new(ErrorCode::Refused, "The project revision changed; start a new preview batch instead of resuming stale frames"));
