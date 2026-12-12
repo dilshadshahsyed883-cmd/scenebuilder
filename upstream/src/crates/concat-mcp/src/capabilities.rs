@@ -1106,7 +1106,7 @@ pub fn batch_target_refusal(action: &str, kind: &str) -> Option<String> {
 }
 
 pub fn supports_batch_action(action: &str, mode: &str) -> bool {
-    operation_policy(action).is_some() && LIVE_HEADLESS.contains(&mode)
+    BATCH_ACTIONS.contains(&action) && operation_policy(action).is_some() && LIVE_HEADLESS.contains(&mode)
 }
 
 pub fn supported_batch_actions(mode: &str) -> Vec<&'static str> {
