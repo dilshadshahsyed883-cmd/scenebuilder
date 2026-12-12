@@ -739,21 +739,30 @@ impl Api {
         let source_text = source_path.to_str()
             .ok_or_else(|| ApiError::failed("source media path is not valid Unicode"))?;
         let source = media::probe(source_text).map_err(ApiError::failed)?;
+        let display_name = source.to_new_media().name;
+        let media_folder = std::path::Path::new(path).join("media");
+        let media_folder_existed = media_folder.exists();
+        let cleanup_copy = |destination: &std::path::Path| {
+            let _ = std::fs::remove_file(destination);
+            if !media_folder_existed {
+                let _ = std::fs::remove_dir(&media_folder);
+            }
+        };
         let mut copied: Option<(PathBuf, bool)> = None;
-        let item = if copy_to_project {
+        let mut item = if copy_to_project {
             let (destination, created) = media::copy_to_project(std::path::Path::new(path), source_text)
                 .map_err(ApiError::failed)?;
             let destination_text = match destination.to_str() {
                 Some(path) => path,
                 None => {
-                    if created { let _ = std::fs::remove_file(&destination); }
+                    if created { cleanup_copy(&destination); }
                     return Err(ApiError::failed("project media path is not valid Unicode"));
                 }
             };
             let summary = match media::probe(destination_text) {
                 Ok(summary) => summary,
                 Err(error) => {
-                    if created { let _ = std::fs::remove_file(&destination); }
+                    if created { cleanup_copy(&destination); }
                     return Err(ApiError::failed(error));
                 }
             };
@@ -762,10 +771,11 @@ impl Api {
         } else {
             source.to_new_media()
         };
+        item.name = display_name;
         let result = self.apply(path, Command::AddMedia { item });
         if result.is_err() {
             if let Some((destination, true)) = copied {
-                let _ = std::fs::remove_file(destination);
+                cleanup_copy(&destination);
             }
         }
         result
@@ -1467,6 +1477,10 @@ mod tests {
         let saved_path = api.session(&path).expect("open project").document()["media"][0]["path"]
             .as_str().expect("media path").to_owned();
         assert!(saved_path.starts_with("media/"));
+        assert_eq!(
+            api.session(&path).expect("open project").document()["media"][0]["name"].as_str(),
+            Some("screenshot.png")
+        );
         assert_eq!(std::fs::read(&source).expect("source is unchanged").as_slice(), bytes);
 
         ok(api.dispatch(Request::ProjectClose { path: path.clone(), save: true }));

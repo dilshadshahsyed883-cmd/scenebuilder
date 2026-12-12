@@ -50,6 +50,7 @@ impl Drop for PendingMediaCleanup {
 #[derive(Clone, Debug)]
 pub struct ImportedMedia {
     summary: MediaSummary,
+    display_name: String,
     cleanup: Option<Arc<PendingMediaCleanup>>,
 }
 impl ImportedMedia {
@@ -225,6 +226,7 @@ impl MediaBin {
                         let project = PathBuf::from(project_path);
                         paths.iter().map(|path| {
                             let source = media::probe(&path.to_string_lossy())?;
+                            let display_name = source.to_new_media().name;
                             let media_folder = project.join("media");
                             let media_folder_existed = media_folder.exists();
                             let (destination, created) = media::copy_to_project(&project, &source.path)?;
@@ -241,7 +243,7 @@ impl MediaBin {
                             } else {
                                 source
                             };
-                            Ok(ImportedMedia { summary, cleanup })
+                            Ok(ImportedMedia { summary, display_name, cleanup })
                         }).collect::<Vec<_>>()
                     },
                     |studio, _, _, results| studio.handle(Msg::Media(MediaMsg::Imported(results))),
@@ -257,7 +259,9 @@ impl MediaBin {
                 for result in results {
                     match result {
                         Ok(media) => {
-                            commands.push(Command::AddMedia { item: media.summary.to_new_media() });
+                            let mut item = media.summary.to_new_media();
+                            item.name = media.display_name.clone();
+                            commands.push(Command::AddMedia { item });
                             imported.push(media);
                         }
                         Err(error) => failures.push(error),
