@@ -472,6 +472,72 @@ pub(super) fn apply(
             })
         }
 
+        Command::SetClipMask {
+            clip_id,
+            mask,
+            transition_behavior,
+            entrance_start_at,
+            entrance_end_at,
+        } => {
+            let clip=project.active_mut().clip_mut(&clip_id).ok_or_else(||CommandError::UnsafeEdit {
+                reason:"The mask target no longer exists; re-read the selected clips".into()
+            })?;
+            let has_incoming_transition=clip.transition_in.is_some();
+            let behavior=match transition_behavior {
+                Some(value)=>value,
+                None if has_incoming_transition=>return Err(CommandError::UnsafeEdit {
+                    reason:"This clip already has an incoming transition. Choose transitionBehavior preserve, replace or combine before adding the mask.".into()
+                }),
+                None=>crate::model::MaskTransitionBehavior::Preserve,
+            };
+            let next_mask=if mask.is_null(){None}else{
+                let parsed=serde_json::from_value::<crate::model::ClipMask>(mask)
+                    .map_err(|error|CommandError::UnsafeEdit {
+                        reason:format!("The mask geometry is invalid: {error}")
+                    })?;
+                Some(parsed.tidy())
+            };
+            if behavior!=crate::model::MaskTransitionBehavior::Combine
+                &&(entrance_start_at.is_some()||entrance_end_at.is_some()) {
+                return Err(CommandError::UnsafeEdit {
+                    reason:"entranceStartAt and entranceEndAt are only valid with transitionBehavior combine".into()
+                });
+            }
+            if behavior==crate::model::MaskTransitionBehavior::Combine {
+                if next_mask.is_none() {
+                    return Err(CommandError::UnsafeEdit { reason:"A combined entrance reveal requires a mask object".into() });
+                }
+                if clip.is_keyed(KeyProperty::MaskOpacity) {
+                    return Err(CommandError::UnsafeEdit {
+                        reason:"The mask already has maskOpacity keyframes. They were preserved; clear or reposition them before requesting a combined entrance.".into()
+                    });
+                }
+                let default_end=clip.transition_in.as_ref()
+                    .map(|transition|transition.duration/clip.duration.max(1.0/60.0))
+                    .filter(|value|value.is_finite()&&*value>0.0)
+                    .unwrap_or(0.25).clamp(0.01,1.0);
+                let start=entrance_start_at.unwrap_or(0.0);
+                let end=entrance_end_at.unwrap_or(default_end);
+                if !start.is_finite()||!end.is_finite()
+                    ||start<0.0||end>1.0||start>=end {
+                    return Err(CommandError::UnsafeEdit {
+                        reason:"Combined mask entrance needs 0 <= entranceStartAt < entranceEndAt <= 1".into()
+                    });
+                }
+                let before=clip.clone();
+                clip.mask=next_mask;
+                let start_opacity=clip.mask.as_ref().map_or(1.0,|value|value.opacity);
+                clip.set_key(KeyProperty::MaskOpacity,start,start_opacity,KeyEase::IN_OUT);
+                clip.set_key(KeyProperty::MaskOpacity,end,0.0,KeyEase::IN_OUT);
+                return Ok(Outcome { created_id:None, applied:*clip!=before });
+            }
+            let before=clip.clone();
+            clip.mask=next_mask;
+            if behavior==crate::model::MaskTransitionBehavior::Replace {
+                clip.transition_in=None;
+            }
+            Ok(Outcome { created_id:None, applied:*clip!=before })
+        }
         Command::FrameClip {
             clip_id,
             framing,
