@@ -315,3 +315,18 @@ The capability report also exposes a structured `executionConstraints` field for
 The batch limits exposed by `editing_capabilities`, `concat_version` and the `batch_edit` schema are sourced from the runtime constants: 1024 operations per batch, 512 native commands per `native_commands` group, and 8192 native work units per batch. These limits are separate from the 2048-key limit used by GPU caption configuration.
 
 Before mutation, direct bulk target filters and nested `batch_edit` target filters are checked against the same per-operation target policy used by `editing_capabilities`. The `both` selector is accepted only when the operation supports both image and video; unsupported kinds receive an explicit refusal before the transaction starts.
+
+### Capability metadata: direct and batch execution
+
+The MCP capability contract is exposed in four connected places: `concat_version` reports the active backend summary, `editing_capabilities` returns the detailed registry, each production `tools/list` schema carries an `x-scene-builder-capability` extension, and `preset_catalogue` returns the selected family's preview/export/GPU contract.
+
+Keep direct execution separate from batch execution when reading these fields:
+
+- `directModes` and `targetTypes` describe the standalone tool call. `targetTypes` remains the direct-target field for compatibility; `directTargetTypes` makes that scope explicit.
+- `batchModes`, `batchTargetTypes`, `batchTargetScope` and `batchExecutionConstraints` describe the same action when it is nested in `batch_edit.operations`. Per-operation details are also available in `batchOperationCapabilities` on the batch tool.
+- Standalone Live `bulk_animation`, `bulk_transition`, `bulk_effects` and `bulk_adjustment` accept image/video targets. Compound child scope is available only inside `batch_edit.operations`. `bulk_canvas` does not support compound child scope in either path.
+- `acceptedModes` and parameter constraints come from the exposed JSON schema. Settings that are catalogue-backed must be discovered from the matching `preset_catalogue` family; the catalogue's parameter metadata identifies the supported keys, ranges and units.
+- `previewSupport`, `exportSupport` and `gpuCompatibility` describe different stages. `gpuVerification` and `gpuVerified` report actual deployed-render verification separately. A compatible profile or successful local preflight is not proof that a deployed GPU render succeeded.
+- `revisionRequirements`, `permissionRequirements` and execution constraints describe the applicable guard. A field shown as optional is checked when supplied; mode-specific required guards remain mandatory even when a shared schema is used.
+
+Use the active backend mode from `concat_version`; do not infer that a tool is callable directly merely because it is available inside a batch.
