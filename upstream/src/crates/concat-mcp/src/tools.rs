@@ -2335,8 +2335,15 @@ mod tests {
             } else {
                 crate::schema::compact(internal.clone())
             };
+            let mut json_schema = schema.clone();
+            if name == "preset_catalogue" {
+                assert!(json_schema.get("x-scene-builder-capability").is_some());
+            }
+            if let Some(properties) = json_schema.as_object_mut() {
+                properties.remove("x-scene-builder-capability");
+            }
             assert_eq!(
-                crate::schema::expand_discovery_nodes(&expected, schema.clone()),
+                crate::schema::expand_discovery_nodes(&expected, json_schema),
                 expected,
                 "{name}: discovery contract or guidance changed"
             );
