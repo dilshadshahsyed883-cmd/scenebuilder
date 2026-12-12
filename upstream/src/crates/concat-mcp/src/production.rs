@@ -1121,14 +1121,15 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
     }
     stack.sort_by(|left,right|left.0.cmp(&right.0).then_with(||left.1.total_cmp(&right.1)));
     let stack_values:Vec<Value>=stack.iter().map(|(_,_,value)|value.clone()).collect();
-    let target_position=stack.iter().position(|(_,_,value)|value["clipId"]==clip_id);
+    let target_position=stack.iter().position(|(_,_,value)|value["clipId"].as_str()==Some(clip_id));
     let underlying:Vec<Value>=target_position.map(|position|stack_values[..position].to_vec()).unwrap_or_default();
     let above:Vec<Value>=target_position.map(|position|stack_values[position+1..].to_vec()).unwrap_or_default();
     let target_visible=target_position.is_some();
     let underlying_count=underlying.len();
     let multiple_visible_contributors=stack_values.len()>1;
     let same_track_overlaps:Vec<Value>=stack_values.iter()
-        .filter(|layer|layer["trackId"]==target.track_id&&layer["clipId"]!=clip_id).cloned().collect();
+        .filter(|layer|layer["trackId"].as_str()==Some(target.track_id.as_str())
+            &&layer["clipId"].as_str()!=Some(clip_id)).cloned().collect();
     let stack_confidence=if same_track_overlaps.is_empty() {"unambiguous"} else {"same_track_overlap_requires_preview"};
     let target_layer=layer_of(target,target_track_index);
     let crop=target.crop.map(|crop|serde_json::to_value(crop).unwrap_or(Value::Null)).unwrap_or(Value::Null);
