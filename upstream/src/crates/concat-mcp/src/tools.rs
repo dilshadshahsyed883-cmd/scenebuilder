@@ -502,6 +502,15 @@ pub fn catalogue() -> Vec<Tool> {
             action: Action::Mask,
         },
         Tool {
+            name: "compositing_inspect",
+            title: "Inspect compositing stack",
+            description: "Read-only inspection at one timeline instant: reports selected-clip opacity after keyframes, blend mode, crop, mask, incoming transition, overlapping visible layers below and above it, and a reversible track-isolation plan. Alpha-channel availability is reported as unknown unless the project contains explicit probe metadata; filenames and extensions are never used as proof. Use preview_frame for the actual composited pixels.",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            action: Action::Production("compositing_inspect"),
+        },
+        Tool {
             name: "framing_plan",
             title: "Resolve fit/fill crop bounds",
             description: "Read-only geometry plan for ordinary clips without a Canvas viewport: provide decoded source dimensions, timeline canvas dimensions, optional source crop fractions, clip rotation and focal point. Returns source-pixel crop bounds, resolved scale/offset and support range, plus the frame-corner quadrilateral and axis-aligned visible-source envelope. This is a calculation, not a media probe, mutation or composited preview; use preview_frame/preview_frames to inspect the actual render.",
@@ -1719,6 +1728,7 @@ mod tests {
                 json!({ "path": "/tmp/Cut", "clipId": "c1", "mask": { "shape": "heart", "width": 0.5, "feather": 0.1, "invert": true },
                     "transitionBehavior":"combine","entranceStartAt":0.0,"entranceEndAt":0.25 }),
             ),
+            ("compositing_inspect", json!({"path":"/tmp/Cut","clipId":"c1","time":1.5})),
             ("framing_plan", json!({"sourceWidth":1920,"sourceHeight":1080,
                 "canvasWidth":1080,"canvasHeight":1920,"cropLeft":0.05,"cropRight":0.05,
                 "framing":"fill","rotationDegrees":0.0,"focalX":0.7,"focalY":0.45})),
@@ -1897,6 +1907,9 @@ mod tests {
             if matches!(tool.action, Action::Production("framing_plan")) {
                 assert!(crate::production::framing_plan(&sample).is_ok(), "framing_plan calculation");
                 continue;
+            }
+            if matches!(tool.action, Action::Production("compositing_inspect")) {
+                continue; // Requires a real project snapshot; covered by its fixture test.
             }
             let built = match tool.action {
                 Action::Method { method, .. } => request(method, sample.clone()),
