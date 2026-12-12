@@ -193,6 +193,16 @@ impl Session {
         // A link to a retired effect opens as a link to the one that stands
         // in for it, its knobs carried over (`[[replaces]]`).
         let mut editor = editor;
+        // Keep the spelling the caller selected for paths exposed to the
+        // editor (notably Windows 8.3 paths). Use the canonical root only for
+        // containment and symlink validation.
+        let project_root_display = if Path::new(path).is_absolute() {
+            Path::new(path).to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map_err(|e| format!("could not resolve current directory: {e}"))?
+                .join(path)
+        };
         let project_root = Path::new(path).canonicalize()
             .map_err(|e| format!("could not resolve project folder {path}: {e}"))?;
         for media in &editor.project().media {
@@ -228,8 +238,7 @@ impl Session {
                 return candidate.canonicalize().unwrap_or_else(|_| candidate.to_path_buf())
                     .to_string_lossy().into_owned();
             }
-            let joined = project_root.join(candidate);
-            joined.canonicalize().unwrap_or(joined).to_string_lossy().into_owned()
+            project_root_display.join(candidate).to_string_lossy().into_owned()
         });
         let catalogue = concat_effects::Catalogue::builtin();
         let mut upgraded: Vec<(String, String)> = Vec::new();
