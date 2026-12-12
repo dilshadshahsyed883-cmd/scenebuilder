@@ -1716,7 +1716,8 @@ mod tests {
             ),
             (
                 "clip_mask",
-                json!({ "path": "/tmp/Cut", "clipId": "c1", "mask": { "shape": "heart", "width": 0.5, "feather": 0.1, "invert": true } }),
+                json!({ "path": "/tmp/Cut", "clipId": "c1", "mask": { "shape": "heart", "width": 0.5, "feather": 0.1, "invert": true },
+                    "transitionBehavior":"combine","entranceStartAt":0.0,"entranceEndAt":0.25 }),
             ),
             ("framing_plan", json!({"sourceWidth":1920,"sourceHeight":1080,
                 "canvasWidth":1080,"canvasHeight":1920,"cropLeft":0.05,"cropRight":0.05,
