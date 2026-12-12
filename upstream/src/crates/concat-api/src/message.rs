@@ -31,7 +31,7 @@ use concat_host::session::EditorView;
 use concat_host::templates::TemplateInfo;
 use concat_host::{AppDirs, ProjectInfo};
 use concat_project::Command;
-use concat_project::model::VideoSettings;
+use concat_project::model::{MediaProvenanceInput, VideoSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -191,6 +191,10 @@ pub enum Request {
         /// the project remains usable after its folder is moved.
         #[serde(default)]
         copy_to_project: bool,
+        /// Optional caller-supplied source URI and capture time. These values
+        /// are preserved as claims and are not independently verified.
+        #[serde(default)]
+        provenance: Option<MediaProvenanceInput>,
     },
 
     /// Every effect package the build knows, with its parameters, so a
