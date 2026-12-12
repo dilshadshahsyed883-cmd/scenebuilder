@@ -452,6 +452,7 @@ impl Entry {
                 "explicitConfirmationFields": revision["confirmationFields"]
             },
             "acceptedModes": self.accepted_modes(),
+            "batchActions": if self.name == "batch_edit" { BATCH_ACTIONS } else { NO_BATCH },
             "batchOperationModes": if self.name == "batch_edit" {
                 collect_batch_operation_modes(&self.schema)
             } else {
@@ -476,6 +477,7 @@ impl Entry {
             "readOnly": self.read_only,
             "destructive": self.destructive,
             "revisionRequirements": self.revision_requirements(),
+            "batchActions": if self.name == "batch_edit" { BATCH_ACTIONS } else { NO_BATCH },
             "acceptedModes": self.accepted_modes(),
             "previewSupport": self.policy.preview_support,
             "exportSupport": self.policy.export_support,
@@ -492,18 +494,24 @@ fn compact_rule(rule: &Value, depth: usize) -> Value {
         "type",
         "enum",
         "const",
+        "$ref",
         "minimum",
         "maximum",
         "exclusiveMinimum",
         "exclusiveMaximum",
+        "multipleOf",
         "minLength",
         "maxLength",
         "minItems",
         "maxItems",
+        "minProperties",
+        "maxProperties",
         "default",
         "unit",
+        "format",
         "description",
         "pattern",
+        "required",
     ] {
         if let Some(value) = rule.get(key) {
             result.insert(key.to_owned(), value.clone());
@@ -520,6 +528,12 @@ fn compact_rule(rule: &Value, depth: usize) -> Value {
         if let Some(items) = rule.get("items") {
             result.insert("items".to_owned(), compact_rule(items, depth + 1));
         }
+        if let Some(additional) = rule.get("additionalProperties") {
+            result.insert(
+                "additionalProperties".to_owned(),
+                if additional.is_object() { compact_rule(additional, depth + 1) } else { additional.clone() },
+            );
+        }
         for key in ["oneOf", "anyOf", "allOf"] {
             if let Some(choices) = rule.get(key).and_then(Value::as_array) {
                 result.insert(
@@ -533,30 +547,56 @@ fn compact_rule(rule: &Value, depth: usize) -> Value {
 }
 
 fn collect_batch_operation_modes(schema: &Value) -> Value {
-    fn walk(node: &Value, modes: &mut Map<String, Value>) {
-        if let Some(action) = node.pointer("/properties/action/const").and_then(Value::as_str) {
-            if let Some(values) = node.pointer("/properties/mode/enum") {
-                modes.insert(action.to_owned(), values.clone());
+    fn walk(
+        node: &Value,
+        definitions: Option<&Map<String, Value>>,
+        modes: &mut Map<String, Value>,
+        visited: &mut HashSet<String>,
+    ) {
+        if let Some(reference) = node.get("$ref").and_then(Value::as_str) {
+            if let Some(name) = reference.strip_prefix("#/$defs/") {
+                if visited.insert(name.to_owned()) {
+                    if let Some(definition) = definitions.and_then(|defs| defs.get(name)) {
+                        walk(definition, definitions, modes, visited);
+                    }
+                }
             }
+            return;
+        }
+        if let Some(action) = node.pointer("/properties/action/const").and_then(Value::as_str) {
+            let accepted = node.pointer("/properties/mode/enum")
+                .cloned()
+                .or_else(|| node.pointer("/properties/mode/const").map(|value| json!([value])))
+                .unwrap_or_else(|| json!([]));
+            modes.insert(action.to_owned(), accepted);
         }
         if let Some(properties) = node.get("properties").and_then(Value::as_object) {
             for value in properties.values() {
-                walk(value, modes);
+                walk(value, definitions, modes, visited);
             }
         }
         if let Some(items) = node.get("items") {
-            walk(items, modes);
+            walk(items, definitions, modes, visited);
         }
         for key in ["oneOf", "anyOf", "allOf"] {
             if let Some(values) = node.get(key).and_then(Value::as_array) {
                 for value in values {
-                    walk(value, modes);
+                    walk(value, definitions, modes, visited);
                 }
             }
         }
     }
+    let definitions = schema.get("$defs").and_then(Value::as_object);
     let mut modes = Map::new();
-    walk(schema, &mut modes);
+    let mut visited = HashSet::new();
+    walk(schema, definitions, &mut modes, &mut visited);
+    if let Some(definitions) = definitions {
+        for (name, definition) in definitions {
+            if visited.insert(name.clone()) {
+                walk(definition, Some(definitions), &mut modes, &mut visited);
+            }
+        }
+    }
     Value::Object(modes)
 }
 
@@ -761,6 +801,15 @@ mod tests {
             assert!(supports_batch_action(action, "headless"));
             assert!(mode_refusal(action, "headless").unwrap().contains("batch_edit.operations"));
         }
+    }
+
+    #[test]
+    fn batch_schema_action_allowlist_matches_runtime_registry() {
+        let schema = crate::production::schema("batch_edit");
+        let report = collect_batch_operation_modes(&schema);
+        let found: HashSet<&str> = report.as_object().unwrap().keys().map(String::as_str).collect();
+        let expected: HashSet<&str> = BATCH_ACTIONS.iter().copied().collect();
+        assert_eq!(found, expected);
     }
 
     #[test]
