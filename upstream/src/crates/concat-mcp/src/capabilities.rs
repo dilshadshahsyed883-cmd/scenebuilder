@@ -792,8 +792,8 @@ impl Entry {
             "revisionRequirements": revision,
             "permissionRequirements": {
                 "projectAccess": if self.read_only { "read_only" } else { "write" },
-                "liveEditGrantRequiredForMutation": !self.read_only && self.policy.direct_modes.contains(&"live"),
-                "headlessAuthorizedRootsRequiredForMutation": !self.read_only && self.policy.direct_modes.contains(&"headless"),
+                "liveEditGrantRequiredForMutation": !self.read_only && (self.policy.direct_modes.contains(&"live") || self.policy.batch_modes.contains(&"live")),
+                "headlessAuthorizedRootsRequiredForMutation": !self.read_only && (self.policy.direct_modes.contains(&"headless") || self.policy.batch_modes.contains(&"headless")),
                 "targetTrackVisibility": if !self.read_only && !self.policy.target_types.is_empty() { "required_when_timeline_targets_are_mutated" } else { "not_applicable_or_operation_specific" },
                 "explicitConfirmationFields": revision["confirmationFields"]
             },
@@ -832,8 +832,8 @@ impl Entry {
             "revisionRequirements": self.revision_requirements(),
             "permissionRequirements": {
                 "projectAccess": if self.read_only { "read_only" } else { "write" },
-                "liveEditGrantRequiredForMutation": !self.read_only && self.policy.direct_modes.contains(&"live"),
-                "headlessAuthorizedRootsRequiredForMutation": !self.read_only && self.policy.direct_modes.contains(&"headless"),
+                "liveEditGrantRequiredForMutation": !self.read_only && (self.policy.direct_modes.contains(&"live") || self.policy.batch_modes.contains(&"live")),
+                "headlessAuthorizedRootsRequiredForMutation": !self.read_only && (self.policy.direct_modes.contains(&"headless") || self.policy.batch_modes.contains(&"headless")),
                 "targetTrackVisibility": if !self.read_only && !self.policy.target_types.is_empty() { "required_when_timeline_targets_are_mutated" } else { "not_applicable_or_operation_specific" }
             },
             "parameters": self.parameter_contract()["parameters"],
