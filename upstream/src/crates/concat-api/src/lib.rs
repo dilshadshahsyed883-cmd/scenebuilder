@@ -742,18 +742,15 @@ impl Api {
         let display_name = source.to_new_media().name;
         let project_root = std::path::Path::new(path).canonicalize()
             .map_err(|e| ApiError::failed(format!("could not resolve project folder: {e}")))?;
-        let media_folder = project_root.join("media");
-        let media_folder_existed = media_folder.exists();
         let cleanup_copy = |destination: &std::path::Path| {
             let _ = std::fs::remove_file(destination);
-            if !media_folder_existed {
-                let _ = std::fs::remove_dir(&media_folder);
-            }
         };
         let mut copied: Option<(PathBuf, bool)> = None;
         let mut item = if copy_to_project {
-            let (destination, created) = media::copy_to_project(&project_root, source_text)
+            let copied_media = media::copy_to_project(&project_root, source_text)
                 .map_err(ApiError::failed)?;
+            let destination = copied_media.path;
+            let created = copied_media.created_file;
             let destination_text = match destination.to_str() {
                 Some(path) => path,
                 None => {
@@ -1458,7 +1455,7 @@ mod tests {
     }
 
     #[test]
-    fn media_import_copy_to_project_survives_save_close_and_reopen() {
+    fn media_import_copy_to_project_survives_save_close_and_folder_relocation() {
         let (mut api, scratch, _) = api();
         let path = project(&mut api, &scratch, "PortableMedia");
         let source_root = tempfile::tempdir().expect("temporary source");
@@ -1486,12 +1483,35 @@ mod tests {
         assert_eq!(std::fs::read(&source).expect("source is unchanged").as_slice(), bytes);
 
         ok(api.dispatch(Request::ProjectClose { path: path.clone(), save: true }));
-        ok(api.dispatch(Request::ProjectOpen { path: path.clone() }));
+        let moved = scratch.path().join("MovedPortableMedia");
+        std::fs::rename(&path, &moved).expect("moves complete project folder");
+        let moved_path = moved.to_string_lossy().into_owned();
+        ok(api.dispatch(Request::ProjectOpen { path: moved_path.clone() }));
         assert_eq!(
-            api.session(&path).expect("reopened project").document()["media"][0]["path"].as_str(),
+            api.session(&moved_path).expect("reopened moved project").document()["media"][0]["path"].as_str(),
             Some(saved_path.as_str())
         );
-        assert!(std::path::Path::new(&path).join(&saved_path).is_file());
+        let moved_media = moved.join(&saved_path);
+        assert!(moved_media.is_file());
+        assert_eq!(std::fs::read(&moved_media).expect("reads moved project media").as_slice(), bytes);
+    }
+
+    #[test]
+    fn media_import_rejects_an_invalid_source_without_project_side_effects() {
+        let (mut api, scratch, _) = api();
+        let path = project(&mut api, &scratch, "InvalidMedia");
+        let source_root = tempfile::tempdir().expect("temporary source");
+        let source = source_root.path().join("not-an-image.png");
+        let bytes = b"not a decodable media file";
+        std::fs::write(&source, bytes).expect("writes invalid source");
+
+        let _ = err(api.dispatch(Request::MediaImport {
+            path: path.clone(),
+            file: source.to_string_lossy().into_owned(),
+            copy_to_project: true,
+        }));
+        assert!(!std::path::Path::new(&path).join("media").exists());
+        assert_eq!(std::fs::read(&source).expect("source remains").as_slice(), bytes);
     }
 
     #[test]
