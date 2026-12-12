@@ -18,22 +18,39 @@ fn receipt_key(project_path: &str, id: &str) -> String {
     format!("{project_path}\0{id}")
 }
 
-fn resolved_batch_id(spec: &Value, project_path: &str, expected_revision: &str) -> Result<String, ApiError> {
+fn resolved_batch_id(
+    spec: &Value,
+    project_path: &str,
+    expected_revision: &str,
+) -> Result<String, ApiError> {
     if let Some(value) = spec.get("batchId") {
-        return value.as_str()
+        return value
+            .as_str()
             .filter(|id| !id.trim().is_empty() && id.len() <= 128)
             .map(str::to_owned)
-            .ok_or_else(|| ApiError::invalid("batchId must be a nonempty string of at most 128 bytes"));
+            .ok_or_else(|| {
+                ApiError::invalid("batchId must be a nonempty string of at most 128 bytes")
+            });
     }
-    let fingerprint = payload_fingerprint(spec, &[
-        "batchId", "expectedRevision", "dryRun", "expectedCandidateRevision", "includeCandidate"
-    ])?;
+    let fingerprint = payload_fingerprint(
+        spec,
+        &[
+            "batchId",
+            "expectedRevision",
+            "dryRun",
+            "expectedCandidateRevision",
+            "includeCandidate",
+        ],
+    )?;
     let identity = serde_json::json!({
         "projectPath": project_path,
         "expectedRevision": expected_revision,
         "payloadFingerprint": fingerprint
     });
-    Ok(format!("auto-batch-{}", payload_fingerprint(&identity, &[])?))
+    Ok(format!(
+        "auto-batch-{}",
+        payload_fingerprint(&identity, &[])?
+    ))
 }
 
 fn resolved_operation_id(
@@ -43,10 +60,13 @@ fn resolved_operation_id(
     index: usize,
 ) -> Result<String, ApiError> {
     if let Some(value) = operation.get("operationId") {
-        return value.as_str()
+        return value
+            .as_str()
             .filter(|id| !id.trim().is_empty() && id.len() <= 128)
             .map(str::to_owned)
-            .ok_or_else(|| ApiError::invalid("operationId must be a nonempty string of at most 128 bytes"));
+            .ok_or_else(|| {
+                ApiError::invalid("operationId must be a nonempty string of at most 128 bytes")
+            });
     }
     let fingerprint = payload_fingerprint(operation, &["operationId"])?;
     let identity = serde_json::json!({
@@ -59,13 +79,21 @@ fn resolved_operation_id(
 }
 
 fn requires_live_revision(action: &str) -> bool {
-    matches!(action, "bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment")
+    matches!(
+        action,
+        "bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment"
+    )
 }
 
 fn required_expected_revision(spec: &Value) -> Result<&str, ApiError> {
-    spec.get("expectedRevision").and_then(Value::as_str)
+    spec.get("expectedRevision")
+        .and_then(Value::as_str)
         .filter(|revision| !revision.trim().is_empty() && revision.len() <= 128)
-        .ok_or_else(|| ApiError::invalid("Every batch_edit call requires the current nonempty expectedRevision"))
+        .ok_or_else(|| {
+            ApiError::invalid(
+                "Every batch_edit call requires the current nonempty expectedRevision",
+            )
+        })
 }
 
 /// JSON object keys are serialized in a stable order by serde_json's map.
@@ -97,7 +125,8 @@ fn payload_fingerprint(value: &Value, excluded_fields: &[&str]) -> Result<String
         }
     }
     let canonical = canonical_json(&payload);
-    let bytes = serde_json::to_vec(&canonical).map_err(|error| ApiError::failed(error.to_string()))?;
+    let bytes =
+        serde_json::to_vec(&canonical).map_err(|error| ApiError::failed(error.to_string()))?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
@@ -120,18 +149,26 @@ fn lookup_receipt<'a>(
 }
 
 fn receipt_conflict(kind: &str, id: &str) -> ApiError {
-    refused(&format!("{kind} {id} was already used with a different payload; use a new stable ID"))
-        .with_data(serde_json::json!({"batchReport":{
-            "status":"id_conflict","receiptType":kind,"receiptId":id,
-            "committed":false,"safeToRetry":false
-        }}))
+    refused(&format!(
+        "{kind} {id} was already used with a different payload; use a new stable ID"
+    ))
+    .with_data(serde_json::json!({"batchReport":{
+        "status":"id_conflict","receiptType":kind,"receiptId":id,
+        "committed":false,"safeToRetry":false
+    }}))
 }
 
-fn stale_receipt_refusal(kind: &str, id: &str, receipt: &Value, current_revision: &str) -> ApiError {
+fn stale_receipt_refusal(
+    kind: &str,
+    id: &str,
+    receipt: &Value,
+    current_revision: &str,
+) -> ApiError {
     let saved_revision = receipt["candidateRevision"].as_str().unwrap_or("unknown");
     refused(&format!(
         "{kind} {id} is stale: the project changed after it was committed; inspect and plan again"
-    )).with_data(serde_json::json!({"batchReport":{
+    ))
+    .with_data(serde_json::json!({"batchReport":{
         "status":"stale_receipt","receiptType":kind,"receiptId":id,
         "candidateRevision":saved_revision,"currentRevision":current_revision,
         "committed":false,"safeToRetry":false
@@ -151,13 +188,23 @@ fn replayed_operation_report(operation_id: &str, operation: &Value, receipt: &Va
 }
 
 fn operation_counts(reports: &[Value]) -> Value {
-    let changed = reports.iter().filter(|report| {
-        matches!(report["status"].as_str(), Some("applied" | "validated"))
-    }).count();
-    let skipped = reports.iter().filter(|report| {
-        matches!(report["status"].as_str(), Some("skipped" | "already_applied"))
-    }).count();
-    let refused_count = reports.iter().filter(|report| report["status"] == "refused").count();
+    let changed = reports
+        .iter()
+        .filter(|report| matches!(report["status"].as_str(), Some("applied" | "validated")))
+        .count();
+    let skipped = reports
+        .iter()
+        .filter(|report| {
+            matches!(
+                report["status"].as_str(),
+                Some("skipped" | "already_applied")
+            )
+        })
+        .count();
+    let refused_count = reports
+        .iter()
+        .filter(|report| report["status"] == "refused")
+        .count();
     serde_json::json!({
         "requested":reports.len(),
         "changed":changed,
@@ -181,7 +228,8 @@ fn rollback_batch_error(
 
     for index in 0..operations.len() {
         if let Some(receipt) = replayed[index].as_ref() {
-            let mut row = replayed_operation_report(&operation_ids[index], &operations[index], receipt);
+            let mut row =
+                replayed_operation_report(&operation_ids[index], &operations[index], receipt);
             row["safeToRetry"] = serde_json::json!(false);
             rows.push(row);
         } else if failed_operation == Some(index) {
@@ -223,9 +271,10 @@ fn rollback_batch_error(
         }
     }
 
-    let skipped = rows.iter().filter(|row| {
-        matches!(row["status"].as_str(), Some("skipped" | "already_applied"))
-    }).count();
+    let skipped = rows
+        .iter()
+        .filter(|row| matches!(row["status"].as_str(), Some("skipped" | "already_applied")))
+        .count();
     let can_retry = !safe_to_retry.is_empty();
     let report = serde_json::json!({
         "batchId":batch_id,
@@ -249,49 +298,102 @@ fn rollback_batch_error(
         "Batch {} rolled back: {}",
         batch_id.unwrap_or("unspecified"),
         error.message
-    )).with_data(serde_json::json!({"batchReport":report}))
+    ))
+    .with_data(serde_json::json!({"batchReport":report}))
 }
 
-#[path="gpu_preflight.rs"]
+#[path = "gpu_preflight.rs"]
 mod gpu_preflight;
-#[path="live_text_color.rs"]
+#[path = "live_text_color.rs"]
 mod live_text_color;
 
-fn invalid(message: &str) -> ApiError { ApiError::invalid(message) }
+fn invalid(message: &str) -> ApiError {
+    ApiError::invalid(message)
+}
 
 /// Explicit candidate-bound operations must be reproducible on the same
 /// project. Existing unbound GUI and MCP random modes retain their behavior.
 fn candidate_replay_mode(spec: &Value) -> bool {
-    !matches!(spec["mode"].as_str(), Some("random" | "favorites" | "canvas_random" | "canvas_favorites"))
+    !matches!(
+        spec["mode"].as_str(),
+        Some("random" | "favorites" | "canvas_random" | "canvas_favorites")
+    )
 }
 
-fn native_replay_random(spec:&Value)->bool {
-    matches!((spec["action"].as_str(),spec["mode"].as_str()),
-        (Some("bulk_animation"),Some("random"|"favorites"|"canvas_random"|"canvas_favorites"|"smart_random"|"smart_favorites"|"unified_random"|"unified_favorites"))|
-        (Some("bulk_transition"),Some("random"|"favorites"))|
-        (Some("bulk_effects"),Some("random")))
+fn native_replay_random(spec: &Value) -> bool {
+    matches!(
+        (spec["action"].as_str(), spec["mode"].as_str()),
+        (
+            Some("bulk_animation"),
+            Some(
+                "random"
+                    | "favorites"
+                    | "canvas_random"
+                    | "canvas_favorites"
+                    | "smart_random"
+                    | "smart_favorites"
+                    | "unified_random"
+                    | "unified_favorites"
+            )
+        ) | (Some("bulk_transition"), Some("random" | "favorites"))
+            | (Some("bulk_effects"), Some("random"))
+    )
 }
 
 fn candidate_effect_seed(before: &Value, spec: &Value) -> u64 {
     let revision = concat_mcp::production::revision(before);
     let key = spec.to_string();
-    revision.bytes().chain(std::iter::once(0)).chain(key.bytes())
-        .fold(0xcbf29ce484222325u64, |h,b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3))
+    revision
+        .bytes()
+        .chain(std::iter::once(0))
+        .chain(key.bytes())
+        .fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+        })
 }
-fn refused(message: &str) -> ApiError { ApiError::new(ErrorCode::Refused, message) }
+fn refused(message: &str) -> ApiError {
+    ApiError::new(ErrorCode::Refused, message)
+}
 
 // Do not silently ignore a supplied preset or duration in an incompatible mode.
 fn validate_mode_fields(action: &str, mode: &str, spec: &Value) -> Result<(), ApiError> {
     let incompatible = match action {
-        "bulk_animation" => (!matches!(mode,"apply"|"smart_apply"|"unified") && spec.get("presetIndex").is_some())
-            || (!matches!(mode, "apply" | "random" | "favorites" | "canvas_random" | "in_out" | "smart_apply" | "smart_random" | "smart_favorites" | "unified" | "unified_random" | "unified_favorites" | "unified_remove") && spec.get("settings").is_some())
-            || (!matches!(mode,"apply"|"smart_apply") && spec.get("durationSeconds").is_some()),
-        "bulk_transition" => (mode != "apply" && spec.get("presetId").is_some())
-            || (mode == "remove" && spec.get("duration").is_some())
-            || (mode != "apply" && (spec.get("settings").is_some() || spec.get("intensity").is_some())),
-        "bulk_effects" => (!matches!(mode, "particle" | "apply" | "remove_preset") && spec.get("presetId").is_some())
-            || (!matches!(mode, "particle" | "apply") && spec.get("settings").is_some()),
-        "bulk_canvas" => mode != "apply" && (spec.get("presetNumber").is_some() || spec.get("settings").is_some()),
+        "bulk_animation" => {
+            (!matches!(mode, "apply" | "smart_apply" | "unified")
+                && spec.get("presetIndex").is_some())
+                || (!matches!(
+                    mode,
+                    "apply"
+                        | "random"
+                        | "favorites"
+                        | "canvas_random"
+                        | "in_out"
+                        | "smart_apply"
+                        | "smart_random"
+                        | "smart_favorites"
+                        | "unified"
+                        | "unified_random"
+                        | "unified_favorites"
+                        | "unified_remove"
+                ) && spec.get("settings").is_some())
+                || (!matches!(mode, "apply" | "smart_apply")
+                    && spec.get("durationSeconds").is_some())
+        }
+        "bulk_transition" => {
+            (mode != "apply" && spec.get("presetId").is_some())
+                || (mode == "remove" && spec.get("duration").is_some())
+                || (mode != "apply"
+                    && (spec.get("settings").is_some() || spec.get("intensity").is_some()))
+        }
+        "bulk_effects" => {
+            (!matches!(mode, "particle" | "apply" | "remove_preset")
+                && spec.get("presetId").is_some())
+                || (!matches!(mode, "particle" | "apply") && spec.get("settings").is_some())
+        }
+        "bulk_canvas" => {
+            mode != "apply"
+                && (spec.get("presetNumber").is_some() || spec.get("settings").is_some())
+        }
         "bulk_adjustment" => !matches!(mode, "set" | "canvas") && spec.get("settings").is_some(),
         "bulk_audio" => match mode {
             "gain" => spec.get("keys").is_some() || spec.get("durationSeconds").is_some(),
@@ -301,25 +403,38 @@ fn validate_mode_fields(action: &str, mode: &str, spec: &Value) -> Result<(), Ap
         },
         _ => false,
     };
-    if incompatible { return Err(invalid("Supplied fields are incompatible with the requested mode")); }
+    if incompatible {
+        return Err(invalid(
+            "Supplied fields are incompatible with the requested mode",
+        ));
+    }
     Ok(())
 }
 
 // Use manifest bounds and discrete values, rather than accepting arbitrary renderer parameters.
-use concat_api::native_production::{effect_overrides,effect_chain_edit,animation_override};
+use concat_api::native_production::{animation_override, effect_chain_edit, effect_overrides};
 // Partial per-edit Canvas overrides reuse the native config and its validation.
 use concat_api::native_production::canvas_override;
 
 // Compare the actual native edit on the GUI thread, not two remote reads.
-use concat_api::native_production::{production_report,resolve_native_targets};
+use concat_api::native_production::{production_report, resolve_native_targets};
 fn compact_reply(view: &Value) -> Result<Reply, ApiError> {
-    Ok(Reply::Document(serde_json::json!({"productionCompact":concat_mcp::production::compact_edit(view)?})))
+    Ok(Reply::Document(
+        serde_json::json!({"productionCompact":concat_mcp::production::compact_edit(view)?}),
+    ))
 }
 
-fn reported_view(before: &Value, mut result: Value, ids: &[String], transaction: bool) -> Result<Reply, ApiError> {
+fn reported_view(
+    before: &Value,
+    mut result: Value,
+    ids: &[String],
+    transaction: bool,
+) -> Result<Reply, ApiError> {
     let report = production_report(before, &result["project"], ids);
     if transaction {
-        return Ok(Reply::Document(serde_json::json!({"productionReport":report})));
+        return Ok(Reply::Document(
+            serde_json::json!({"productionReport":report}),
+        ));
     }
     result["productionReport"] = report;
     compact_reply(&result)
@@ -328,299 +443,674 @@ fn reported_view(before: &Value, mut result: Value, ids: &[String], transaction:
 // Resolve the mutation scope directly against native clips. No second
 // full-project serialization or per-target linear search is needed.
 fn readable_preset_name(id: &str) -> String {
-    id.rsplit('.').next().unwrap_or(id).split('-').map(|word| {
-        let mut chars = word.chars();
-        chars.next().map(|c| c.to_uppercase().to_string() + chars.as_str()).unwrap_or_default()
-    }).collect::<Vec<_>>().join(" ")
+    id.rsplit('.')
+        .next()
+        .unwrap_or(id)
+        .split('-')
+        .map(|word| {
+            let mut chars = word.chars();
+            chars
+                .next()
+                .map(|c| c.to_uppercase().to_string() + chars.as_str())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn catalogue_page(mut entries: Vec<Value>, args: &Value) -> Result<Value, ApiError> {
     use serde_json::json;
     let query = match args.get("query") {
         None => String::new(),
-        Some(q) => q.as_str().filter(|s| s.chars().count() <= 128).ok_or_else(|| invalid("Invalid catalogue query"))?.to_lowercase(),
+        Some(q) => q
+            .as_str()
+            .filter(|s| s.chars().count() <= 128)
+            .ok_or_else(|| invalid("Invalid catalogue query"))?
+            .to_lowercase(),
     };
     let offset = match args.get("offset") {
         None => 0,
-        Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| invalid("Invalid catalogue offset"))?,
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| invalid("Invalid catalogue offset"))?,
     };
     let limit = match args.get("limit") {
         None => 50,
-        Some(v) => v.as_u64().filter(|n| (1..=100).contains(n)).ok_or_else(|| invalid("Invalid catalogue limit"))? as usize,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=100).contains(n))
+            .ok_or_else(|| invalid("Invalid catalogue limit"))? as usize,
     };
     if !query.is_empty() {
-        entries.retain(|entry| ["id","name","family","category"].iter().any(|key|
-            entry[*key].as_str().is_some_and(|v| v.to_lowercase().contains(&query)))
-            || entry["tags"].as_array().is_some_and(|tags|tags.iter().filter_map(Value::as_str)
-                .any(|tag|tag.to_lowercase().contains(&query))));
+        entries.retain(|entry| {
+            ["id", "name", "family", "category"].iter().any(|key| {
+                entry[*key]
+                    .as_str()
+                    .is_some_and(|v| v.to_lowercase().contains(&query))
+            }) || entry["tags"].as_array().is_some_and(|tags| {
+                tags.iter()
+                    .filter_map(Value::as_str)
+                    .any(|tag| tag.to_lowercase().contains(&query))
+            })
+        });
     }
     let total = entries.len();
     let entries: Vec<_> = entries.into_iter().skip(offset).take(limit).collect();
     let next = offset.saturating_add(entries.len());
-    Ok(json!({"family":args["family"],"total":total,"offset":offset,"entries":entries,
-        "nextOffset":(next<total).then_some(next)}))
+    Ok(
+        json!({"family":args["family"],"total":total,"offset":offset,"entries":entries,
+        "nextOffset":(next<total).then_some(next)}),
+    )
 }
 
 impl Studio {
-    pub(crate) fn smart_recipe(&self,name:&str)->Result<Value,String>{
-        concat_mcp::production::smart_templates::get(&self.host.dirs.config,name).map_err(|e|e.message)
+    pub(crate) fn smart_recipe(&self, name: &str) -> Result<Value, String> {
+        concat_mcp::production::smart_templates::get(&self.host.dirs.config, name)
+            .map_err(|e| e.message)
     }
-    pub(crate) fn smart_template_names(&self,category:i32)->Vec<slint::SharedString>{
-        concat_mcp::production::smart_templates::catalogue(&self.host.dirs.config,false).unwrap_or_default().iter()
-            .filter(|r|category==0||category==1&&r["custom"]==true||category==2&&r["favorite"]==true)
-            .filter_map(|r|r["name"].as_str().map(slint::SharedString::from)).collect()
+    pub(crate) fn smart_template_names(&self, category: i32) -> Vec<slint::SharedString> {
+        concat_mcp::production::smart_templates::catalogue(&self.host.dirs.config, false)
+            .unwrap_or_default()
+            .iter()
+            .filter(|r| {
+                category == 0
+                    || category == 1 && r["custom"] == true
+                    || category == 2 && r["favorite"] == true
+            })
+            .filter_map(|r| r["name"].as_str().map(slint::SharedString::from))
+            .collect()
     }
-    pub(crate) fn is_custom_smart_template(&self,name:&str)->bool{
-        concat_mcp::production::smart_templates::catalogue(&self.host.dirs.config,false).unwrap_or_default().iter()
-            .any(|r|r["name"].as_str()==Some(name)&&r["custom"]==true)
+    pub(crate) fn is_custom_smart_template(&self, name: &str) -> bool {
+        concat_mcp::production::smart_templates::catalogue(&self.host.dirs.config, false)
+            .unwrap_or_default()
+            .iter()
+            .any(|r| r["name"].as_str() == Some(name) && r["custom"] == true)
     }
 
     pub(crate) fn smart_template_defaults(&self, name: &str) -> Result<(i32, bool, bool), String> {
         let recipe = self.smart_recipe(name)?;
         let ops = recipe["operations"].as_array().ok_or("Invalid recipe")?;
-        Ok((recipe["samplePercent"].as_i64().unwrap_or(100) as i32,
+        Ok((
+            recipe["samplePercent"].as_i64().unwrap_or(100) as i32,
             ops.iter().any(|op| op["action"] == "bulk_animation"),
-            ops.iter().any(|op| matches!(op["action"].as_str(),Some("bulk_effects"|"bulk_color"|"bulk_transition"|"bulk_canvas"|"bulk_adjustment")))))
+            ops.iter().any(|op| {
+                matches!(
+                    op["action"].as_str(),
+                    Some(
+                        "bulk_effects"
+                            | "bulk_color"
+                            | "bulk_transition"
+                            | "bulk_canvas"
+                            | "bulk_adjustment"
+                    )
+                )
+            }),
+        ))
     }
 
-    fn configured_smart_recipe(&self, name: &str, percent: i32, motion: bool, effects: bool) -> Result<Value, String> {
-        if !(1..=100).contains(&percent) { return Err("Invalid sampling percentage".into()); }
+    fn configured_smart_recipe(
+        &self,
+        name: &str,
+        percent: i32,
+        motion: bool,
+        effects: bool,
+    ) -> Result<Value, String> {
+        if !(1..=100).contains(&percent) {
+            return Err("Invalid sampling percentage".into());
+        }
         let mut recipe = self.smart_recipe(name)?;
         recipe["samplePercent"] = serde_json::json!(percent);
-        let ops = recipe["operations"].as_array_mut().ok_or("Invalid template operations")?;
+        let ops = recipe["operations"]
+            .as_array_mut()
+            .ok_or("Invalid template operations")?;
         ops.retain(|op| match op["action"].as_str() {
-            Some("bulk_animation") => motion, Some("bulk_effects"|"bulk_color"|"bulk_transition"|"bulk_canvas"|"bulk_adjustment") => effects, _ => true,
+            Some("bulk_animation") => motion,
+            Some(
+                "bulk_effects" | "bulk_color" | "bulk_transition" | "bulk_canvas"
+                | "bulk_adjustment",
+            ) => effects,
+            _ => true,
         });
-        if ops.is_empty() { return Err("Enable at least one available operation".into()); }
+        if ops.is_empty() {
+            return Err("Enable at least one available operation".into());
+        }
         Ok(recipe)
     }
 
-    pub(crate) fn smart_template_edit(&mut self,mode:&str,id:&str,name:&str,percent:i32,motion:bool,effects:bool){
-        let result=(||->Result<(),String>{
-            let mut spec=serde_json::json!({"mode":mode,"id":id,"name":name,"confirm":true});
-            if matches!(mode,"save"|"update"){spec["recipe"]=self.configured_smart_recipe(id,percent,motion,effects)?;}
-            concat_mcp::production::smart_templates::edit(&self.host.dirs.config,&spec).map_err(|e|e.message)?;Ok(())
+    pub(crate) fn smart_template_edit(
+        &mut self,
+        mode: &str,
+        id: &str,
+        name: &str,
+        percent: i32,
+        motion: bool,
+        effects: bool,
+    ) {
+        let result = (|| -> Result<(), String> {
+            let mut spec = serde_json::json!({"mode":mode,"id":id,"name":name,"confirm":true});
+            if matches!(mode, "save" | "update") {
+                spec["recipe"] = self.configured_smart_recipe(id, percent, motion, effects)?;
+            }
+            concat_mcp::production::smart_templates::edit(&self.host.dirs.config, &spec)
+                .map_err(|e| e.message)?;
+            Ok(())
         })();
-        match result{Ok(())=>self.notify("Editing template library updated",false),Err(e)=>self.notify(&e,true)}
+        match result {
+            Ok(()) => self.notify("Editing template library updated", false),
+            Err(e) => self.notify(&e, true),
+        }
     }
 
-    fn apply_smart_recipe(&mut self, recipe:Value)->Result<String,String>{
+    fn apply_smart_recipe(&mut self, recipe: Value) -> Result<String, String> {
         self.flush_commit();
-        let path=self.session.as_ref().ok_or("Project closed")?.path().to_owned();
-        let args=serde_json::json!({"path":path,"recipe":recipe});
-        let Reply::Document(plan)=self.live_inspect("recipe_plan",&args).map_err(|e|e.message)? else {
+        let path = self
+            .session
+            .as_ref()
+            .ok_or("Project closed")?
+            .path()
+            .to_owned();
+        let args = serde_json::json!({"path":path,"recipe":recipe});
+        let Reply::Document(plan) = self
+            .live_inspect("recipe_plan", &args)
+            .map_err(|e| e.message)?
+        else {
             return Err("Recipe planner returned no document".into());
         };
-        let mut batch=plan["batch"].clone();
-        let fields=batch.as_object_mut().ok_or("Recipe planner returned no batch")?;
+        let mut batch = plan["batch"].clone();
+        let fields = batch
+            .as_object_mut()
+            .ok_or("Recipe planner returned no batch")?;
         fields.remove("path");
-        fields.insert("action".to_owned(),serde_json::json!("batch_edit"));
-        let Reply::Document(dry)=self.live_production(batch.clone()).map_err(|e|e.message)? else {
+        fields.insert("action".to_owned(), serde_json::json!("batch_edit"));
+        let Reply::Document(dry) = self.live_production(batch.clone()).map_err(|e| e.message)?
+        else {
             return Err("Template dry-run returned no report".into());
         };
-        let candidate=dry["productionCompact"]["batchReport"]["candidateRevision"].as_str()
+        let candidate = dry["productionCompact"]["batchReport"]["candidateRevision"]
+            .as_str()
             .ok_or("Template dry-run returned no candidate revision")?;
-        batch["dryRun"]=serde_json::json!(false);
-        batch["expectedCandidateRevision"]=serde_json::json!(candidate);
-        let Reply::Document(applied)=self.live_production(batch).map_err(|e|e.message)? else {
+        batch["dryRun"] = serde_json::json!(false);
+        batch["expectedCandidateRevision"] = serde_json::json!(candidate);
+        let Reply::Document(applied) = self.live_production(batch).map_err(|e| e.message)? else {
             return Err("Template apply returned no report".into());
         };
-        let skipped=plan["operations"].as_array().into_iter().flatten().filter(|r|r.get("skipped").is_some()).count();
-        let report=&applied["productionCompact"]["batchReport"];
-        let changed:u64=report["operations"].as_array().into_iter().flatten()
-            .filter_map(|r|r["report"]["changed"].as_u64()).sum();
-        let requested:u64=report["operations"].as_array().into_iter().flatten()
-            .filter_map(|r|r["report"]["requested"].as_u64()).sum();
-        Ok(format!("Applied template: {changed}/{requested} operation targets changed; {skipped} empty scopes skipped"))
+        let skipped = plan["operations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r.get("skipped").is_some())
+            .count();
+        let report = &applied["productionCompact"]["batchReport"];
+        let changed: u64 = report["operations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r["report"]["changed"].as_u64())
+            .sum();
+        let requested: u64 = report["operations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r["report"]["requested"].as_u64())
+            .sum();
+        Ok(format!(
+            "Applied template: {changed}/{requested} operation targets changed; {skipped} empty scopes skipped"
+        ))
     }
 
-    pub(crate) fn apply_smart_template(&mut self,name:&str,percent:i32,motion:bool,effects:bool){
-        let result=self.configured_smart_recipe(name,percent,motion,effects).and_then(|recipe|self.apply_smart_recipe(recipe));
-        match result{Ok(message)=>self.notify(&message,false),Err(error)=>self.notify(&error,true)}
+    pub(crate) fn apply_smart_template(
+        &mut self,
+        name: &str,
+        percent: i32,
+        motion: bool,
+        effects: bool,
+    ) {
+        let result = self
+            .configured_smart_recipe(name, percent, motion, effects)
+            .and_then(|recipe| self.apply_smart_recipe(recipe));
+        match result {
+            Ok(message) => self.notify(&message, false),
+            Err(error) => self.notify(&error, true),
+        }
     }
 
-    pub(crate) fn smart_template_advanced(&mut self,mode:&str,id:&str,name:&str,draft:&str){
-        let result=(||->Result<String,String>{
-            if draft.len()>256*1024{return Err("Recipe draft exceeds 256 KiB".into());}
-            let recipe:Value=serde_json::from_str(draft).map_err(|e|format!("Invalid recipe JSON: {e}"))?;
-            match mode{
-                "apply"=>self.apply_smart_recipe(recipe),
-                "save"|"update"=>{
-                    let spec=serde_json::json!({"mode":mode,"id":id,"name":name,"confirm":true,"recipe":recipe});
-                    concat_mcp::production::smart_templates::edit(&self.host.dirs.config,&spec).map_err(|e|e.message)?;
+    pub(crate) fn smart_template_advanced(
+        &mut self,
+        mode: &str,
+        id: &str,
+        name: &str,
+        draft: &str,
+    ) {
+        let result = (|| -> Result<String, String> {
+            if draft.len() > 256 * 1024 {
+                return Err("Recipe draft exceeds 256 KiB".into());
+            }
+            let recipe: Value =
+                serde_json::from_str(draft).map_err(|e| format!("Invalid recipe JSON: {e}"))?;
+            match mode {
+                "apply" => self.apply_smart_recipe(recipe),
+                "save" | "update" => {
+                    let spec = serde_json::json!({"mode":mode,"id":id,"name":name,"confirm":true,"recipe":recipe});
+                    concat_mcp::production::smart_templates::edit(&self.host.dirs.config, &spec)
+                        .map_err(|e| e.message)?;
                     Ok("Advanced editing template saved".into())
-                },
-                _=>Err("Unknown advanced template action".into()),
+                }
+                _ => Err("Unknown advanced template action".into()),
             }
         })();
-        match result{Ok(message)=>self.notify(&message,false),Err(error)=>self.notify(&error,true)}
+        match result {
+            Ok(message) => self.notify(&message, false),
+            Err(error) => self.notify(&error, true),
+        }
     }
 
     fn live_preset_catalogue(&self, args: &Value) -> Result<Reply, ApiError> {
         use serde_json::json;
-        let fields = args.as_object().ok_or_else(|| invalid("Catalogue arguments must be an object"))?;
-        if fields.keys().any(|k| !matches!(k.as_str(), "path"|"family"|"query"|"collection"|"availability"|"offset"|"limit"|"includeSettings")) {
+        let fields = args
+            .as_object()
+            .ok_or_else(|| invalid("Catalogue arguments must be an object"))?;
+        if fields.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "path"
+                    | "family"
+                    | "query"
+                    | "collection"
+                    | "availability"
+                    | "offset"
+                    | "limit"
+                    | "includeSettings"
+            )
+        }) {
             return Err(invalid("Unknown catalogue argument"));
         }
         let settings = match args.get("includeSettings") {
             None => false,
-            Some(v) => v.as_bool().ok_or_else(|| invalid("includeSettings must be boolean"))?,
+            Some(v) => v
+                .as_bool()
+                .ok_or_else(|| invalid("includeSettings must be boolean"))?,
         };
-        let family_name = args["family"].as_str().ok_or_else(|| invalid("Missing preset family"))?;
+        let family_name = args["family"]
+            .as_str()
+            .ok_or_else(|| invalid("Missing preset family"))?;
         let family = concat_mcp::capabilities::CatalogueFamily::parse(family_name)
             .ok_or_else(|| invalid("Unsupported Live preset family"))?;
         let mut entries = Vec::new();
         match family {
-            concat_mcp::capabilities::CatalogueFamily::EditingTemplate => {entries=concat_mcp::production::smart_templates::catalogue(&self.host.dirs.config,settings)?;},
-            concat_mcp::capabilities::CatalogueFamily::ProjectStyle => {entries=concat_host::templates::styles::catalogue(&self.host.dirs.config,settings).map_err(ApiError::failed)?;},
+            concat_mcp::capabilities::CatalogueFamily::EditingTemplate => {
+                entries = concat_mcp::production::smart_templates::catalogue(
+                    &self.host.dirs.config,
+                    settings,
+                )?;
+            }
+            concat_mcp::capabilities::CatalogueFamily::ProjectStyle => {
+                entries =
+                    concat_host::templates::styles::catalogue(&self.host.dirs.config, settings)
+                        .map_err(ApiError::failed)?;
+            }
             concat_mcp::capabilities::CatalogueFamily::OverlayAsset => {
-                let project_path=std::path::PathBuf::from(self.session.as_ref().map(|session|session.path()).ok_or_else(||refused("Project closed"))?);
-                entries=concat_api::native_production::project_overlay_asset_catalogue(&self.host.dirs.config,&project_path)?.as_array().cloned().ok_or_else(||invalid("Missing PNG catalogue"))?;
-                let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config)?;
-                for row in &mut entries{
-                    let favorite_id=row["id"].as_str().map(|id|if row["mediaKind"]=="video"{format!("video:{id}")}else{format!("png:{id}")});
-                    row["favorite"]=json!(favorite_id.as_ref().is_some_and(|id|lib.favourites.iter().any(|saved|saved==id)));
+                let project_path = std::path::PathBuf::from(
+                    self.session
+                        .as_ref()
+                        .map(|session| session.path())
+                        .ok_or_else(|| refused("Project closed"))?,
+                );
+                entries = concat_api::native_production::project_overlay_asset_catalogue(
+                    &self.host.dirs.config,
+                    &project_path,
+                )?
+                .as_array()
+                .cloned()
+                .ok_or_else(|| invalid("Missing PNG catalogue"))?;
+                let lib = concat_mcp::production::overlay_library::load(&self.host.dirs.config)?;
+                for row in &mut entries {
+                    let favorite_id = row["id"].as_str().map(|id| {
+                        if row["mediaKind"] == "video" {
+                            format!("video:{id}")
+                        } else {
+                            format!("png:{id}")
+                        }
+                    });
+                    row["favorite"] = json!(
+                        favorite_id
+                            .as_ref()
+                            .is_some_and(|id| lib.favourites.iter().any(|saved| saved == id))
+                    );
                 }
-            },
+            }
             concat_mcp::capabilities::CatalogueFamily::Overlay => {
-                entries=concat_api::native_production::overlay_catalogue(settings).as_array().cloned().ok_or_else(||invalid("Missing overlay catalogue"))?;
-                let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config)?;
-                let custom=serde_json::to_value(&lib.templates).map_err(|e|ApiError::failed(e.to_string()))?;
-                entries.extend(concat_api::native_production::custom_overlay_catalogue(&custom,settings));
-                for row in &mut entries{row["favorite"]=json!(row["id"].as_str().is_some_and(|id|lib.favourites.iter().any(|s|s==id)));}
-            },
-            concat_mcp::capabilities::CatalogueFamily::Sfx => {entries=concat_api::sfx::catalogue(&self.host.dirs.config)?;},
-            concat_mcp::capabilities::CatalogueFamily::Typography | concat_mcp::capabilities::CatalogueFamily::Font | concat_mcp::capabilities::CatalogueFamily::TextPosition | concat_mcp::capabilities::CatalogueFamily::TextMotion | concat_mcp::capabilities::CatalogueFamily::TextHighlight | concat_mcp::capabilities::CatalogueFamily::TextHierarchy | concat_mcp::capabilities::CatalogueFamily::TextDecoration | concat_mcp::capabilities::CatalogueFamily::TextBackdrop => {
-                entries=concat_api::typography::catalogue(family.as_str(),settings)?.as_array().cloned().ok_or_else(||invalid("Missing typography catalogue"))?;
-            },
-            concat_mcp::capabilities::CatalogueFamily::Adjustment => {
-                entries=live_text_color::adjustment_catalogue()?.as_array().cloned().ok_or_else(||invalid("Missing adjustment catalogue"))?;
-            },
-            concat_mcp::capabilities::CatalogueFamily::Animation => {
-                entries=concat_api::native_production::saved_catalogue("animation",settings)?.as_array().cloned().ok_or_else(||invalid("Missing animation catalogue"))?;
-                for entry in &mut entries{
-                    if let Some(id)=entry["id"].as_str(){
-                        entry["name"]=json!(readable_preset_name(id));
-                    }
-                    entry["favorite"]=json!(entry["id"].as_str().is_some_and(|id|self.prefs.physics_motion_favourites.iter().any(|f|f==id)));
+                entries = concat_api::native_production::overlay_catalogue(settings)
+                    .as_array()
+                    .cloned()
+                    .ok_or_else(|| invalid("Missing overlay catalogue"))?;
+                let lib = concat_mcp::production::overlay_library::load(&self.host.dirs.config)?;
+                let custom = serde_json::to_value(&lib.templates)
+                    .map_err(|e| ApiError::failed(e.to_string()))?;
+                entries.extend(concat_api::native_production::custom_overlay_catalogue(
+                    &custom, settings,
+                ));
+                for row in &mut entries {
+                    row["favorite"] = json!(
+                        row["id"]
+                            .as_str()
+                            .is_some_and(|id| lib.favourites.iter().any(|s| s == id))
+                    );
                 }
-            },
+            }
+            concat_mcp::capabilities::CatalogueFamily::Sfx => {
+                entries = concat_api::sfx::catalogue(&self.host.dirs.config)?;
+            }
+            concat_mcp::capabilities::CatalogueFamily::Typography
+            | concat_mcp::capabilities::CatalogueFamily::Font
+            | concat_mcp::capabilities::CatalogueFamily::TextPosition
+            | concat_mcp::capabilities::CatalogueFamily::TextMotion
+            | concat_mcp::capabilities::CatalogueFamily::TextHighlight
+            | concat_mcp::capabilities::CatalogueFamily::TextHierarchy
+            | concat_mcp::capabilities::CatalogueFamily::TextDecoration
+            | concat_mcp::capabilities::CatalogueFamily::TextBackdrop => {
+                entries = concat_api::typography::catalogue(family.as_str(), settings)?
+                    .as_array()
+                    .cloned()
+                    .ok_or_else(|| invalid("Missing typography catalogue"))?;
+            }
+            concat_mcp::capabilities::CatalogueFamily::Adjustment => {
+                entries = live_text_color::adjustment_catalogue()?
+                    .as_array()
+                    .cloned()
+                    .ok_or_else(|| invalid("Missing adjustment catalogue"))?;
+            }
+            concat_mcp::capabilities::CatalogueFamily::Animation => {
+                entries = concat_api::native_production::saved_catalogue("animation", settings)?
+                    .as_array()
+                    .cloned()
+                    .ok_or_else(|| invalid("Missing animation catalogue"))?;
+                for entry in &mut entries {
+                    if let Some(id) = entry["id"].as_str() {
+                        entry["name"] = json!(readable_preset_name(id));
+                    }
+                    entry["favorite"] = json!(entry["id"].as_str().is_some_and(|id| {
+                        self.prefs.physics_motion_favourites.iter().any(|f| f == id)
+                    }));
+                }
+            }
             concat_mcp::capabilities::CatalogueFamily::Canvas => {
-                use concat_project::canvas_preset::{Config, ACTIVE_PRESETS};
+                use concat_project::canvas_preset::{ACTIVE_PRESETS, Config};
                 for number in ACTIVE_PRESETS {
-                    let Some(config) = Config::editor_default(number) else { continue };
-                    let name = match number {1=>"Canvas 1",3=>"Adaptive Blur",4=>"Gallery Mat",5=>"Floating Card",
-                        6=>"Photo Print",13=>"Diagonal Cut",15=>"Browser Window",16=>"Taped Memory",
-                        18=>"Broken Grid",10=>"Arch Window",17=>"Orbital Frame",_=>"Canvas preset"};
+                    let Some(config) = Config::editor_default(number) else {
+                        continue;
+                    };
+                    let name = match number {
+                        1 => "Canvas 1",
+                        3 => "Adaptive Blur",
+                        4 => "Gallery Mat",
+                        5 => "Floating Card",
+                        6 => "Photo Print",
+                        13 => "Diagonal Cut",
+                        15 => "Browser Window",
+                        16 => "Taped Memory",
+                        18 => "Broken Grid",
+                        10 => "Arch Window",
+                        17 => "Orbital Frame",
+                        _ => "Canvas preset",
+                    };
                     let id = format!("canvas:{number}");
                     let mut entry = json!({"id":id,"name":name,"presetNumber":number,"tool":"bulk_canvas","mode":"apply",
                         "favorite":self.prefs.canvas_preset_favourites.contains(&id),
                         "adaptiveRequiresGui":config.background=="adaptive",
                         "defaultApplySupported":config.background!="adaptive"});
                     if settings {
-                        let value = serde_json::to_value(config).map_err(|e| ApiError::failed(e.to_string()))?;
+                        let value = serde_json::to_value(config)
+                            .map_err(|e| ApiError::failed(e.to_string()))?;
                         let schema = concat_mcp::production::schema("bulk_canvas");
                         let mut controls = serde_json::Map::new();
-                        if let Some(keys) = schema.pointer("/properties/settings/properties").and_then(Value::as_object) {
+                        if let Some(keys) = schema
+                            .pointer("/properties/settings/properties")
+                            .and_then(Value::as_object)
+                        {
                             for key in keys.keys() {
-                                if let Some(v) = value.get(key) { controls.insert(key.clone(),v.clone()); }
+                                if let Some(v) = value.get(key) {
+                                    controls.insert(key.clone(), v.clone());
+                                }
                             }
                         }
                         entry["settings"] = Value::Object(controls);
                     }
                     entries.push(entry);
                 }
-            },
-            concat_mcp::capabilities::CatalogueFamily::Transition | concat_mcp::capabilities::CatalogueFamily::Effect | concat_mcp::capabilities::CatalogueFamily::Particle => {
+            }
+            concat_mcp::capabilities::CatalogueFamily::Transition
+            | concat_mcp::capabilities::CatalogueFamily::Effect
+            | concat_mcp::capabilities::CatalogueFamily::Particle => {
                 let transition = family == concat_mcp::capabilities::CatalogueFamily::Transition;
-                let kind = if transition {PackageKind::Transition} else {PackageKind::Effect};
-                for package in Catalogue::builtin().packages().filter(|p|p.kind()==kind || (family == concat_mcp::capabilities::CatalogueFamily::Effect && concat_effects::cinematic_luts::contains(p.id()))) {
+                let kind = if transition {
+                    PackageKind::Transition
+                } else {
+                    PackageKind::Effect
+                };
+                for package in Catalogue::builtin().packages().filter(|p| {
+                    p.kind() == kind
+                        || (family == concat_mcp::capabilities::CatalogueFamily::Effect
+                            && concat_effects::cinematic_luts::contains(p.id()))
+                }) {
                     let id = package.id();
                     let particle = super::particle_bulk::particle_preset_index(id).is_some();
-                    if family == concat_mcp::capabilities::CatalogueFamily::Particle && !particle {continue;}
-                    if family == concat_mcp::capabilities::CatalogueFamily::Effect && particle {continue;}
-                    if !gpu_catalogue_has(if transition {"transitions"} else {"video_effects"},id) {continue;}
-                    let random = !transition && !particle && super::bulk_presets::gpu_effect_preset(id).is_some();
-                    let explicit = transition || Studio::effect_package(id).is_some() || concat_effects::cinematic_luts::contains(id);
+                    if family == concat_mcp::capabilities::CatalogueFamily::Particle && !particle {
+                        continue;
+                    }
+                    if family == concat_mcp::capabilities::CatalogueFamily::Effect && particle {
+                        continue;
+                    }
+                    if !gpu_catalogue_has(
+                        if transition {
+                            "transitions"
+                        } else {
+                            "video_effects"
+                        },
+                        id,
+                    ) {
+                        continue;
+                    }
+                    let random = !transition
+                        && !particle
+                        && super::bulk_presets::gpu_effect_preset(id).is_some();
+                    let explicit = transition
+                        || Studio::effect_package(id).is_some()
+                        || concat_effects::cinematic_luts::contains(id);
                     let meta = &package.manifest.effect;
                     let mut entry = json!({"id":id,"name":&meta.name,"category":&meta.category,
                         "favorite":self.prefs.favourites.iter().any(|f| f==id),
                         "tool":if transition {"bulk_transition"} else {"bulk_effects"},
                         "mode":if transition {"apply"} else if particle {"particle"} else if explicit {"apply"} else if random {"random"} else {"gui_only"},
                         "explicitPresetSupported":explicit,"customSettingsSupported":explicit,"randomPool":transition || random});
-                    if transition && !matches!(id,"concat.cross-dissolve"|"concat.blur-dissolve") {entry["intensityRange"]=json!([0.0,1.0]);}
+                    if transition && !matches!(id, "concat.cross-dissolve" | "concat.blur-dissolve")
+                    {
+                        entry["intensityRange"] = json!([0.0, 1.0]);
+                    }
                     if settings {
                         entry["parameters"] = json!(package.manifest.params.iter().map(|p|json!({"key":&p.key,"label":&p.label,
                             "min":p.min,"max":p.max,"default":p.default,"step":p.step,"unit":&p.unit,
                             "compound":p.kind.is_compound(),"scalarOverrideSupported":explicit && !p.kind.is_compound() && p.kind!=ParamType::Color && (!transition || p.key!="intensity"),"values":&p.values})).collect::<Vec<_>>());
                     }
                     if settings && concat_effects::cinematic_luts::contains(id) {
-                        entry["parameters"]=json!([{"key":"intensity","label":"Intensity","min":0,"max":100,"default":75,"step":1,"unit":"%","compound":false,"scalarOverrideSupported":true,"values":[]}]);
+                        entry["parameters"] = json!([{"key":"intensity","label":"Intensity","min":0,"max":100,"default":75,"step":1,"unit":"%","compound":false,"scalarOverrideSupported":true,"values":[]}]);
                     }
                     entries.push(entry);
                 }
-            },
+            }
             concat_mcp::capabilities::CatalogueFamily::Caption => {
-                for preset in self.text_presets.iter().filter(|p|p.id.starts_with("cuda-caption.")) {
-                    entries.push(json!({"id":&preset.id,"name":&preset.name,"tool":"caption_configure",
-                        "mode":"apply","customSettingsSupported":false}));
+                for preset in self
+                    .text_presets
+                    .iter()
+                    .filter(|p| p.id.starts_with("cuda-caption."))
+                {
+                    entries.push(
+                        json!({"id":&preset.id,"name":&preset.name,"tool":"caption_configure",
+                        "mode":"apply","customSettingsSupported":false}),
+                    );
                 }
-                entries.extend(concat_api::caption_presets::list(&self.host.dirs.config)?.iter().map(|p|p.catalogue(settings)));
-            },
+                entries.extend(
+                    concat_api::caption_presets::list(&self.host.dirs.config)?
+                        .iter()
+                        .map(|p| p.catalogue(settings)),
+                );
+            }
         }
-        if args.get("availability").is_some() && family != concat_mcp::capabilities::CatalogueFamily::OverlayAsset {return Err(invalid("Availability filtering applies only to overlay-asset catalogues"));}
-        let mut collections=Vec::new();
-        if matches!(family, concat_mcp::capabilities::CatalogueFamily::Overlay | concat_mcp::capabilities::CatalogueFamily::OverlayAsset) {
-            let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config)?;
-            concat_mcp::production::overlay_library::decorate_catalogue(&mut entries,&lib,
-                if family == concat_mcp::capabilities::CatalogueFamily::OverlayAsset {"png:"} else {""});
-            collections=concat_mcp::production::overlay_library::collection_catalogue(&lib);
-            if let Some(selected)=args["collection"].as_str(){concat_mcp::production::overlay_library::filter_collection(&mut entries,&lib,family.as_str(),selected)?;}
-            if let Some(selected)=args["availability"].as_str(){concat_mcp::production::overlay_library::filter_availability(&mut entries,selected)?;}
-        }else if args.get("collection").is_some(){
-            return Err(invalid("Collections apply only to overlay and overlay-asset catalogues"));
+        if args.get("availability").is_some()
+            && family != concat_mcp::capabilities::CatalogueFamily::OverlayAsset
+        {
+            return Err(invalid(
+                "Availability filtering applies only to overlay-asset catalogues",
+            ));
+        }
+        let mut collections = Vec::new();
+        if matches!(
+            family,
+            concat_mcp::capabilities::CatalogueFamily::Overlay
+                | concat_mcp::capabilities::CatalogueFamily::OverlayAsset
+        ) {
+            let lib = concat_mcp::production::overlay_library::load(&self.host.dirs.config)?;
+            concat_mcp::production::overlay_library::decorate_catalogue(
+                &mut entries,
+                &lib,
+                if family == concat_mcp::capabilities::CatalogueFamily::OverlayAsset {
+                    "png:"
+                } else {
+                    ""
+                },
+            );
+            collections = concat_mcp::production::overlay_library::collection_catalogue(&lib);
+            if let Some(selected) = args["collection"].as_str() {
+                concat_mcp::production::overlay_library::filter_collection(
+                    &mut entries,
+                    &lib,
+                    family.as_str(),
+                    selected,
+                )?;
+            }
+            if let Some(selected) = args["availability"].as_str() {
+                concat_mcp::production::overlay_library::filter_availability(
+                    &mut entries,
+                    selected,
+                )?;
+            }
+        } else if args.get("collection").is_some() {
+            return Err(invalid(
+                "Collections apply only to overlay and overlay-asset catalogues",
+            ));
         }
         // Match Headless MCP: text-family favourites use the shared persisted
         // favourite IDs, including custom caption presets. Read only.
-        if matches!(family, concat_mcp::capabilities::CatalogueFamily::Caption | concat_mcp::capabilities::CatalogueFamily::Typography | concat_mcp::capabilities::CatalogueFamily::Font | concat_mcp::capabilities::CatalogueFamily::TextPosition | concat_mcp::capabilities::CatalogueFamily::TextMotion | concat_mcp::capabilities::CatalogueFamily::TextHighlight | concat_mcp::capabilities::CatalogueFamily::TextHierarchy | concat_mcp::capabilities::CatalogueFamily::TextDecoration | concat_mcp::capabilities::CatalogueFamily::TextBackdrop) {
+        if matches!(
+            family,
+            concat_mcp::capabilities::CatalogueFamily::Caption
+                | concat_mcp::capabilities::CatalogueFamily::Typography
+                | concat_mcp::capabilities::CatalogueFamily::Font
+                | concat_mcp::capabilities::CatalogueFamily::TextPosition
+                | concat_mcp::capabilities::CatalogueFamily::TextMotion
+                | concat_mcp::capabilities::CatalogueFamily::TextHighlight
+                | concat_mcp::capabilities::CatalogueFamily::TextHierarchy
+                | concat_mcp::capabilities::CatalogueFamily::TextDecoration
+                | concat_mcp::capabilities::CatalogueFamily::TextBackdrop
+        ) {
             for row in &mut entries {
-                let starred = row["id"].as_str().is_some_and(|id| self.prefs.favourites.iter().any(|saved| saved == id));
+                let starred = row["id"]
+                    .as_str()
+                    .is_some_and(|id| self.prefs.favourites.iter().any(|saved| saved == id));
                 row["favorite"] = json!(starred);
             }
         }
-        let mut page = catalogue_page(entries,args)?;
-        page["collections"]=json!(collections);
-        page["capability"] = concat_mcp::capabilities::catalogue_family_report("live",family.as_str());
-        page["gpuBulkFormatReady"] = json!(self.timeline().video == model::VideoSettings::default());
-        page["note"] = json!("Native catalogue discovery only. Individual target eligibility and authored protections still apply. Parameter metadata does not imply MCP override support.");
+        let mut page = catalogue_page(entries, args)?;
+        page["collections"] = json!(collections);
+        page["capability"] =
+            concat_mcp::capabilities::catalogue_family_report("live", family.as_str());
+        page["gpuBulkFormatReady"] =
+            json!(self.timeline().video == model::VideoSettings::default());
+        page["note"] = json!(
+            "Native catalogue discovery only. Individual target eligibility and authored protections still apply. Parameter metadata does not imply MCP override support."
+        );
         Ok(Reply::Document(page))
     }
 
     pub(super) fn live_inspect(&self, action: &str, args: &Value) -> Result<Reply, ApiError> {
         if action == "narration_status" {
-            if !args.as_object().is_some_and(|o|o.keys().all(|k|k=="path")) {return Err(invalid("Unexpected narration status field"));}
+            if !args
+                .as_object()
+                .is_some_and(|o| o.keys().all(|k| k == "path"))
+            {
+                return Err(invalid("Unexpected narration status field"));
+            }
             return Ok(Reply::Document(self.captions.narration_status(self)));
         }
         if action == "narration_normalization_preview" {
-            if !args.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"path"|"sourceClipId"|"filename"))) {return Err(invalid("Unexpected narration preview field"));}
-            let source=args["sourceClipId"].as_str().ok_or_else(||invalid("Specify sourceClipId"))?;
-            let filename=match args.get("filename"){Some(v)=>Some(v.as_str().ok_or_else(||invalid("Invalid filename"))?),None=>None};
-            return self.captions.narration_normalization_preview(self,source,filename).map(Reply::Document).map_err(ApiError::failed);
+            if !args.as_object().is_some_and(|o| {
+                o.keys()
+                    .all(|k| matches!(k.as_str(), "path" | "sourceClipId" | "filename"))
+            }) {
+                return Err(invalid("Unexpected narration preview field"));
+            }
+            let source = args["sourceClipId"]
+                .as_str()
+                .ok_or_else(|| invalid("Specify sourceClipId"))?;
+            let filename = match args.get("filename") {
+                Some(v) => Some(v.as_str().ok_or_else(|| invalid("Invalid filename"))?),
+                None => None,
+            };
+            return self
+                .captions
+                .narration_normalization_preview(self, source, filename)
+                .map(Reply::Document)
+                .map_err(ApiError::failed);
         }
         if action == "narration_read" {
-            if !args.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"path"|"sourceClipId"|"offset"|"limit"|"includeWords"))) {return Err(invalid("Unexpected narration read field"));}
-            let source=args["sourceClipId"].as_str().ok_or_else(||invalid("Specify sourceClipId"))?;
-            let offset=match args.get("offset"){Some(v)=>v.as_u64().filter(|n|*n<=concat_mcp::production::MAX_NARRATION_OFFSET as u64).ok_or_else(||invalid("Invalid offset"))? as usize,None=>0};
-            let limit=match args.get("limit"){Some(v)=>v.as_u64().filter(|n|(1..=concat_mcp::production::MAX_NARRATION_PAGE as u64).contains(n)).ok_or_else(||invalid("Invalid limit"))? as usize,None=>50};
-            let words=match args.get("includeWords"){Some(v)=>v.as_bool().ok_or_else(||invalid("Invalid includeWords"))?,None=>false};
-            let mut page=self.captions.narration_read(self,source,offset,limit,words).map_err(ApiError::failed)?;
-            let project=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
-            page["revision"]=serde_json::json!(concat_mcp::production::revision(&project));
+            if !args.as_object().is_some_and(|o| {
+                o.keys().all(|k| {
+                    matches!(
+                        k.as_str(),
+                        "path" | "sourceClipId" | "offset" | "limit" | "includeWords"
+                    )
+                })
+            }) {
+                return Err(invalid("Unexpected narration read field"));
+            }
+            let source = args["sourceClipId"]
+                .as_str()
+                .ok_or_else(|| invalid("Specify sourceClipId"))?;
+            let offset = match args.get("offset") {
+                Some(v) => v
+                    .as_u64()
+                    .filter(|n| *n <= concat_mcp::production::MAX_NARRATION_OFFSET as u64)
+                    .ok_or_else(|| invalid("Invalid offset"))? as usize,
+                None => 0,
+            };
+            let limit = match args.get("limit") {
+                Some(v) => v
+                    .as_u64()
+                    .filter(|n| (1..=concat_mcp::production::MAX_NARRATION_PAGE as u64).contains(n))
+                    .ok_or_else(|| invalid("Invalid limit"))? as usize,
+                None => 50,
+            };
+            let words = match args.get("includeWords") {
+                Some(v) => v.as_bool().ok_or_else(|| invalid("Invalid includeWords"))?,
+                None => false,
+            };
+            let mut page = self
+                .captions
+                .narration_read(self, source, offset, limit, words)
+                .map_err(ApiError::failed)?;
+            let project = serde_json::to_value(self.project())
+                .map_err(|e| ApiError::failed(e.to_string()))?;
+            page["revision"] = serde_json::json!(concat_mcp::production::revision(&project));
             return Ok(Reply::Document(page));
         }
-        if action == "preset_catalogue" { return self.live_preset_catalogue(args); }
+        if action == "preset_catalogue" {
+            return self.live_preset_catalogue(args);
+        }
         if action == "editor_readiness" {
-            if !args.as_object().is_some_and(|fields| fields.keys().all(|key| key == "path")) {
+            if !args
+                .as_object()
+                .is_some_and(|fields| fields.keys().all(|key| key == "path"))
+            {
                 return Err(invalid("Unexpected editor readiness field"));
             }
             if self.session.is_none() {
@@ -654,7 +1144,8 @@ impl Studio {
             if self.export.open {
                 busy_reasons.push(json!({"state":"export_dialog","recovery":"Close or finish the export dialog in the editor, then retry."}));
             }
-            let project = serde_json::to_value(self.project()).map_err(|error| ApiError::failed(error.to_string()))?;
+            let project = serde_json::to_value(self.project())
+                .map_err(|error| ApiError::failed(error.to_string()))?;
             let revision = concat_mcp::production::revision(&project);
             return Ok(Reply::Document(json!({
                 "mode":"live",
@@ -674,81 +1165,132 @@ impl Studio {
                 "note":"Read-only snapshot. GUI state can change immediately; every mutation rechecks readiness on the UI thread before changing the project."
             })));
         }
-        let session = self.session.as_ref().ok_or_else(|| refused("Project closed"))?;
-        let mut view = serde_json::to_value(session.view()).map_err(|e| ApiError::failed(e.to_string()))?;
+        let session = self
+            .session
+            .as_ref()
+            .ok_or_else(|| refused("Project closed"))?;
+        let mut view =
+            serde_json::to_value(session.view()).map_err(|e| ApiError::failed(e.to_string()))?;
         view["guiSelection"] = serde_json::json!(&self.selection);
-        let editable: Vec<_> = self.timeline().tracks.iter().filter(|t| t.visible && !self.locked(&t.id)).map(|t| &t.id).collect();
+        let editable: Vec<_> = self
+            .timeline()
+            .tracks
+            .iter()
+            .filter(|t| t.visible && !self.locked(&t.id))
+            .map(|t| &t.id)
+            .collect();
         view["editableTrackIds"] = serde_json::json!(editable);
         let mut result = concat_mcp::production::inspect(action, &view, args)?;
         if action == "editing_capabilities" {
-            concat_mcp::capabilities::decorate_editing_capabilities(&mut result,"live");
+            concat_mcp::capabilities::decorate_editing_capabilities(&mut result, "live");
         }
         Ok(Reply::Document(result))
     }
 
     /// Execute only explicitly allowlisted legacy native commands inside the
     /// existing production checkpoint. No new command engine or nested transaction.
-    fn live_visual_pacing(&mut self,spec:&Value)->Result<Reply,ApiError>{
-        if !self.production_transaction{return Err(refused("Pacing requires the production transaction"));}
+    fn live_visual_pacing(&mut self, spec: &Value) -> Result<Reply, ApiError> {
+        if !self.production_transaction {
+            return Err(refused("Pacing requires the production transaction"));
+        }
         concat_mcp::production::validate_pacing(spec)?;
-        concat_api::native_production::NativeEditor::live_visual_pacing(self,spec)
+        concat_api::native_production::NativeEditor::live_visual_pacing(self, spec)
     }
-    fn live_native_commands(&mut self,spec:&Value)->Result<Reply,ApiError>{
-        if !self.production_transaction{return Err(refused("Native command groups require a production batch"));}
+    fn live_native_commands(&mut self, spec: &Value) -> Result<Reply, ApiError> {
+        if !self.production_transaction {
+            return Err(refused("Native command groups require a production batch"));
+        }
         concat_mcp::production::native_command_targets(&spec["commands"])?;
-        concat_api::native_production::NativeEditor::live_native_commands(self,spec)
+        concat_api::native_production::NativeEditor::live_native_commands(self, spec)
     }
 
     /// A bounded GUI-thread transaction with stable batch and operation
     /// receipts. Retries are idempotent while the project remains at the
     /// exact revision produced by the original commit.
     fn live_batch(&mut self, spec: &Value) -> Result<Reply, ApiError> {
-        let fields = spec.as_object().ok_or_else(|| invalid("Expected batch object"))?;
-        if fields.keys().any(|key| !matches!(key.as_str(),
-            "action" | "operations" | "batchId" | "expectedRevision" | "minimumFontSizePx"
-            | "requireAll" | "dryRun" | "includeCandidate" | "expectedCandidateRevision"
-            | "requireGpuPreflight")) {
+        let fields = spec
+            .as_object()
+            .ok_or_else(|| invalid("Expected batch object"))?;
+        if fields.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "action"
+                    | "operations"
+                    | "batchId"
+                    | "expectedRevision"
+                    | "minimumFontSizePx"
+                    | "requireAll"
+                    | "dryRun"
+                    | "includeCandidate"
+                    | "expectedCandidateRevision"
+                    | "requireGpuPreflight"
+            )
+        }) {
             return Err(invalid("Unknown batch field"));
         }
         if self.production_transaction {
             return Err(refused("Nested production transaction"));
         }
 
-        let raw_operations = spec["operations"].as_array()
-            .filter(|operations| (1..=concat_mcp::production::MAX_BATCH_OPERATIONS).contains(&operations.len()))
-            .ok_or_else(|| invalid(format!(
-                "Supply 1 to {} scoped operations",
-                concat_mcp::production::MAX_BATCH_OPERATIONS
-            )))?;
+        let raw_operations = spec["operations"]
+            .as_array()
+            .filter(|operations| {
+                (1..=concat_mcp::production::MAX_BATCH_OPERATIONS).contains(&operations.len())
+            })
+            .ok_or_else(|| {
+                invalid(format!(
+                    "Supply 1 to {} scoped operations",
+                    concat_mcp::production::MAX_BATCH_OPERATIONS
+                ))
+            })?;
         let expected_revision = required_expected_revision(spec)?;
-        let project_path = self.session.as_ref().ok_or_else(|| refused("Project closed"))?.path().to_owned();
+        let project_path = self
+            .session
+            .as_ref()
+            .ok_or_else(|| refused("Project closed"))?
+            .path()
+            .to_owned();
         let batch_id = Some(resolved_batch_id(spec, &project_path, expected_revision)?);
 
         let require_all = match spec.get("requireAll") {
             None => false,
-            Some(value) => value.as_bool().ok_or_else(|| invalid("requireAll must be boolean"))?,
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| invalid("requireAll must be boolean"))?,
         };
         let dry_run = match spec.get("dryRun") {
             None => false,
-            Some(value) => value.as_bool().ok_or_else(|| invalid("dryRun must be boolean"))?,
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| invalid("dryRun must be boolean"))?,
         };
         let include_candidate = match spec.get("includeCandidate") {
             None => false,
-            Some(value) => value.as_bool().ok_or_else(|| invalid("includeCandidate must be boolean"))?,
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| invalid("includeCandidate must be boolean"))?,
         };
         if include_candidate && !dry_run {
             return Err(invalid("Candidate manifests require dryRun"));
         }
         let expected_candidate = match spec.get("expectedCandidateRevision") {
             None => None,
-            Some(value) => Some(value.as_str().ok_or_else(|| invalid("expectedCandidateRevision must be a string"))?),
+            Some(value) => Some(
+                value
+                    .as_str()
+                    .ok_or_else(|| invalid("expectedCandidateRevision must be a string"))?,
+            ),
         };
         let require_gpu = match spec.get("requireGpuPreflight") {
             None => false,
-            Some(value) => value.as_bool().ok_or_else(|| invalid("requireGpuPreflight must be boolean"))?,
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| invalid("requireGpuPreflight must be boolean"))?,
         };
         if require_gpu && !dry_run && expected_candidate.is_none() {
-            return Err(refused("GPU-gated commit requires the original and dry-run candidate revisions"));
+            return Err(refused(
+                "GPU-gated commit requires the original and dry-run candidate revisions",
+            ));
         }
 
         let mut operation_ids = Vec::with_capacity(raw_operations.len());
@@ -765,12 +1307,15 @@ impl Studio {
             stable_operation_ids.push(Some(stable_id));
             operation_fingerprints.push(payload_fingerprint(raw, &["operationId"])?);
             let mut operation = raw.clone();
-            operation.as_object_mut().ok_or_else(|| invalid("Every batch operation must be an object"))?
+            operation
+                .as_object_mut()
+                .ok_or_else(|| invalid("Every batch operation must be an object"))?
                 .remove("operationId");
             clean_operations.push(operation);
         }
 
-        let before = serde_json::to_value(self.project()).map_err(|error| ApiError::failed(error.to_string()))?;
+        let before = serde_json::to_value(self.project())
+            .map_err(|error| ApiError::failed(error.to_string()))?;
         let current_revision = concat_mcp::production::revision(&before);
         let batch_fingerprint = payload_fingerprint(spec, &["batchId", "expectedRevision"])?;
         let batch_key = batch_id.as_deref().map(|id| receipt_key(&project_path, id));
@@ -805,14 +1350,23 @@ impl Studio {
                     report["skipped"] = counts["skipped"].clone();
                     report["refused"] = counts["refused"].clone();
                     let mut result = serde_json::to_value(
-                        self.session.as_ref().expect("live batch retains its session").view()
-                    ).map_err(|error| ApiError::failed(error.to_string()))?;
+                        self.session
+                            .as_ref()
+                            .expect("live batch retains its session")
+                            .view(),
+                    )
+                    .map_err(|error| ApiError::failed(error.to_string()))?;
                     result["batchReport"] = report;
                     return compact_reply(&result);
                 }
                 ReceiptLookup::PayloadConflict => return Err(receipt_conflict("batchId", id)),
                 ReceiptLookup::Stale(receipt) => {
-                    return Err(stale_receipt_refusal("batchId", id, receipt, &current_revision));
+                    return Err(stale_receipt_refusal(
+                        "batchId",
+                        id,
+                        receipt,
+                        &current_revision,
+                    ));
                 }
                 ReceiptLookup::Missing => {}
             }
@@ -822,7 +1376,9 @@ impl Studio {
         // completed operations are skipped, and only unseen operations stage.
         let mut replayed_operations: Vec<Option<Value>> = vec![None; raw_operations.len()];
         for (index, stable_id) in stable_operation_ids.iter().enumerate() {
-            let Some(id) = stable_id.as_deref() else { continue; };
+            let Some(id) = stable_id.as_deref() else {
+                continue;
+            };
             let key = receipt_key(&project_path, id);
             match lookup_receipt(
                 self.operation_receipts.get(&key),
@@ -830,10 +1386,17 @@ impl Studio {
                 &operation_fingerprints[index],
                 &current_revision,
             ) {
-                ReceiptLookup::Replay(receipt) => replayed_operations[index] = Some(receipt.clone()),
+                ReceiptLookup::Replay(receipt) => {
+                    replayed_operations[index] = Some(receipt.clone())
+                }
                 ReceiptLookup::PayloadConflict => return Err(receipt_conflict("operationId", id)),
                 ReceiptLookup::Stale(receipt) => {
-                    return Err(stale_receipt_refusal("operationId", id, receipt, &current_revision));
+                    return Err(stale_receipt_refusal(
+                        "operationId",
+                        id,
+                        receipt,
+                        &current_revision,
+                    ));
                 }
                 ReceiptLookup::Missing => {}
             }
@@ -844,13 +1407,19 @@ impl Studio {
             .collect();
 
         if pending_indices.is_empty() {
-            let reports: Vec<Value> = raw_operations.iter().enumerate().map(|(index, _)| {
-                replayed_operation_report(
-                    &operation_ids[index],
-                    &clean_operations[index],
-                    replayed_operations[index].as_ref().expect("all operations have receipts"),
-                )
-            }).collect();
+            let reports: Vec<Value> = raw_operations
+                .iter()
+                .enumerate()
+                .map(|(index, _)| {
+                    replayed_operation_report(
+                        &operation_ids[index],
+                        &clean_operations[index],
+                        replayed_operations[index]
+                            .as_ref()
+                            .expect("all operations have receipts"),
+                    )
+                })
+                .collect();
             let counts = operation_counts(&reports);
             let report = serde_json::json!({
                 "batchId":batch_id,
@@ -870,30 +1439,55 @@ impl Studio {
                 "candidateRevision":current_revision
             });
             if let (Some(key), Some(_id)) = (batch_key.as_ref(), batch_id.as_deref()) {
-                if !self.batch_receipts.contains_key(key) && self.batch_receipts.len() >= MAX_LIVE_BATCH_RECEIPTS {
-                    return Err(refused("Live batch receipt capacity reached; restart the editor before starting another identified batch"));
+                if !self.batch_receipts.contains_key(key)
+                    && self.batch_receipts.len() >= MAX_LIVE_BATCH_RECEIPTS
+                {
+                    return Err(refused(
+                        "Live batch receipt capacity reached; restart the editor before starting another identified batch",
+                    ));
                 }
                 self.batch_receipts.insert(
                     key.clone(),
-                    (project_path.clone(), batch_fingerprint.clone(), report.clone()),
+                    (
+                        project_path.clone(),
+                        batch_fingerprint.clone(),
+                        report.clone(),
+                    ),
                 );
             }
             let mut result = serde_json::to_value(
-                self.session.as_ref().expect("live batch retains its session").view()
-            ).map_err(|error| ApiError::failed(error.to_string()))?;
+                self.session
+                    .as_ref()
+                    .expect("live batch retains its session")
+                    .view(),
+            )
+            .map_err(|error| ApiError::failed(error.to_string()))?;
             result["batchReport"] = report;
             return compact_reply(&result);
         }
 
-        let new_operation_receipt_count = stable_operation_ids.iter().enumerate()
+        let new_operation_receipt_count = stable_operation_ids
+            .iter()
+            .enumerate()
             .filter(|(index, id)| id.is_some() && replayed_operations[*index].is_none())
             .count();
-        if self.operation_receipts.len().saturating_add(new_operation_receipt_count) > MAX_LIVE_BATCH_RECEIPTS {
-            return Err(refused("Live operation receipt capacity reached; restart the editor before starting another identified batch"));
+        if self
+            .operation_receipts
+            .len()
+            .saturating_add(new_operation_receipt_count)
+            > MAX_LIVE_BATCH_RECEIPTS
+        {
+            return Err(refused(
+                "Live operation receipt capacity reached; restart the editor before starting another identified batch",
+            ));
         }
         if let Some(key) = batch_key.as_ref() {
-            if !self.batch_receipts.contains_key(key) && self.batch_receipts.len() >= MAX_LIVE_BATCH_RECEIPTS {
-                return Err(refused("Live batch receipt capacity reached; restart the editor before starting another identified batch"));
+            if !self.batch_receipts.contains_key(key)
+                && self.batch_receipts.len() >= MAX_LIVE_BATCH_RECEIPTS
+            {
+                return Err(refused(
+                    "Live batch receipt capacity reached; restart the editor before starting another identified batch",
+                ));
             }
         }
 
@@ -901,8 +1495,10 @@ impl Studio {
             return Err(refused("Project revision changed; inspect and plan again"));
         }
 
-        let pending_clean_operations: Vec<Value> = pending_indices.iter()
-            .map(|index| clean_operations[*index].clone()).collect();
+        let pending_clean_operations: Vec<Value> = pending_indices
+            .iter()
+            .map(|index| clean_operations[*index].clone())
+            .collect();
         let resolved_pending = concat_mcp::production::overlay_library::resolve_operations(
             &self.host.dirs.config,
             &pending_clean_operations,
@@ -916,91 +1512,168 @@ impl Studio {
         let parent_edit = pending_indices.iter().any(|index| {
             let operation = &operations[*index];
             operation["action"] == "native_commands"
-                && operation["commands"].as_array().is_some_and(|rows| rows.iter().any(|row| {
-                    matches!(row["op"].as_str(), Some(
-                        "setCompoundStyle" | "applyCompoundMotion" | "applyCompoundEffect" | "retimeCompound"
-                    ))
-                }))
+                && operation["commands"].as_array().is_some_and(|rows| {
+                    rows.iter().any(|row| {
+                        matches!(
+                            row["op"].as_str(),
+                            Some(
+                                "setCompoundStyle"
+                                    | "applyCompoundMotion"
+                                    | "applyCompoundEffect"
+                                    | "retimeCompound"
+                            )
+                        )
+                    })
+                })
         });
-        if (parent_edit || pending_indices.iter().any(|index| {
-            operations[*index].get("compoundGroupId").is_some()
-                && operations[*index]["action"] != "native_commands"
-        })) && !dry_run && expected_candidate.is_none() {
-            return Err(refused("Compound parent or scoped bulk commit requires the original revision and dry-run candidate revision"));
+        if (parent_edit
+            || pending_indices.iter().any(|index| {
+                operations[*index].get("compoundGroupId").is_some()
+                    && operations[*index]["action"] != "native_commands"
+            }))
+            && !dry_run
+            && expected_candidate.is_none()
+        {
+            return Err(refused(
+                "Compound parent or scoped bulk commit requires the original revision and dry-run candidate revision",
+            ));
         }
 
         let mut native_work = 0usize;
         for index in &pending_indices {
             let operation = &operations[*index];
-            if matches!(operation["action"].as_str(), Some("overlay_add" | "overlay_group")) {
+            if matches!(
+                operation["action"].as_str(),
+                Some("overlay_add" | "overlay_group")
+            ) {
                 concat_mcp::production::validate_overlay_operation(operation)?;
-                native_work = native_work.saturating_add(concat_mcp::production::overlay_operation_cost(operation));
+                native_work = native_work
+                    .saturating_add(concat_mcp::production::overlay_operation_cost(operation));
             }
             if operation["action"] == "clip_group" {
                 native_work = native_work.saturating_add(512);
             }
-            if operation.get("compoundGroupId").is_some() && operation["action"] != "native_commands" {
-                native_work = native_work.saturating_add(operation["clipIds"].as_array().map_or(512, Vec::len));
+            if operation.get("compoundGroupId").is_some()
+                && operation["action"] != "native_commands"
+            {
+                native_work = native_work
+                    .saturating_add(operation["clipIds"].as_array().map_or(512, Vec::len));
             }
-            if matches!(operation["action"].as_str(), Some("sfx_add" | "adjustment_layer_add")) {
+            if matches!(
+                operation["action"].as_str(),
+                Some("sfx_add" | "adjustment_layer_add")
+            ) {
                 native_work = native_work.saturating_add(2);
             }
             if operation["action"] == "visual_pacing" {
                 concat_mcp::production::validate_pacing(operation)?;
-                native_work = native_work.saturating_add(operation["spans"].as_array().map_or(0, Vec::len).saturating_mul(3));
+                native_work = native_work.saturating_add(
+                    operation["spans"]
+                        .as_array()
+                        .map_or(0, Vec::len)
+                        .saturating_mul(3),
+                );
             }
-            if matches!(operation["action"].as_str(), Some("text_add" | "text_edit" | "text_remove" | "text_group")) {
+            if matches!(
+                operation["action"].as_str(),
+                Some("text_add" | "text_edit" | "text_remove" | "text_group")
+            ) {
                 concat_mcp::production::validate_text_operation(operation)?;
                 let targets = operation["clipIds"].as_array().map_or(
-                    if operation.get("target").is_some() { concat_mcp::production::MAX_BULK_CLIPS } else { 1 },
+                    if operation.get("target").is_some() {
+                        concat_mcp::production::MAX_BULK_CLIPS
+                    } else {
+                        1
+                    },
                     Vec::len,
                 );
                 let keys = operation["keys"].as_array().map_or(0, Vec::len);
-                native_work = native_work.saturating_add(
-                    targets.saturating_mul(keys + 2 + if operation["replaceMotion"] == true { 5 } else { 0 })
-                );
+                native_work = native_work.saturating_add(targets.saturating_mul(
+                    keys + 2
+                        + if operation["replaceMotion"] == true {
+                            5
+                        } else {
+                            0
+                        },
+                ));
             }
             if operation["action"] == "bulk_audio" {
-                let targets = operation["clipIds"].as_array().map_or(concat_mcp::production::MAX_BULK_CLIPS, Vec::len);
+                let targets = operation["clipIds"]
+                    .as_array()
+                    .map_or(concat_mcp::production::MAX_BULK_CLIPS, Vec::len);
                 let keys = operation["keys"].as_array().map_or(0, Vec::len);
                 native_work = native_work.saturating_add(targets.saturating_mul(keys.max(1)));
             }
             if operation["action"] == "native_commands" {
                 concat_mcp::production::native_command_targets(&operation["commands"])?;
-                for command in operation["commands"].as_array().ok_or_else(|| invalid("Expected native commands"))? {
+                for command in operation["commands"]
+                    .as_array()
+                    .ok_or_else(|| invalid("Expected native commands"))?
+                {
                     native_work = native_work.saturating_add(
-                        command["moves"].as_array()
+                        command["moves"]
+                            .as_array()
                             .or_else(|| command["request"]["moves"].as_array())
                             .or_else(|| command["clipIds"].as_array())
-                            .map_or_else(|| if command["op"] == "insertMedia" { 512 } else { 1 }, Vec::len)
+                            .map_or_else(
+                                || {
+                                    if command["op"] == "insertMedia" {
+                                        512
+                                    } else {
+                                        1
+                                    }
+                                },
+                                Vec::len,
+                            ),
                     );
                 }
             }
             if native_work > concat_mcp::production::MAX_BATCH_NATIVE_COMMANDS {
-                return Err(invalid("Native command workload exceeds 8192; split the plan"));
+                return Err(invalid(
+                    "Native command workload exceeds 8192; split the plan",
+                ));
             }
-            if candidate_bound && !candidate_replay_mode(operation) && !native_replay_random(operation) {
-                return Err(invalid("Candidate-bound batches require explicit deterministic preset modes"));
+            if candidate_bound
+                && !candidate_replay_mode(operation)
+                && !native_replay_random(operation)
+            {
+                return Err(invalid(
+                    "Candidate-bound batches require explicit deterministic preset modes",
+                ));
             }
             let action = operation["action"].as_str().unwrap_or("");
             if !concat_mcp::capabilities::supports_batch_action(action, "live")
-                || operation.get("expectedRevision").is_some() {
-                return Err(invalid("Only supported scoped operations are allowed; put expectedRevision on the batch"));
+                || operation.get("expectedRevision").is_some()
+            {
+                return Err(invalid(
+                    "Only supported scoped operations are allowed; put expectedRevision on the batch",
+                ));
             }
-            if let Some(kind) = operation.pointer("/target/kind").and_then(serde_json::Value::as_str) {
+            if let Some(kind) = operation
+                .pointer("/target/kind")
+                .and_then(serde_json::Value::as_str)
+            {
                 if let Some(reason) = concat_mcp::capabilities::batch_target_refusal(action, kind) {
                     return Err(invalid(&reason));
                 }
             }
         }
 
-        let checkpoint = self.session.as_ref().ok_or_else(|| refused("Project closed"))?.transaction_checkpoint();
+        let checkpoint = self
+            .session
+            .as_ref()
+            .ok_or_else(|| refused("Project closed"))?
+            .transaction_checkpoint();
         let revision = self.revision;
         let selection = self.selection.clone();
         let transition_selection = self.transition_selected.clone();
         let duration = self.transition_draft_duration;
         let last_commit = self.last_commit.clone();
-        let toast = (self.toast.token, self.toast.message.clone(), self.toast.failed);
+        let toast = (
+            self.toast.token,
+            self.toast.message.clone(),
+            self.toast.failed,
+        );
         let effects = self.bulk_effects.clone();
         let transitions = self.bulk_transitions.clone();
         let mut progress_reports: Vec<Option<Value>> = vec![None; operations.len()];
@@ -1148,7 +1821,10 @@ impl Studio {
         })).unwrap_or_else(|_| Err(refused("Native production staging panicked")));
 
         self.production_transaction = false;
-        let committed = self.session.as_mut().expect("live batch retains the session")
+        let committed = self
+            .session
+            .as_mut()
+            .expect("live batch retains the session")
             .finish_transaction(checkpoint, staged.is_ok() && !dry_run);
         self.revision = revision;
         self.transition_draft_duration = duration;
@@ -1166,7 +1842,11 @@ impl Studio {
                 return match staged {
                     Ok((reports, candidate_revision, candidate, _, minimum_font_size_audit)) => {
                         let counts = operation_counts(&reports);
-                        let view = self.session.as_ref().expect("live batch retains the session").view();
+                        let view = self
+                            .session
+                            .as_ref()
+                            .expect("live batch retains the session")
+                            .view();
                         let mut result = serde_json::to_value(view)
                             .map_err(|error| ApiError::failed(error.to_string()))?;
                         result["batchReport"] = serde_json::json!({
@@ -1194,22 +1874,40 @@ impl Studio {
                         compact_reply(&result)
                     }
                     Err(error) => Err(rollback_batch_error(
-                        batch_id.as_deref(), &error, active_operation, &operation_ids,
-                        &clean_operations, &replayed_operations, &progress_reports, &current_revision
+                        batch_id.as_deref(),
+                        &error,
+                        active_operation,
+                        &operation_ids,
+                        &clean_operations,
+                        &replayed_operations,
+                        &progress_reports,
+                        &current_revision,
                     )),
                 };
             }
 
             return Err(match staged {
                 Err(error) => rollback_batch_error(
-                    batch_id.as_deref(), &error, active_operation, &operation_ids,
-                    &clean_operations, &replayed_operations, &progress_reports, &current_revision
+                    batch_id.as_deref(),
+                    &error,
+                    active_operation,
+                    &operation_ids,
+                    &clean_operations,
+                    &replayed_operations,
+                    &progress_reports,
+                    &current_revision,
                 ),
                 Ok(_) => {
                     let error = refused("Batch made no net change; rolled back");
                     rollback_batch_error(
-                        batch_id.as_deref(), &error, active_operation, &operation_ids,
-                        &clean_operations, &replayed_operations, &progress_reports, &current_revision
+                        batch_id.as_deref(),
+                        &error,
+                        active_operation,
+                        &operation_ids,
+                        &clean_operations,
+                        &replayed_operations,
+                        &progress_reports,
+                        &current_revision,
                     )
                 }
             });
@@ -1244,7 +1942,9 @@ impl Studio {
         // Record receipts immediately after the native transaction commits,
         // before publishing or serializing a response that the caller may miss.
         for (index, stable_id) in stable_operation_ids.iter().enumerate() {
-            let Some(id) = stable_id.as_deref() else { continue; };
+            let Some(id) = stable_id.as_deref() else {
+                continue;
+            };
             if replayed_operations[index].is_some() {
                 continue;
             }
@@ -1260,21 +1960,24 @@ impl Studio {
                         "report":reports[index]["report"],
                         "changed":reports[index]["report"]["changed"],
                         "requested":reports[index]["report"]["requested"]
-                    })
-                )
+                    }),
+                ),
             );
         }
         if let Some(key) = batch_key {
-            self.batch_receipts.insert(
-                key,
-                (project_path, batch_fingerprint, batch_report.clone())
-            );
+            self.batch_receipts
+                .insert(key, (project_path, batch_fingerprint, batch_report.clone()));
         }
 
         self.after_change();
         self.notify("Production batch committed as one undo step.", false);
-        let view = self.session.as_ref().expect("live batch retains the session").view();
-        let mut result = serde_json::to_value(view).map_err(|error| ApiError::failed(error.to_string()))?;
+        let view = self
+            .session
+            .as_ref()
+            .expect("live batch retains the session")
+            .view();
+        let mut result =
+            serde_json::to_value(view).map_err(|error| ApiError::failed(error.to_string()))?;
         result["batchReport"] = batch_report;
         compact_reply(&result)
     }
@@ -1286,327 +1989,891 @@ impl Studio {
         self.live_production_operation(spec, false)
     }
 
-    fn live_production_operation(&mut self, spec: Value, candidate_bound: bool) -> Result<Reply, ApiError> {
-        let fields = spec.as_object().ok_or_else(|| invalid("Expected an operation object"))?;
-        let action = spec["action"].as_str().ok_or_else(|| invalid("Missing action"))?;
-        if action=="smart_template_library"{
-            if self.production_transaction{return Err(refused("Edit template library outside timeline batches"));}
-            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"name"|"recipe"|"favorite"|"confirm"|"expectedRevision")){return Err(invalid("Unknown editing-template library field"));}
+    fn live_production_operation(
+        &mut self,
+        spec: Value,
+        candidate_bound: bool,
+    ) -> Result<Reply, ApiError> {
+        let fields = spec
+            .as_object()
+            .ok_or_else(|| invalid("Expected an operation object"))?;
+        let action = spec["action"]
+            .as_str()
+            .ok_or_else(|| invalid("Missing action"))?;
+        if action == "smart_template_library" {
+            if self.production_transaction {
+                return Err(refused("Edit template library outside timeline batches"));
+            }
+            if fields.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "action"
+                        | "mode"
+                        | "id"
+                        | "name"
+                        | "recipe"
+                        | "favorite"
+                        | "confirm"
+                        | "expectedRevision"
+                )
+            }) {
+                return Err(invalid("Unknown editing-template library field"));
+            }
             self.flush_commit();
-            let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
-            if spec["expectedRevision"].as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Read and confirm current project revision"));}
-            if matches!(spec["mode"].as_str(),Some("style_update"|"style_rename"|"style_delete"|"style_favorite")){
-                if spec["confirm"]!=true{return Err(invalid("Confirm project style library change"));}
-                if self.compound_edit_scope.is_some(){return Err(refused("Exit compound editing before using project styles"));}
-                let mode=spec["mode"].as_str().expect("validated mode");
-                let id=spec["id"].as_str().ok_or_else(||invalid("Missing project style ID"))?;
-                let style=if mode=="style_update"{Some(self.capture_project_style().map_err(ApiError::failed)?)}else{None};
-                let mut report=concat_host::templates::styles::manage(&self.host.dirs.config,mode,id,spec["name"].as_str().unwrap_or(""),style,spec["favorite"].as_bool()).map_err(ApiError::failed)?;
-                report["revision"]=serde_json::json!(concat_mcp::production::revision(&before));
+            let before = serde_json::to_value(self.project())
+                .map_err(|e| ApiError::failed(e.to_string()))?;
+            if spec["expectedRevision"].as_str()
+                != Some(concat_mcp::production::revision(&before).as_str())
+            {
+                return Err(refused("Read and confirm current project revision"));
+            }
+            if matches!(
+                spec["mode"].as_str(),
+                Some("style_update" | "style_rename" | "style_delete" | "style_favorite")
+            ) {
+                if spec["confirm"] != true {
+                    return Err(invalid("Confirm project style library change"));
+                }
+                if self.compound_edit_scope.is_some() {
+                    return Err(refused("Exit compound editing before using project styles"));
+                }
+                let mode = spec["mode"].as_str().expect("validated mode");
+                let id = spec["id"]
+                    .as_str()
+                    .ok_or_else(|| invalid("Missing project style ID"))?;
+                let style = if mode == "style_update" {
+                    Some(self.capture_project_style().map_err(ApiError::failed)?)
+                } else {
+                    None
+                };
+                let mut report = concat_host::templates::styles::manage(
+                    &self.host.dirs.config,
+                    mode,
+                    id,
+                    spec["name"].as_str().unwrap_or(""),
+                    style,
+                    spec["favorite"].as_bool(),
+                )
+                .map_err(ApiError::failed)?;
+                report["revision"] = serde_json::json!(concat_mcp::production::revision(&before));
                 return Ok(Reply::Document(report));
             }
-            if matches!(spec["mode"].as_str(),Some("style_save"|"style_apply")){
-                if spec["confirm"]!=true{return Err(invalid("Confirm project style action"));}
-                if self.compound_edit_scope.is_some(){return Err(refused("Exit compound editing before using project styles"));}
-                let name=spec["name"].as_str().ok_or_else(||invalid("Missing project style name"))?;
-                let config=&self.host.dirs.config;
-                if spec["mode"]=="style_save" {
-                    let style=self.capture_project_style().map_err(ApiError::failed)?;
-                    concat_host::templates::styles::save(config,name,style).map_err(ApiError::failed)?;
-                    return Ok(Reply::Document(serde_json::json!({"name":name,"saved":true,"projectChanged":false,"revision":concat_mcp::production::revision(&before)})));
+            if matches!(spec["mode"].as_str(), Some("style_save" | "style_apply")) {
+                if spec["confirm"] != true {
+                    return Err(invalid("Confirm project style action"));
                 }
-                let style=concat_host::templates::styles::load(config,name).map_err(ApiError::failed)?;
-                let locked:Vec<String>=self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
-                let mut plan=concat_api::native_production::project_style_plan(&style,self.project(),&locked).map_err(ApiError::failed)?;
-                let path=self.session.as_ref().ok_or_else(||refused("No project is open"))?.path();
-                concat_host::templates::styles::resolve_adaptive(self.project(),std::path::Path::new(path),None,&mut plan).map_err(ApiError::failed)?;
-                let (targets,skipped)=(plan.targets,plan.skipped);
-                self.apply_result(Command::Batch{commands:plan.commands}).map_err(ApiError::failed)?;
-                let restored=plan.authoring.is_some();
+                if self.compound_edit_scope.is_some() {
+                    return Err(refused("Exit compound editing before using project styles"));
+                }
+                let name = spec["name"]
+                    .as_str()
+                    .ok_or_else(|| invalid("Missing project style name"))?;
+                let config = &self.host.dirs.config;
+                if spec["mode"] == "style_save" {
+                    let style = self.capture_project_style().map_err(ApiError::failed)?;
+                    concat_host::templates::styles::save(config, name, style)
+                        .map_err(ApiError::failed)?;
+                    return Ok(Reply::Document(
+                        serde_json::json!({"name":name,"saved":true,"projectChanged":false,"revision":concat_mcp::production::revision(&before)}),
+                    ));
+                }
+                let style =
+                    concat_host::templates::styles::load(config, name).map_err(ApiError::failed)?;
+                let locked: Vec<String> = self
+                    .timeline()
+                    .tracks
+                    .iter()
+                    .filter(|t| self.locked(&t.id))
+                    .map(|t| t.id.clone())
+                    .collect();
+                let mut plan = concat_api::native_production::project_style_plan(
+                    &style,
+                    self.project(),
+                    &locked,
+                )
+                .map_err(ApiError::failed)?;
+                let path = self
+                    .session
+                    .as_ref()
+                    .ok_or_else(|| refused("No project is open"))?
+                    .path();
+                concat_host::templates::styles::resolve_adaptive(
+                    self.project(),
+                    std::path::Path::new(path),
+                    None,
+                    &mut plan,
+                )
+                .map_err(ApiError::failed)?;
+                let (targets, skipped) = (plan.targets, plan.skipped);
+                self.apply_result(Command::Batch {
+                    commands: plan.commands,
+                })
+                .map_err(ApiError::failed)?;
+                let restored = plan.authoring.is_some();
                 self.restore_project_style_authoring(plan.authoring);
-                let after=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
-                return Ok(Reply::Document(serde_json::json!({"name":name,"targets":targets,"skipped":skipped,"authoringDraftsRestored":restored,"revision":concat_mcp::production::revision(&after),"projectChanged":before!=after})));
+                let after = serde_json::to_value(self.project())
+                    .map_err(|e| ApiError::failed(e.to_string()))?;
+                return Ok(Reply::Document(
+                    serde_json::json!({"name":name,"targets":targets,"skipped":skipped,"authoringDraftsRestored":restored,"revision":concat_mcp::production::revision(&after),"projectChanged":before!=after}),
+                ));
             }
-            return concat_mcp::production::smart_templates::edit(&self.host.dirs.config,&spec).map(Reply::Document);
+            return concat_mcp::production::smart_templates::edit(&self.host.dirs.config, &spec)
+                .map(Reply::Document);
         }
-        if action=="caption_preset_library"{
-            if self.production_transaction{return Err(refused("Edit preset library outside production batches"));}
-            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"name"|"sourceClipId"|"clipIds"|"wordGroup"|"confirm"|"expectedRevision")){return Err(invalid("Unknown caption preset library field"));}
-            if spec["confirm"]!=true{return Err(invalid("Confirm caption preset library action"));}
-            self.flush_commit();
-            let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
-            if spec["expectedRevision"].as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Read and confirm current project revision"));}
-            if spec["mode"]=="apply"{
-                if concat_api::caption_presets::pending_gpu_request(self.project()){return Err(refused("Finish or clear the pending GPU caption request before applying a custom look"));}
-                let id=spec["id"].as_str().ok_or_else(||invalid("Missing preset ID"))?;
-                let preset=concat_api::caption_presets::get(&self.host.dirs.config,id)?;
-                let mut ids=std::collections::HashSet::new();let mut commands=Vec::new();
-                for value in spec["clipIds"].as_array().filter(|a|!a.is_empty()&&a.len()<=concat_mcp::production::MAX_BULK_CLIPS).ok_or_else(||invalid("Specify caption clip IDs"))?{
-                    let id=value.as_str().ok_or_else(||invalid("Invalid caption ID"))?;
-                    if !ids.insert(id){return Err(invalid("Duplicate caption target"));}
-                    let clip=self.clip(id).filter(|c|!self.locked(&c.track_id)&&self.timeline().track(&c.track_id).is_some_and(|t|t.visible)).ok_or_else(||refused("Caption target missing, hidden or locked"))?;
-                    commands.extend(preset.commands(clip)?);
-                    if commands.len()>2048{return Err(invalid("Split caption batch into smaller groups"));}
-                }
-                let scope:Vec<String>=ids.iter().map(|id|id.to_string()).collect();
-                if let Some(regroup)=preset.regroup_command(self.project(),&scope)?{commands.push(regroup);}
-                self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
-                return Ok(Reply::Document(serde_json::json!({"applied":ids.len(),"presetId":preset.id,"revision":concat_mcp::production::revision(&serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?)})));
+        if action == "caption_preset_library" {
+            if self.production_transaction {
+                return Err(refused("Edit preset library outside production batches"));
             }
-            let source=spec["sourceClipId"].as_str().and_then(|id|self.clip(id));
-            let result=concat_api::caption_presets::edit(&self.host.dirs.config,&spec,source)?;
+            if fields.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "action"
+                        | "mode"
+                        | "id"
+                        | "name"
+                        | "sourceClipId"
+                        | "clipIds"
+                        | "wordGroup"
+                        | "confirm"
+                        | "expectedRevision"
+                )
+            }) {
+                return Err(invalid("Unknown caption preset library field"));
+            }
+            if spec["confirm"] != true {
+                return Err(invalid("Confirm caption preset library action"));
+            }
+            self.flush_commit();
+            let before = serde_json::to_value(self.project())
+                .map_err(|e| ApiError::failed(e.to_string()))?;
+            if spec["expectedRevision"].as_str()
+                != Some(concat_mcp::production::revision(&before).as_str())
+            {
+                return Err(refused("Read and confirm current project revision"));
+            }
+            if spec["mode"] == "apply" {
+                if concat_api::caption_presets::pending_gpu_request(self.project()) {
+                    return Err(refused(
+                        "Finish or clear the pending GPU caption request before applying a custom look",
+                    ));
+                }
+                let id = spec["id"]
+                    .as_str()
+                    .ok_or_else(|| invalid("Missing preset ID"))?;
+                let preset = concat_api::caption_presets::get(&self.host.dirs.config, id)?;
+                let mut ids = std::collections::HashSet::new();
+                let mut commands = Vec::new();
+                for value in spec["clipIds"]
+                    .as_array()
+                    .filter(|a| !a.is_empty() && a.len() <= concat_mcp::production::MAX_BULK_CLIPS)
+                    .ok_or_else(|| invalid("Specify caption clip IDs"))?
+                {
+                    let id = value
+                        .as_str()
+                        .ok_or_else(|| invalid("Invalid caption ID"))?;
+                    if !ids.insert(id) {
+                        return Err(invalid("Duplicate caption target"));
+                    }
+                    let clip = self
+                        .clip(id)
+                        .filter(|c| {
+                            !self.locked(&c.track_id)
+                                && self
+                                    .timeline()
+                                    .track(&c.track_id)
+                                    .is_some_and(|t| t.visible)
+                        })
+                        .ok_or_else(|| refused("Caption target missing, hidden or locked"))?;
+                    commands.extend(preset.commands(clip)?);
+                    if commands.len() > 2048 {
+                        return Err(invalid("Split caption batch into smaller groups"));
+                    }
+                }
+                let scope: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+                if let Some(regroup) = preset.regroup_command(self.project(), &scope)? {
+                    commands.push(regroup);
+                }
+                self.apply_result(Command::Batch { commands })
+                    .map_err(ApiError::failed)?;
+                return Ok(Reply::Document(
+                    serde_json::json!({"applied":ids.len(),"presetId":preset.id,"revision":concat_mcp::production::revision(&serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?)}),
+                ));
+            }
+            let source = spec["sourceClipId"].as_str().and_then(|id| self.clip(id));
+            let result = concat_api::caption_presets::edit(&self.host.dirs.config, &spec, source)?;
             self.reload_custom_caption_presets();
             return Ok(Reply::Document(result));
         }
-        if action=="overlay_preset_library"{
-            if self.production_transaction{return Err(refused("Edit overlay library outside production batches"));}
-            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"name"|"groupId"|"typography"|"favorite"|"tags"|"assetId"|"confirm"|"expectedRevision")){return Err(invalid("Unknown overlay library field"));}
-            if spec["confirm"]!=true{return Err(invalid("Confirm overlay library change"));}
+        if action == "overlay_preset_library" {
+            if self.production_transaction {
+                return Err(refused("Edit overlay library outside production batches"));
+            }
+            if fields.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "action"
+                        | "mode"
+                        | "id"
+                        | "name"
+                        | "groupId"
+                        | "typography"
+                        | "favorite"
+                        | "tags"
+                        | "assetId"
+                        | "confirm"
+                        | "expectedRevision"
+                )
+            }) {
+                return Err(invalid("Unknown overlay library field"));
+            }
+            if spec["confirm"] != true {
+                return Err(invalid("Confirm overlay library change"));
+            }
             self.flush_commit();
-            let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
-            if spec["expectedRevision"].as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Read and confirm current project revision"));}
-            let recipe=if matches!(spec["mode"].as_str(),Some("save"|"update")){
-                let group=spec["groupId"].as_str().ok_or_else(||invalid("Specify an overlay group ID"))?;
-                let typography=spec["typography"]==true;
-                let grouped=!typography||!self.timeline().clips.iter().any(|c|c.id==group&&concat_project::drag_edit::group_of(c).is_none());
-                if self.timeline().clips.iter().filter(|c|if grouped{concat_project::drag_edit::group_of(c)==Some(group)}else{c.id==group}).any(|c|self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)){
+            let before = serde_json::to_value(self.project())
+                .map_err(|e| ApiError::failed(e.to_string()))?;
+            if spec["expectedRevision"].as_str()
+                != Some(concat_mcp::production::revision(&before).as_str())
+            {
+                return Err(refused("Read and confirm current project revision"));
+            }
+            let recipe = if matches!(spec["mode"].as_str(), Some("save" | "update")) {
+                let group = spec["groupId"]
+                    .as_str()
+                    .ok_or_else(|| invalid("Specify an overlay group ID"))?;
+                let typography = spec["typography"] == true;
+                let grouped =
+                    !typography
+                        || !self.timeline().clips.iter().any(|c| {
+                            c.id == group && concat_project::drag_edit::group_of(c).is_none()
+                        });
+                if self
+                    .timeline()
+                    .clips
+                    .iter()
+                    .filter(|c| {
+                        if grouped {
+                            concat_project::drag_edit::group_of(c) == Some(group)
+                        } else {
+                            c.id == group
+                        }
+                    })
+                    .any(|c| {
+                        self.locked(&c.track_id)
+                            || !self
+                                .timeline()
+                                .track(&c.track_id)
+                                .is_some_and(|t| t.visible)
+                    })
+                {
                     return Err(refused("Overlay group contains hidden or locked clips"));
                 }
-                let mut recipe=if typography{concat_api::native_production::typography_snapshot(self.project(),group,grouped,&self.host.dirs.config)?}else{concat_api::native_production::overlay_snapshot(self.project(),group,&self.host.dirs.config)?};
-                if spec["mode"]=="update"{
-                    concat_mcp::production::overlay_library::remap_update_slots(&self.host.dirs.config,self.project(),group,grouped,typography,spec["id"].as_str().unwrap_or(""),&mut recipe)?;
+                let mut recipe = if typography {
+                    concat_api::native_production::typography_snapshot(
+                        self.project(),
+                        group,
+                        grouped,
+                        &self.host.dirs.config,
+                    )?
+                } else {
+                    concat_api::native_production::overlay_snapshot(
+                        self.project(),
+                        group,
+                        &self.host.dirs.config,
+                    )?
+                };
+                if spec["mode"] == "update" {
+                    concat_mcp::production::overlay_library::remap_update_slots(
+                        &self.host.dirs.config,
+                        self.project(),
+                        group,
+                        grouped,
+                        typography,
+                        spec["id"].as_str().unwrap_or(""),
+                        &mut recipe,
+                    )?;
                 }
-                if typography&&spec["mode"]=="save"{recipe["typographyOnly"]=serde_json::json!(true);}
+                if typography && spec["mode"] == "save" {
+                    recipe["typographyOnly"] = serde_json::json!(true);
+                }
                 Some(recipe)
-            }else{None};
-            let result=concat_mcp::production::overlay_library::edit(&self.host.dirs.config,&spec,recipe)?;
-            let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config)?;
-            self.prefs.overlay_presets=lib.templates;self.prefs.overlay_favourites=lib.favourites;
+            } else {
+                None
+            };
+            let result = concat_mcp::production::overlay_library::edit(
+                &self.host.dirs.config,
+                &spec,
+                recipe,
+            )?;
+            let lib = concat_mcp::production::overlay_library::load(&self.host.dirs.config)?;
+            self.prefs.overlay_presets = lib.templates;
+            self.prefs.overlay_favourites = lib.favourites;
             return Ok(Reply::Document(result));
         }
-        if action=="overlay_gradient_edit"{
-            if self.production_transaction{return Err(refused("Edit gradient outside timeline batches"));}
-            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"clipId"|"gradient"|"confirm"|"expectedRevision")){return Err(invalid("Unknown gradient edit field"));}
-            if spec["confirm"]!=true{return Err(invalid("Confirm gradient edit"));}
+        if action == "overlay_gradient_edit" {
+            if self.production_transaction {
+                return Err(refused("Edit gradient outside timeline batches"));
+            }
+            if fields.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "action" | "clipId" | "gradient" | "confirm" | "expectedRevision"
+                )
+            }) {
+                return Err(invalid("Unknown gradient edit field"));
+            }
+            if spec["confirm"] != true {
+                return Err(invalid("Confirm gradient edit"));
+            }
             self.flush_commit();
-            let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
-            if spec["expectedRevision"].as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Read and confirm current project revision"));}
-            let id=spec["clipId"].as_str().ok_or_else(||invalid("Missing overlay clip ID"))?;
-            self.replace_overlay_gradient(id,&spec["gradient"]).map_err(ApiError::failed)?;
-            return Ok(Reply::Document(serde_json::json!({"clipId":id,"gradient":spec["gradient"],"revision":concat_mcp::production::revision(&serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?)})));
-        }
-        if action=="overlay_asset_prepare"{
-            if self.production_transaction{return Err(refused("Prepare overlay assets outside timeline batches"));}
-            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"id"|"gradient"|"name"|"confirm"|"expectedRevision")){return Err(invalid("Unknown PNG preparation field"));}
-            if let Some(expected)=spec.get("expectedRevision"){
-                let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
-                if expected.as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Project revision changed"));}
+            let before = serde_json::to_value(self.project())
+                .map_err(|e| ApiError::failed(e.to_string()))?;
+            if spec["expectedRevision"].as_str()
+                != Some(concat_mcp::production::revision(&before).as_str())
+            {
+                return Err(refused("Read and confirm current project revision"));
             }
-            let session=self.session.as_ref().ok_or_else(||refused("Project closed"))?;
-            return concat_api::native_production::prepare_overlay_asset(&self.host.dirs.config,std::path::Path::new(session.path()),&spec).map(Reply::Document);
+            let id = spec["clipId"]
+                .as_str()
+                .ok_or_else(|| invalid("Missing overlay clip ID"))?;
+            self.replace_overlay_gradient(id, &spec["gradient"])
+                .map_err(ApiError::failed)?;
+            return Ok(Reply::Document(
+                serde_json::json!({"clipId":id,"gradient":spec["gradient"],"revision":concat_mcp::production::revision(&serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?)}),
+            ));
         }
-        if action=="sfx_library"{
-            if self.production_transaction{return Err(refused("Prepare local sounds outside timeline batch transactions"));}
-            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"favorite"|"confirm"|"expectedRevision")){return Err(invalid("Unknown SFX library field"));}
-            if let Some(expected)=spec.get("expectedRevision"){
-                let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
-                if expected.as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Project revision changed"));}
+        if action == "overlay_asset_prepare" {
+            if self.production_transaction {
+                return Err(refused("Prepare overlay assets outside timeline batches"));
             }
-            return concat_api::sfx::edit_library(&self.host.dirs.config,&spec).map(Reply::Document);
+            if fields.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "action" | "id" | "gradient" | "name" | "confirm" | "expectedRevision"
+                )
+            }) {
+                return Err(invalid("Unknown PNG preparation field"));
+            }
+            if let Some(expected) = spec.get("expectedRevision") {
+                let before = serde_json::to_value(self.project())
+                    .map_err(|e| ApiError::failed(e.to_string()))?;
+                if expected.as_str() != Some(concat_mcp::production::revision(&before).as_str()) {
+                    return Err(refused("Project revision changed"));
+                }
+            }
+            let session = self
+                .session
+                .as_ref()
+                .ok_or_else(|| refused("Project closed"))?;
+            return concat_api::native_production::prepare_overlay_asset(
+                &self.host.dirs.config,
+                std::path::Path::new(session.path()),
+                &spec,
+            )
+            .map(Reply::Document);
         }
-        if action=="narration_import" {
-            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"sourceClipId"|"confirmImport"|"filename"|"applyCaptions"|"presetId")) {
+        if action == "sfx_library" {
+            if self.production_transaction {
+                return Err(refused(
+                    "Prepare local sounds outside timeline batch transactions",
+                ));
+            }
+            if fields.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "action" | "mode" | "id" | "favorite" | "confirm" | "expectedRevision"
+                )
+            }) {
+                return Err(invalid("Unknown SFX library field"));
+            }
+            if let Some(expected) = spec.get("expectedRevision") {
+                let before = serde_json::to_value(self.project())
+                    .map_err(|e| ApiError::failed(e.to_string()))?;
+                if expected.as_str() != Some(concat_mcp::production::revision(&before).as_str()) {
+                    return Err(refused("Project revision changed"));
+                }
+            }
+            return concat_api::sfx::edit_library(&self.host.dirs.config, &spec)
+                .map(Reply::Document);
+        }
+        if action == "narration_import" {
+            if fields.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "action"
+                        | "sourceClipId"
+                        | "confirmImport"
+                        | "filename"
+                        | "applyCaptions"
+                        | "presetId"
+                )
+            }) {
                 return Err(invalid("Unknown narration import field"));
             }
-            if spec["confirmImport"].as_bool()!=Some(true){return Err(refused("Explicit local transcript import approval required"));}
-            let source=spec["sourceClipId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Specify sourceClipId"))?;
-            let filename=match spec.get("filename"){Some(v)=>Some(v.as_str().ok_or_else(||invalid("Invalid filename"))?),None=>None};
-            let mut pane=std::mem::take(&mut self.captions);
-            let apply=spec["applyCaptions"].as_bool().unwrap_or(false);
-            let preset=spec["presetId"].as_str();
-            let result=pane.narration_import(self,source,filename).and_then(|mut imported|{
-                if apply {pane.apply_imported_captions(self,source,preset)?;imported["captionsApplied"]=serde_json::json!(true);}
-                Ok(imported)
-            });
-            self.captions=pane;
+            if spec["confirmImport"].as_bool() != Some(true) {
+                return Err(refused(
+                    "Explicit local transcript import approval required",
+                ));
+            }
+            let source = spec["sourceClipId"]
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 128)
+                .ok_or_else(|| invalid("Specify sourceClipId"))?;
+            let filename = match spec.get("filename") {
+                Some(v) => Some(v.as_str().ok_or_else(|| invalid("Invalid filename"))?),
+                None => None,
+            };
+            let mut pane = std::mem::take(&mut self.captions);
+            let apply = spec["applyCaptions"].as_bool().unwrap_or(false);
+            let preset = spec["presetId"].as_str();
+            let result = pane
+                .narration_import(self, source, filename)
+                .and_then(|mut imported| {
+                    if apply {
+                        pane.apply_imported_captions(self, source, preset)?;
+                        imported["captionsApplied"] = serde_json::json!(true);
+                    }
+                    Ok(imported)
+                });
+            self.captions = pane;
             return result.map(Reply::Document).map_err(ApiError::failed);
         }
-        if action=="narration_export" {
-            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"sourceClipId"|"confirmExport")) {
+        if action == "narration_export" {
+            if fields
+                .keys()
+                .any(|k| !matches!(k.as_str(), "action" | "sourceClipId" | "confirmExport"))
+            {
                 return Err(invalid("Unknown narration export field"));
             }
-            if spec["confirmExport"].as_bool()!=Some(true){return Err(refused("Explicit local transcript export approval required"));}
-            let source=spec["sourceClipId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Specify sourceClipId"))?;
-            return self.captions.narration_export(self,source).map(Reply::Document).map_err(ApiError::failed);
-        }
-        if action=="narration_sections" {
-            if fields.keys().any(|key|!matches!(key.as_str(),"action"|"mode"|"confirmUpload"|"expectedRevision")){return Err(invalid("Unknown section-caption field"));}
-            if spec["confirmUpload"]!=true{return Err(refused("Approve Groq upload when matching section transcripts are unavailable"));}
-            if let Some(expected)=spec.get("expectedRevision"){
-                let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
-                if expected.as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Project revision changed; inspect again"));}
+            if spec["confirmExport"].as_bool() != Some(true) {
+                return Err(refused(
+                    "Explicit local transcript export approval required",
+                ));
             }
-            let retry=match spec["mode"].as_str().unwrap_or("generate"){"generate"=>false,"retry_failed"=>true,_=>return Err(invalid("Invalid section-caption mode"))};
-            let mut pane=std::mem::take(&mut self.captions);
-            let result=pane.start_section_captions(self,retry);self.captions=pane;
-            result.map_err(ApiError::failed)?;return Ok(Reply::Document(self.captions.narration_status(self)));
+            let source = spec["sourceClipId"]
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 128)
+                .ok_or_else(|| invalid("Specify sourceClipId"))?;
+            return self
+                .captions
+                .narration_export(self, source)
+                .map(Reply::Document)
+                .map_err(ApiError::failed);
         }
-        if matches!(action,"narration_transcribe"|"narration_cancel") {
-            let allowed:&[&str]=if action=="narration_transcribe" {&["action","sourceClipId","confirmUpload","applyCaptions","expectedRevision"]} else {&["action"]};
-            if fields.keys().any(|k|!allowed.contains(&k.as_str())){return Err(invalid("Unknown narration operation field"));}
-            if action=="narration_cancel" {
-                if !self.captions.caption_batch_busy() {return Err(refused("No active Groq narration job"));}
+        if action == "narration_sections" {
+            if fields.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "action" | "mode" | "confirmUpload" | "expectedRevision"
+                )
+            }) {
+                return Err(invalid("Unknown section-caption field"));
+            }
+            if spec["confirmUpload"] != true {
+                return Err(refused(
+                    "Approve Groq upload when matching section transcripts are unavailable",
+                ));
+            }
+            if let Some(expected) = spec.get("expectedRevision") {
+                let before = serde_json::to_value(self.project())
+                    .map_err(|e| ApiError::failed(e.to_string()))?;
+                if expected.as_str() != Some(concat_mcp::production::revision(&before).as_str()) {
+                    return Err(refused("Project revision changed; inspect again"));
+                }
+            }
+            let retry = match spec["mode"].as_str().unwrap_or("generate") {
+                "generate" => false,
+                "retry_failed" => true,
+                _ => return Err(invalid("Invalid section-caption mode")),
+            };
+            let mut pane = std::mem::take(&mut self.captions);
+            let result = pane.start_section_captions(self, retry);
+            self.captions = pane;
+            result.map_err(ApiError::failed)?;
+            return Ok(Reply::Document(self.captions.narration_status(self)));
+        }
+        if matches!(action, "narration_transcribe" | "narration_cancel") {
+            let allowed: &[&str] = if action == "narration_transcribe" {
+                &[
+                    "action",
+                    "sourceClipId",
+                    "confirmUpload",
+                    "applyCaptions",
+                    "expectedRevision",
+                ]
+            } else {
+                &["action"]
+            };
+            if fields.keys().any(|k| !allowed.contains(&k.as_str())) {
+                return Err(invalid("Unknown narration operation field"));
+            }
+            if action == "narration_cancel" {
+                if !self.captions.caption_batch_busy() {
+                    return Err(refused("No active Groq narration job"));
+                }
                 self.captions.cancel_groq(&self.host.transcriber);
                 return Ok(Reply::Document(self.captions.narration_status(self)));
             }
-            if spec["confirmUpload"].as_bool()!=Some(true){return Err(refused("Explicit Groq audio upload approval is required"));}
-            if let Some(expected)=spec.get("expectedRevision"){
-                let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
-                if expected.as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Project revision changed; inspect again"));}
+            if spec["confirmUpload"].as_bool() != Some(true) {
+                return Err(refused("Explicit Groq audio upload approval is required"));
             }
-            let source=spec["sourceClipId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Specify the exact narration sourceClipId"))?;
-            let apply=match spec.get("applyCaptions"){Some(v)=>v.as_bool().ok_or_else(||invalid("Invalid applyCaptions"))?,None=>false};
-            let mut pane=std::mem::take(&mut self.captions);
-            let result=pane.start_groq(self,Some(source.to_owned()),apply);
-            self.captions=pane;
+            if let Some(expected) = spec.get("expectedRevision") {
+                let before = serde_json::to_value(self.project())
+                    .map_err(|e| ApiError::failed(e.to_string()))?;
+                if expected.as_str() != Some(concat_mcp::production::revision(&before).as_str()) {
+                    return Err(refused("Project revision changed; inspect again"));
+                }
+            }
+            let source = spec["sourceClipId"]
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 128)
+                .ok_or_else(|| invalid("Specify the exact narration sourceClipId"))?;
+            let apply = match spec.get("applyCaptions") {
+                Some(v) => v
+                    .as_bool()
+                    .ok_or_else(|| invalid("Invalid applyCaptions"))?,
+                None => false,
+            };
+            let mut pane = std::mem::take(&mut self.captions);
+            let result = pane.start_groq(self, Some(source.to_owned()), apply);
+            self.captions = pane;
             result.map_err(ApiError::failed)?;
             return Ok(Reply::Document(self.captions.narration_status(self)));
         }
         let allowed: &[&str] = match action {
-            "bulk_animation" => &["action", "clipIds", "target", "mode", "presetIndex", "settings", "durationSeconds"],
-            "bulk_transition" => &["action", "clipIds", "target", "mode", "presetId", "duration", "settings", "intensity"],
-            "bulk_effects" => &["action", "clipIds", "target", "mode", "presetId", "settings"],
-            "bulk_canvas" => &["action", "clipIds", "target", "mode", "presetNumber", "settings"],
+            "bulk_animation" => &[
+                "action",
+                "clipIds",
+                "target",
+                "mode",
+                "presetIndex",
+                "settings",
+                "durationSeconds",
+            ],
+            "bulk_transition" => &[
+                "action",
+                "clipIds",
+                "target",
+                "mode",
+                "presetId",
+                "duration",
+                "settings",
+                "intensity",
+            ],
+            "bulk_effects" => &[
+                "action", "clipIds", "target", "mode", "presetId", "settings",
+            ],
+            "bulk_canvas" => &[
+                "action",
+                "clipIds",
+                "target",
+                "mode",
+                "presetNumber",
+                "settings",
+            ],
             "bulk_adjustment" => &["action", "clipIds", "target", "mode", "settings"],
-            "caption_configure" => &["action", "presetId", "fontSizePx", "wordGroup", "lineSpacing", "maxLines", "wordSpacingPx"],
+            "caption_configure" => &[
+                "action",
+                "presetId",
+                "fontSizePx",
+                "wordGroup",
+                "lineSpacing",
+                "maxLines",
+                "wordSpacingPx",
+            ],
             "c_builder_plan" => &["action", "profile"],
             _ => return Err(invalid("Unknown production action")),
         };
-        if fields.keys().any(|key| key != "expectedRevision" && !allowed.contains(&key.as_str())) { return Err(invalid("Unknown operation field")); }
-        let before = serde_json::to_value(self.project()).map_err(|e| ApiError::failed(e.to_string()))?;
-        let revision_required=requires_live_revision(action);
-        let expected=spec.get("expectedRevision").and_then(Value::as_str);
+        if fields
+            .keys()
+            .any(|key| key != "expectedRevision" && !allowed.contains(&key.as_str()))
+        {
+            return Err(invalid("Unknown operation field"));
+        }
+        let before =
+            serde_json::to_value(self.project()).map_err(|e| ApiError::failed(e.to_string()))?;
+        let revision_required = requires_live_revision(action);
+        let expected = spec.get("expectedRevision").and_then(Value::as_str);
         if revision_required && expected.is_none() {
-            return Err(refused("expectedRevision is required for every Live bulk commit; inspect the current project before editing"));
+            return Err(refused(
+                "expectedRevision is required for every Live bulk commit; inspect the current project before editing",
+            ));
         }
         if let Some(expected) = expected {
-            if expected != concat_mcp::production::revision(&before) { return Err(refused("Project revision changed; inspect and plan again")); }
+            if expected != concat_mcp::production::revision(&before) {
+                return Err(refused("Project revision changed; inspect and plan again"));
+            }
         }
         // Both explicit seconds and independent IN/OUT use the same native
         // composer as saved sessions. A direct Live call needs a compact
         // project response, whereas a transaction needs only its report.
-        if action=="bulk_animation"{
-            let mode=spec["mode"].as_str().ok_or_else(||invalid("Missing animation mode"))?;
-            validate_mode_fields(action,mode,&spec)?;
-            let prefs=serde_json::json!({"physicsMotionFavourites":&self.prefs.physics_motion_favourites,"animationPresetSettings":&self.prefs.animation_preset_settings,"animationPresetDefaults":&self.prefs.animation_preset_defaults});
-            let reply=concat_api::native_production::NativeEditor::saved_preset_operation(
-                self,&spec,&prefs,std::path::Path::new(""),&[])?;
-            if self.production_transaction{return Ok(reply);}
-            let Reply::Document(report)=reply else{return Err(invalid("Missing animation report"));};
-            if report["productionReport"]["changed"].as_u64().unwrap_or(0)==0{return Err(refused("No eligible animation change"));}
-            let session=self.session.as_ref().ok_or_else(||refused("Project closed"))?;
-            let mut view=serde_json::to_value(session.view()).map_err(|e|ApiError::failed(e.to_string()))?;
-            view["productionReport"]=report["productionReport"].clone();
+        if action == "bulk_animation" {
+            let mode = spec["mode"]
+                .as_str()
+                .ok_or_else(|| invalid("Missing animation mode"))?;
+            validate_mode_fields(action, mode, &spec)?;
+            let prefs = serde_json::json!({"physicsMotionFavourites":&self.prefs.physics_motion_favourites,"animationPresetSettings":&self.prefs.animation_preset_settings,"animationPresetDefaults":&self.prefs.animation_preset_defaults});
+            let reply = concat_api::native_production::NativeEditor::saved_preset_operation(
+                self,
+                &spec,
+                &prefs,
+                std::path::Path::new(""),
+                &[],
+            )?;
+            if self.production_transaction {
+                return Ok(reply);
+            }
+            let Reply::Document(report) = reply else {
+                return Err(invalid("Missing animation report"));
+            };
+            if report["productionReport"]["changed"].as_u64().unwrap_or(0) == 0 {
+                return Err(refused("No eligible animation change"));
+            }
+            let session = self
+                .session
+                .as_ref()
+                .ok_or_else(|| refused("Project closed"))?;
+            let mut view = serde_json::to_value(session.view())
+                .map_err(|e| ApiError::failed(e.to_string()))?;
+            view["productionReport"] = report["productionReport"].clone();
             return compact_reply(&view);
         }
         let mut report_targets = Vec::new();
         if action == "c_builder_plan" {
-            let profile = spec.get("profile").filter(|v| v.is_object()).ok_or_else(|| invalid("Supply the complete native planning profile"))?.clone();
-            let view = self.apply_result(Command::SetPlanningProfile { profile }).map_err(ApiError::failed)?;
+            let profile = spec
+                .get("profile")
+                .filter(|v| v.is_object())
+                .ok_or_else(|| invalid("Supply the complete native planning profile"))?
+                .clone();
+            let view = self
+                .apply_result(Command::SetPlanningProfile { profile })
+                .map_err(ApiError::failed)?;
             let result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
             return compact_reply(&result);
         }
         if action == "caption_configure" {
-            let preset = spec["presetId"].as_str().filter(|p| p.starts_with("cuda-caption.")).ok_or_else(|| invalid("Supply a CUDA caption preset ID"))?;
-            if self.compound_view_bounds().is_some() { return Err(refused("Return to the main timeline before configuring captions")); }
+            let preset = spec["presetId"]
+                .as_str()
+                .filter(|p| p.starts_with("cuda-caption."))
+                .ok_or_else(|| invalid("Supply a CUDA caption preset ID"))?;
+            if self.compound_view_bounds().is_some() {
+                return Err(refused(
+                    "Return to the main timeline before configuring captions",
+                ));
+            }
             let commands = {
-                let editable=self.timeline().tracks.iter().filter(|t|t.visible&&!self.locked(&t.id)).map(|t|t.id.as_str()).collect::<std::collections::HashSet<_>>();
-                concat_api::caption_presets::builtin_caption_commands_with_options(self.project(),preset,&editable,&spec)?
+                let editable = self
+                    .timeline()
+                    .tracks
+                    .iter()
+                    .filter(|t| t.visible && !self.locked(&t.id))
+                    .map(|t| t.id.as_str())
+                    .collect::<std::collections::HashSet<_>>();
+                concat_api::caption_presets::builtin_caption_commands_with_options(
+                    self.project(),
+                    preset,
+                    &editable,
+                    &spec,
+                )?
             };
-            if commands.len()>2048 {return Err(invalid("Caption configuration exceeds bounded native workload"));}
-            self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
+            if commands.len() > 2048 {
+                return Err(invalid(
+                    "Caption configuration exceeds bounded native workload",
+                ));
+            }
+            self.apply_result(Command::Batch { commands })
+                .map_err(ApiError::failed)?;
         } else {
             let targets = {
                 let timeline = self.timeline();
-                let editable = timeline.tracks.iter().filter(|t| t.visible && !self.locked(&t.id))
-                    .map(|t| t.id.as_str()).collect::<std::collections::HashSet<_>>();
+                let editable = timeline
+                    .tracks
+                    .iter()
+                    .filter(|t| t.visible && !self.locked(&t.id))
+                    .map(|t| t.id.as_str())
+                    .collect::<std::collections::HashSet<_>>();
                 resolve_native_targets(timeline, &self.selection, &editable, &spec)?
             };
             report_targets = targets.clone();
-            let mode = spec["mode"].as_str().ok_or_else(|| invalid("Missing mode"))?;
+            let mode = spec["mode"]
+                .as_str()
+                .ok_or_else(|| invalid("Missing mode"))?;
             validate_mode_fields(action, mode, &spec)?;
-            let number = spec["presetNumber"].as_u64().and_then(|n| u32::try_from(n).ok());
+            let number = spec["presetNumber"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok());
             let preset = spec["presetId"].as_str();
             let duration = match spec.get("duration") {
                 None => 0.9,
-                Some(v) => v.as_f64().ok_or_else(|| invalid("Duration must be a number"))?,
+                Some(v) => v
+                    .as_f64()
+                    .ok_or_else(|| invalid("Duration must be a number"))?,
             };
             match action {
-                "bulk_transition" if mode == "remove" => {},
-                "bulk_transition" if matches!(mode, "random" | "favorites") && (0.1..=10.0).contains(&duration) => {},
-                "bulk_transition" if mode == "apply" && preset.is_some_and(|id| !id.is_empty()) && (0.1..=10.0).contains(&duration) => {},
-                "bulk_effects" if matches!(mode, "random" | "remove" | "remove_particles") && preset.is_none() => {},
-                "bulk_effects" if mode == "particle" && preset.and_then(super::particle_bulk::particle_preset_index).is_some() => {},
-                "bulk_effects" if matches!(mode, "apply" | "remove_preset") && preset.is_some_and(|id| !id.is_empty()) => {},
-                "bulk_canvas" if mode == "remove" && spec.get("settings").is_none() => {},
-                "bulk_adjustment" if matches!(mode, "set" | "canvas" | "fit" | "fill") => {},
-                "bulk_canvas" if mode == "apply" && number.is_some_and(|n| concat_project::canvas_preset::ACTIVE_PRESETS.contains(&n)) => {},
+                "bulk_transition" if mode == "remove" => {}
+                "bulk_transition"
+                    if matches!(mode, "random" | "favorites")
+                        && (0.1..=10.0).contains(&duration) => {}
+                "bulk_transition"
+                    if mode == "apply"
+                        && preset.is_some_and(|id| !id.is_empty())
+                        && (0.1..=10.0).contains(&duration) => {}
+                "bulk_effects"
+                    if matches!(mode, "random" | "remove" | "remove_particles")
+                        && preset.is_none() => {}
+                "bulk_effects"
+                    if mode == "particle"
+                        && preset
+                            .and_then(super::particle_bulk::particle_preset_index)
+                            .is_some() => {}
+                "bulk_effects"
+                    if matches!(mode, "apply" | "remove_preset")
+                        && preset.is_some_and(|id| !id.is_empty()) => {}
+                "bulk_canvas" if mode == "remove" && spec.get("settings").is_none() => {}
+                "bulk_adjustment" if matches!(mode, "set" | "canvas" | "fit" | "fill") => {}
+                "bulk_canvas"
+                    if mode == "apply"
+                        && number.is_some_and(|n| {
+                            concat_project::canvas_preset::ACTIVE_PRESETS.contains(&n)
+                        }) => {}
                 _ => return Err(invalid("Unsupported mode or preset")),
             }
             let adjustment = if action == "bulk_adjustment" {
                 match mode {
                     "set" | "canvas" => {
-                        let settings = spec.get("settings").and_then(Value::as_object).filter(|o| !o.is_empty() && o.values().all(|v| !v.is_null()))
-                            .ok_or_else(|| invalid("Supply nonempty adjustment settings without null values"))?;
-                        let parsed: super::bulk_presets::ScopedAdjustment = serde_json::from_value(Value::Object(settings.clone()))
-                            .map_err(|e| invalid(&format!("Invalid adjustment: {e}")))?;
-                        if !parsed.valid(mode == "canvas") { return Err(invalid("Adjustment fields incompatible or out of range")); }
+                        let settings = spec
+                            .get("settings")
+                            .and_then(Value::as_object)
+                            .filter(|o| !o.is_empty() && o.values().all(|v| !v.is_null()))
+                            .ok_or_else(|| {
+                                invalid("Supply nonempty adjustment settings without null values")
+                            })?;
+                        let parsed: super::bulk_presets::ScopedAdjustment =
+                            serde_json::from_value(Value::Object(settings.clone()))
+                                .map_err(|e| invalid(&format!("Invalid adjustment: {e}")))?;
+                        if !parsed.valid(mode == "canvas") {
+                            return Err(invalid("Adjustment fields incompatible or out of range"));
+                        }
                         Some(parsed)
-                    },
+                    }
                     _ if spec.get("settings").is_none() => None,
                     _ => return Err(invalid("Fit/Fill do not accept settings")),
                 }
-            } else { None };
+            } else {
+                None
+            };
             if action == "bulk_effects" && matches!(mode, "apply" | "particle" | "remove_preset") {
                 let id = preset.expect("validated effect ID");
                 let remove = mode == "remove_preset";
                 // Removing an existing obsolete effect is safe; applying requires a supported package.
-                let overrides = if remove {std::collections::BTreeMap::new()} else {effect_overrides(id,spec.get("settings"))?};
-                let base = if remove {AppliedFilter::new(id)} else {self.effect_application(id)};
+                let overrides = if remove {
+                    std::collections::BTreeMap::new()
+                } else {
+                    effect_overrides(id, spec.get("settings"))?
+                };
+                let base = if remove {
+                    AppliedFilter::new(id)
+                } else {
+                    self.effect_application(id)
+                };
                 if !remove {
                     let mut candidate = base.clone();
                     candidate.params.extend(overrides.clone());
-                    if !concat_project::particle_validation::valid(&candidate) {return Err(invalid("Particle parameters violate native worker constraints"));}
+                    if !concat_project::particle_validation::valid(&candidate) {
+                        return Err(invalid(
+                            "Particle parameters violate native worker constraints",
+                        ));
+                    }
                 }
-                let targets: std::collections::HashSet<_> = targets.iter().map(String::as_str).collect();
-                let seed = if candidate_bound { candidate_effect_seed(&before, &spec) }
-                    else { crate::c_builder::random_seed() };
-                let commands: Vec<_> = self.timeline().clips.iter()
+                let targets: std::collections::HashSet<_> =
+                    targets.iter().map(String::as_str).collect();
+                let seed = if candidate_bound {
+                    candidate_effect_seed(&before, &spec)
+                } else {
+                    crate::c_builder::random_seed()
+                };
+                let commands: Vec<_> = self
+                    .timeline()
+                    .clips
+                    .iter()
                     .filter(|c| targets.contains(c.id.as_str()))
                     .filter_map(|c| {
-                        let draw = c.id.bytes().fold(seed, |s,b| s.wrapping_mul(0x100000001b3)^u64::from(b));
-                        effect_chain_edit(&c.video_effects,&base,&overrides,remove,draw)
-                            .map(|effects|Command::UpdateClip {clip_id:c.id.clone(),patch:ClipPatch {video_effects:Some(effects),..Default::default()}})
-                    }).collect();
-                if commands.is_empty() {return Err(refused("No eligible effect changes; existing values or authored parameter keys protected"));}
-                let view = self.apply_result(Command::Batch {commands}).map_err(ApiError::failed)?;
-                let result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
-                if before == result["project"] {return Err(refused("No effect project change"));}
-                return reported_view(&before,result,&report_targets,self.production_transaction);
+                        let draw =
+                            c.id.bytes()
+                                .fold(seed, |s, b| s.wrapping_mul(0x100000001b3) ^ u64::from(b));
+                        effect_chain_edit(&c.video_effects, &base, &overrides, remove, draw).map(
+                            |effects| Command::UpdateClip {
+                                clip_id: c.id.clone(),
+                                patch: ClipPatch {
+                                    video_effects: Some(effects),
+                                    ..Default::default()
+                                },
+                            },
+                        )
+                    })
+                    .collect();
+                if commands.is_empty() {
+                    return Err(refused(
+                        "No eligible effect changes; existing values or authored parameter keys protected",
+                    ));
+                }
+                let view = self
+                    .apply_result(Command::Batch { commands })
+                    .map_err(ApiError::failed)?;
+                let result =
+                    serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
+                if before == result["project"] {
+                    return Err(refused("No effect project change"));
+                }
+                return reported_view(
+                    &before,
+                    result,
+                    &report_targets,
+                    self.production_transaction,
+                );
             }
             if action == "bulk_canvas" && mode == "apply" {
                 let config = canvas_override(number.unwrap_or_default(), spec.get("settings"))?;
-                let locked_tracks = self.timeline().tracks.iter().filter(|t| self.locked(&t.id)).map(|t| t.id.clone()).collect();
-                let view = self.apply_result(Command::ApplyCanvasPreset { config, targets, locked_tracks }).map_err(ApiError::failed)?;
-                let result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
+                let locked_tracks = self
+                    .timeline()
+                    .tracks
+                    .iter()
+                    .filter(|t| self.locked(&t.id))
+                    .map(|t| t.id.clone())
+                    .collect();
+                let view = self
+                    .apply_result(Command::ApplyCanvasPreset {
+                        config,
+                        targets,
+                        locked_tracks,
+                    })
+                    .map_err(ApiError::failed)?;
+                let result =
+                    serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
                 if before == result["project"] {
-                    return Err(refused("No Canvas project change; inspect eligibility and existing settings"));
+                    return Err(refused(
+                        "No Canvas project change; inspect eligibility and existing settings",
+                    ));
                 }
-                return reported_view(&before, result, &report_targets, self.production_transaction);
+                return reported_view(
+                    &before,
+                    result,
+                    &report_targets,
+                    self.production_transaction,
+                );
             }
-            let transition_controls = if action=="bulk_transition" && mode=="apply" && (spec.get("settings").is_some() || spec.get("intensity").is_some()) {
-                Some(concat_api::native_production::transition_overrides(preset.expect("validated transition ID"),spec.get("settings"),spec.get("intensity"))?)
-            } else {None};
+            let transition_controls = if action == "bulk_transition"
+                && mode == "apply"
+                && (spec.get("settings").is_some() || spec.get("intensity").is_some())
+            {
+                Some(concat_api::native_production::transition_overrides(
+                    preset.expect("validated transition ID"),
+                    spec.get("settings"),
+                    spec.get("intensity"),
+                )?)
+            } else {
+                None
+            };
             let selection = std::mem::replace(&mut self.selection, targets);
             let transition_selection = self.transition_selected.take();
             let old_duration = self.transition_draft_duration;
@@ -1614,37 +2881,91 @@ impl Studio {
                 ("bulk_transition", "remove") => self.clear_transitions_scoped(true, true, true),
                 ("bulk_transition", "apply") => {
                     self.transition_draft_duration = duration;
-                    if let Some((intensity,params))=transition_controls {
-                        self.apply_transition_scoped_with_controls(preset.unwrap_or_default(),true,true,true,intensity,&params);
-                    } else { self.apply_transition_scoped(preset.unwrap_or_default(),true,true,true); }
-                },
-                ("bulk_transition", "random") => { if spec.get("duration").is_some() { self.transition_draft_duration = duration; } self.apply_random_gpu_transitions(true, true, true, false); },
-                ("bulk_transition", "favorites") => { if spec.get("duration").is_some() { self.transition_draft_duration = duration; } self.apply_random_gpu_transitions(true, true, true, true); },
-                ("bulk_effects", "random") => self.apply_random_gpu_effects_scoped(true, true, true),
+                    if let Some((intensity, params)) = transition_controls {
+                        self.apply_transition_scoped_with_controls(
+                            preset.unwrap_or_default(),
+                            true,
+                            true,
+                            true,
+                            intensity,
+                            &params,
+                        );
+                    } else {
+                        self.apply_transition_scoped(preset.unwrap_or_default(), true, true, true);
+                    }
+                }
+                ("bulk_transition", "random") => {
+                    if spec.get("duration").is_some() {
+                        self.transition_draft_duration = duration;
+                    }
+                    self.apply_random_gpu_transitions(true, true, true, false);
+                }
+                ("bulk_transition", "favorites") => {
+                    if spec.get("duration").is_some() {
+                        self.transition_draft_duration = duration;
+                    }
+                    self.apply_random_gpu_transitions(true, true, true, true);
+                }
+                ("bulk_effects", "random") => {
+                    self.apply_random_gpu_effects_scoped(true, true, true)
+                }
                 ("bulk_effects", "remove") => self.clear_visual_effects_scoped(true, true, true),
                 ("bulk_effects", "remove_particles") => self.clear_particles_selected(),
                 ("bulk_canvas", "remove") => self.clear_canvas_presets(true, true, true),
-                ("bulk_adjustment", "set" | "canvas") => self.apply_scoped_adjustment(adjustment.as_ref().expect("validated adjustment"), mode == "canvas"),
-                ("bulk_adjustment", "fit" | "fill") => self.apply_bulk_gpu_transform(if mode == "fit" {4} else {5}, true, true, true, 1.0, 0.0, 0.0, 0.0),
+                ("bulk_adjustment", "set" | "canvas") => self.apply_scoped_adjustment(
+                    adjustment.as_ref().expect("validated adjustment"),
+                    mode == "canvas",
+                ),
+                ("bulk_adjustment", "fit" | "fill") => self.apply_bulk_gpu_transform(
+                    if mode == "fit" { 4 } else { 5 },
+                    true,
+                    true,
+                    true,
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                ),
                 _ => unreachable!("validated operation"),
             }
             self.transition_draft_duration = old_duration;
-            let surviving = self.timeline().clips.iter().map(|clip| clip.id.as_str()).collect::<std::collections::HashSet<_>>();
-            let restored = selection.into_iter().filter(|id| surviving.contains(id.as_str())).collect();
+            let surviving = self
+                .timeline()
+                .clips
+                .iter()
+                .map(|clip| clip.id.as_str())
+                .collect::<std::collections::HashSet<_>>();
+            let restored = selection
+                .into_iter()
+                .filter(|id| surviving.contains(id.as_str()))
+                .collect();
             self.selection = restored;
-            self.transition_selected = transition_selection.filter(|id|
-                self.clip(id).is_some_and(|clip|clip.transition_in.is_some())
-                    ||self.parent_transition_for_surface(id).is_some());
+            self.transition_selected = transition_selection.filter(|id| {
+                self.clip(id)
+                    .is_some_and(|clip| clip.transition_in.is_some())
+                    || self.parent_transition_for_surface(id).is_some()
+            });
         }
-        let session = self.session.as_ref().ok_or_else(|| refused("Project closed"))?;
-        let result = serde_json::to_value(session.view()).map_err(|e| ApiError::failed(e.to_string()))?;
+        let session = self
+            .session
+            .as_ref()
+            .ok_or_else(|| refused("Project closed"))?;
+        let result =
+            serde_json::to_value(session.view()).map_err(|e| ApiError::failed(e.to_string()))?;
         if before == result["project"] {
-            return Err(refused("No project change; check native eligibility, existing settings or Concat notification"));
+            return Err(refused(
+                "No project change; check native eligibility, existing settings or Concat notification",
+            ));
         }
         if report_targets.is_empty() {
             compact_reply(&result)
         } else {
-            reported_view(&before, result, &report_targets, self.production_transaction)
+            reported_view(
+                &before,
+                result,
+                &report_targets,
+                self.production_transaction,
+            )
         }
     }
 }
@@ -1656,56 +2977,90 @@ mod production_report_tests {
     fn candidate_bound_particle_seed_is_repeatable_and_random_modes_are_refused() {
         let before = serde_json::json!({"timelines":[]});
         let op = serde_json::json!({"action":"bulk_effects","mode":"particle","presetId":"concat.particles-rain","clipIds":["a"]});
-        let seed = candidate_effect_seed(&before,&op);
-        assert_eq!(seed,candidate_effect_seed(&before,&op));
+        let seed = candidate_effect_seed(&before, &op);
+        assert_eq!(seed, candidate_effect_seed(&before, &op));
         assert!(candidate_replay_mode(&op));
-        let rain=AppliedFilter::new("concat.particles-rain");
-        let one=effect_chain_edit(&[],&rain,&Default::default(),false,seed).unwrap();
-        let two=effect_chain_edit(&[],&rain,&Default::default(),false,candidate_effect_seed(&before,&op)).unwrap();
-        assert_eq!(one,two);
-        for mode in ["random","favorites","canvas_random","canvas_favorites"] {
+        let rain = AppliedFilter::new("concat.particles-rain");
+        let one = effect_chain_edit(&[], &rain, &Default::default(), false, seed).unwrap();
+        let two = effect_chain_edit(
+            &[],
+            &rain,
+            &Default::default(),
+            false,
+            candidate_effect_seed(&before, &op),
+        )
+        .unwrap();
+        assert_eq!(one, two);
+        for mode in ["random", "favorites", "canvas_random", "canvas_favorites"] {
             assert!(!candidate_replay_mode(&serde_json::json!({"mode":mode})));
         }
     }
 
     #[test]
     fn effect_chain_edits_preserve_other_effects_and_authored_keys() {
-        let contrast=AppliedFilter::new("concat.contrast");
-        let mut exposure=AppliedFilter::new("concat.exposure");
-        exposure.params.insert("stops".into(),0.5);
-        let chain=vec![contrast.clone(),exposure.clone()];
-        let overrides=std::collections::BTreeMap::from([("stops".into(),1.0)]);
-        let changed=effect_chain_edit(&chain,&exposure,&overrides,false,0).unwrap();
-        assert_eq!(changed[0],contrast);
-        assert_eq!(changed[1].params["stops"],1.0);
-        assert_eq!(effect_chain_edit(&changed,&exposure,&Default::default(),true,0).unwrap(),vec![contrast.clone()]);
-        exposure.keys.insert("stops".into(),vec![model::ParamKey{at:0.0,value:0.5,ease:model::KeyEase::LINEAR}]);
-        let keyed=vec![contrast,exposure.clone()];
-        assert!(effect_chain_edit(&keyed,&exposure,&overrides,false,0).is_none());
-        assert!(effect_chain_edit(&keyed,&exposure,&Default::default(),true,0).is_none());
-        let snow=AppliedFilter::new("concat.particles-snow");
-        let rain=AppliedFilter::new("concat.particles-rain");
-        let updated=effect_chain_edit(&[snow],&rain,&Default::default(),false,42).unwrap();
-        assert_eq!(updated.len(),1);
-        assert_eq!(updated[0].id,"concat.particles-rain");
-        assert_eq!(updated[0].params["seed"],42.0);
+        let contrast = AppliedFilter::new("concat.contrast");
+        let mut exposure = AppliedFilter::new("concat.exposure");
+        exposure.params.insert("stops".into(), 0.5);
+        let chain = vec![contrast.clone(), exposure.clone()];
+        let overrides = std::collections::BTreeMap::from([("stops".into(), 1.0)]);
+        let changed = effect_chain_edit(&chain, &exposure, &overrides, false, 0).unwrap();
+        assert_eq!(changed[0], contrast);
+        assert_eq!(changed[1].params["stops"], 1.0);
+        assert_eq!(
+            effect_chain_edit(&changed, &exposure, &Default::default(), true, 0).unwrap(),
+            vec![contrast.clone()]
+        );
+        exposure.keys.insert(
+            "stops".into(),
+            vec![model::ParamKey {
+                at: 0.0,
+                value: 0.5,
+                ease: model::KeyEase::LINEAR,
+            }],
+        );
+        let keyed = vec![contrast, exposure.clone()];
+        assert!(effect_chain_edit(&keyed, &exposure, &overrides, false, 0).is_none());
+        assert!(effect_chain_edit(&keyed, &exposure, &Default::default(), true, 0).is_none());
+        let snow = AppliedFilter::new("concat.particles-snow");
+        let rain = AppliedFilter::new("concat.particles-rain");
+        let updated = effect_chain_edit(&[snow], &rain, &Default::default(), false, 42).unwrap();
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].id, "concat.particles-rain");
+        assert_eq!(updated[0].params["seed"], 42.0);
     }
     #[test]
     fn catalogue_search_and_pagination_are_bounded() {
-        let entries = vec![serde_json::json!({"id":"motion.push-in","name":"Push In"}),
-            serde_json::json!({"id":"motion.push-out","name":"Push Out"}),serde_json::json!({"id":"motion.fade","name":"Fade"})];
-        let page = catalogue_page(entries.clone(),&serde_json::json!({"family":"animation","query":"PUSH","limit":1})).unwrap();
-        assert_eq!(page["total"],2);
-        assert_eq!(page["entries"][0]["id"],"motion.push-in");
-        assert_eq!(page["nextOffset"],1);
-        let page = catalogue_page(entries.clone(),&serde_json::json!({"family":"animation","query":"push","offset":1,"limit":1})).unwrap();
-        assert_eq!(page["entries"][0]["id"],"motion.push-out");
+        let entries = vec![
+            serde_json::json!({"id":"motion.push-in","name":"Push In"}),
+            serde_json::json!({"id":"motion.push-out","name":"Push Out"}),
+            serde_json::json!({"id":"motion.fade","name":"Fade"}),
+        ];
+        let page = catalogue_page(
+            entries.clone(),
+            &serde_json::json!({"family":"animation","query":"PUSH","limit":1}),
+        )
+        .unwrap();
+        assert_eq!(page["total"], 2);
+        assert_eq!(page["entries"][0]["id"], "motion.push-in");
+        assert_eq!(page["nextOffset"], 1);
+        let page = catalogue_page(
+            entries.clone(),
+            &serde_json::json!({"family":"animation","query":"push","offset":1,"limit":1}),
+        )
+        .unwrap();
+        assert_eq!(page["entries"][0]["id"], "motion.push-out");
         assert!(page["nextOffset"].is_null());
-        assert!(catalogue_page(entries,&serde_json::json!({"limit":101})).is_err());
-        let tagged=vec![serde_json::json!({"id":"png:torn-paper","name":"Torn paper","family":"overlay-asset","category":"Paper","tags":["documentary","paper"]})];
-        let page=catalogue_page(tagged,&serde_json::json!({"family":"overlay-asset","query":"documentary"})).unwrap();
-        assert_eq!(page["total"],1);
-        assert_eq!(page["entries"][0]["id"],"png:torn-paper");
+        assert!(catalogue_page(entries, &serde_json::json!({"limit":101})).is_err());
+        let tagged = vec![
+            serde_json::json!({"id":"png:torn-paper","name":"Torn paper","family":"overlay-asset","category":"Paper","tags":["documentary","paper"]}),
+        ];
+        let page = catalogue_page(
+            tagged,
+            &serde_json::json!({"family":"overlay-asset","query":"documentary"}),
+        )
+        .unwrap();
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["entries"][0]["id"], "png:torn-paper");
     }
     #[test]
     fn native_scope_matches_timeline_order_and_protects_nonoriginals() {
@@ -1718,18 +3073,37 @@ mod production_report_tests {
             ("audio", "T1", model::ClipKind::Audio, 0.0),
         ] {
             let mut clip = model::Clip::blank(id.to_owned(), track, kind, id, start, 2.0);
-            if id == "g" { clip.extra.insert("canvasOwner".into(), serde_json::json!("a")); }
+            if id == "g" {
+                clip.extra
+                    .insert("canvasOwner".into(), serde_json::json!("a"));
+            }
             timeline.clips.push(std::sync::Arc::new(clip));
         }
         let editable = ["T1"].into_iter().collect();
         let selection = vec!["b".to_owned(), "g".to_owned()];
         let get = |spec| resolve_native_targets(&timeline, &selection, &editable, &spec);
-        assert_eq!(get(serde_json::json!({"target":{"kind":"both"}})).unwrap(), vec!["a","b"]);
-        assert_eq!(get(serde_json::json!({"target":{"selectedOnly":true}})).unwrap(), vec!["b"]);
-        assert_eq!(get(serde_json::json!({"target":{"kind":"both","start":2,"end":5}})).unwrap(), vec!["b"]);
-        assert_eq!(get(serde_json::json!({"clipIds":["b","a"]})).unwrap(), vec!["b","a"]);
-        for spec in [serde_json::json!({"clipIds":["g"]}),serde_json::json!({"clipIds":["hidden"]}),
-            serde_json::json!({"clipIds":["a","a"]}),serde_json::json!({"target":{"selectedOnly":false}})] {
+        assert_eq!(
+            get(serde_json::json!({"target":{"kind":"both"}})).unwrap(),
+            vec!["a", "b"]
+        );
+        assert_eq!(
+            get(serde_json::json!({"target":{"selectedOnly":true}})).unwrap(),
+            vec!["b"]
+        );
+        assert_eq!(
+            get(serde_json::json!({"target":{"kind":"both","start":2,"end":5}})).unwrap(),
+            vec!["b"]
+        );
+        assert_eq!(
+            get(serde_json::json!({"clipIds":["b","a"]})).unwrap(),
+            vec!["b", "a"]
+        );
+        for spec in [
+            serde_json::json!({"clipIds":["g"]}),
+            serde_json::json!({"clipIds":["hidden"]}),
+            serde_json::json!({"clipIds":["a","a"]}),
+            serde_json::json!({"target":{"selectedOnly":false}}),
+        ] {
             assert!(get(spec).is_err());
         }
     }
@@ -1737,50 +3111,137 @@ mod production_report_tests {
     #[test]
     fn incompatible_mode_fields_fail_closed() {
         for (action, mode, spec) in [
-            ("bulk_animation", "random", serde_json::json!({"presetIndex":9})),
-            ("bulk_animation", "remove", serde_json::json!({"settings":{"strength":1.0}})),
-            ("bulk_transition", "favorites", serde_json::json!({"presetId":"cross-fade"})),
-            ("bulk_transition", "remove", serde_json::json!({"duration":0.9})),
-            ("bulk_transition", "random", serde_json::json!({"settings":{"speed":2}})),
-            ("bulk_transition", "remove", serde_json::json!({"intensity":0.5})),
-            ("bulk_effects", "random", serde_json::json!({"presetId":null})),
-            ("bulk_canvas", "remove", serde_json::json!({"presetNumber":1})),
-            ("bulk_adjustment", "fit", serde_json::json!({"settings":{"scale":2}})),
+            (
+                "bulk_animation",
+                "random",
+                serde_json::json!({"presetIndex":9}),
+            ),
+            (
+                "bulk_animation",
+                "remove",
+                serde_json::json!({"settings":{"strength":1.0}}),
+            ),
+            (
+                "bulk_transition",
+                "favorites",
+                serde_json::json!({"presetId":"cross-fade"}),
+            ),
+            (
+                "bulk_transition",
+                "remove",
+                serde_json::json!({"duration":0.9}),
+            ),
+            (
+                "bulk_transition",
+                "random",
+                serde_json::json!({"settings":{"speed":2}}),
+            ),
+            (
+                "bulk_transition",
+                "remove",
+                serde_json::json!({"intensity":0.5}),
+            ),
+            (
+                "bulk_effects",
+                "random",
+                serde_json::json!({"presetId":null}),
+            ),
+            (
+                "bulk_canvas",
+                "remove",
+                serde_json::json!({"presetNumber":1}),
+            ),
+            (
+                "bulk_adjustment",
+                "fit",
+                serde_json::json!({"settings":{"scale":2}}),
+            ),
         ] {
             assert!(validate_mode_fields(action, mode, &spec).is_err());
         }
-        assert!(validate_mode_fields("bulk_transition","random",&serde_json::json!({"duration":1.2})).is_ok());
-        assert!(validate_mode_fields("bulk_canvas","apply",&serde_json::json!({"presetNumber":1,"settings":{"radius":0.02}})).is_ok());
-        assert!(validate_mode_fields("bulk_audio","gain",&serde_json::json!({"volume":1.5})).is_ok());
-        assert!(validate_mode_fields("bulk_audio","keyframes",&serde_json::json!({"keys":[{"at":0.0,"value":0.0}]})).is_ok());
-        assert!(validate_mode_fields("bulk_audio","fade_in",&serde_json::json!({"durationSeconds":0.4})).is_ok());
-        assert!(validate_mode_fields("bulk_audio","gain",&serde_json::json!({"volume":1.0,"keys":[{"at":0.0,"value":1.0}]})).is_err());
-        assert!(validate_mode_fields("bulk_audio","fade_out",&serde_json::json!({"durationSeconds":0.2,"volume":1.0})).is_err());
+        assert!(
+            validate_mode_fields(
+                "bulk_transition",
+                "random",
+                &serde_json::json!({"duration":1.2})
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_mode_fields(
+                "bulk_canvas",
+                "apply",
+                &serde_json::json!({"presetNumber":1,"settings":{"radius":0.02}})
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_mode_fields("bulk_audio", "gain", &serde_json::json!({"volume":1.5})).is_ok()
+        );
+        assert!(
+            validate_mode_fields(
+                "bulk_audio",
+                "keyframes",
+                &serde_json::json!({"keys":[{"at":0.0,"value":0.0}]})
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_mode_fields(
+                "bulk_audio",
+                "fade_in",
+                &serde_json::json!({"durationSeconds":0.4})
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_mode_fields(
+                "bulk_audio",
+                "gain",
+                &serde_json::json!({"volume":1.0,"keys":[{"at":0.0,"value":1.0}]})
+            )
+            .is_err()
+        );
+        assert!(
+            validate_mode_fields(
+                "bulk_audio",
+                "fade_out",
+                &serde_json::json!({"durationSeconds":0.2,"volume":1.0})
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn advanced_settings_preserve_unset_values_and_reject_wrong_family() {
         let defaults = concat_project::animation_settings::Settings::default();
-        let basic = animation_override(defaults.clone(), &serde_json::json!({"strength":1.5,"duration":0.4,"auto_fit":false}), false).unwrap();
+        let basic = animation_override(
+            defaults.clone(),
+            &serde_json::json!({"strength":1.5,"duration":0.4,"auto_fit":false}),
+            false,
+        )
+        .unwrap();
         assert_eq!(basic.physics.duration, 0.4);
         assert_eq!(basic.physics.speed, defaults.physics.speed);
         assert!(!basic.canvas.auto_fit);
         let canvas = animation_override(defaults.clone(), &serde_json::json!({"duration_seconds":4.0,"auto_fit":false,"corners":0.1,"start_anchor":[-0.3,0.3]}), true).unwrap();
         assert_eq!(canvas.canvas.duration_seconds, 4.0);
         assert_eq!(canvas.corners, 0.1);
-        assert_eq!(canvas.canvas.start_anchor, Some([-0.3,0.3]));
+        assert_eq!(canvas.canvas.start_anchor, Some([-0.3, 0.3]));
         for (overrides, family) in [
             (serde_json::json!({"duration":4.0}), false),
             (serde_json::json!({"duration":0.5}), true),
             (serde_json::json!({"corners":0.5}), true),
             (serde_json::json!({"auto_fit":"false"}), false),
             (serde_json::json!({"unknown":1}), true),
-        ] { assert!(animation_override(defaults.clone(), &overrides, family).is_err()); }
+        ] {
+            assert!(animation_override(defaults.clone(), &overrides, family).is_err());
+        }
     }
 
     #[test]
     fn custom_canvas_settings_are_scoped_and_validated() {
-        use concat_project::canvas_preset::{Config, ACTIVE_PRESETS};
+        use concat_project::canvas_preset::{ACTIVE_PRESETS, Config};
         let number = ACTIVE_PRESETS[0];
         let base = Config::editor_default(number).unwrap();
         let custom = canvas_override(number, Some(&serde_json::json!({"background":"color","backgroundColor":"#123456","radius":0.02,"borderWidth":0.01}))).unwrap();
@@ -1798,7 +3259,9 @@ mod production_report_tests {
             serde_json::json!({"pictureSize":90,"foreground":{"x":0.1}}),
             serde_json::json!({"bleedEdge":"left"}),
             serde_json::json!({"background":"adaptive"}),
-        ] { assert!(canvas_override(number, Some(&settings)).is_err()); }
+        ] {
+            assert!(canvas_override(number, Some(&settings)).is_err());
+        }
     }
 
     #[test]
@@ -1814,13 +3277,22 @@ mod production_report_tests {
 }
 
 impl concat_api::native_production::NativeEditor for Studio {
-    fn project(&self)->&Project{Studio::project(self)}
-    fn locked(&self,track:&str)->bool{Studio::locked(self,track)}
-    fn selection(&self)->&[String]{&self.selection}
-    fn apply_result(&mut self,command:Command)->Result<concat_host::session::EditorView,String>{Studio::apply_result(self,command)}
+    fn project(&self) -> &Project {
+        Studio::project(self)
+    }
+    fn locked(&self, track: &str) -> bool {
+        Studio::locked(self, track)
+    }
+    fn selection(&self) -> &[String] {
+        &self.selection
+    }
+    fn apply_result(
+        &mut self,
+        command: Command,
+    ) -> Result<concat_host::session::EditorView, String> {
+        Studio::apply_result(self, command)
+    }
 }
-
-
 
 #[cfg(test)]
 mod batch_retry_receipt_tests {
@@ -1828,8 +3300,17 @@ mod batch_retry_receipt_tests {
 
     #[test]
     fn every_direct_live_bulk_edit_family_requires_a_revision_guard() {
-        for action in ["bulk_animation", "bulk_transition", "bulk_effects", "bulk_canvas", "bulk_adjustment"] {
-            assert!(requires_live_revision(action), "{action} must be revision-bound");
+        for action in [
+            "bulk_animation",
+            "bulk_transition",
+            "bulk_effects",
+            "bulk_canvas",
+            "bulk_adjustment",
+        ] {
+            assert!(
+                requires_live_revision(action),
+                "{action} must be revision-bound"
+            );
         }
         assert!(!requires_live_revision("editing_capabilities"));
         assert!(!requires_live_revision("preview_frames_start"));
@@ -1852,26 +3333,72 @@ mod batch_retry_receipt_tests {
             "expectedCandidateRevision":"candidate-1",
             "operations":[{"action":"bulk_audio","mode":"gain","volume":1.0}]
         });
-        assert_eq!(batch_a, resolved_batch_id(&dry_run_spec, "/project", "revision-1").unwrap());
-        assert_ne!(batch_a, resolved_batch_id(&spec, "/project", "revision-2").unwrap());
-        assert_ne!(batch_a, resolved_batch_id(&spec, "/another-project", "revision-1").unwrap());
+        assert_eq!(
+            batch_a,
+            resolved_batch_id(&dry_run_spec, "/project", "revision-1").unwrap()
+        );
+        assert_ne!(
+            batch_a,
+            resolved_batch_id(&spec, "/project", "revision-2").unwrap()
+        );
+        assert_ne!(
+            batch_a,
+            resolved_batch_id(&spec, "/another-project", "revision-1").unwrap()
+        );
         let changed_spec = serde_json::json!({
             "expectedRevision":"revision-1",
             "operations":[{"action":"bulk_audio","mode":"gain","volume":2.0}]
         });
-        assert_ne!(batch_a, resolved_batch_id(&changed_spec, "/project", "revision-1").unwrap());
+        assert_ne!(
+            batch_a,
+            resolved_batch_id(&changed_spec, "/project", "revision-1").unwrap()
+        );
 
         let operation = serde_json::json!({"action":"bulk_audio","mode":"gain","volume":1.0});
         let operation_a = resolved_operation_id(&operation, "/project", "revision-1", 0).unwrap();
         let operation_b = resolved_operation_id(&operation, "/project", "revision-1", 0).unwrap();
         assert_eq!(operation_a, operation_b);
-        assert_ne!(operation_a, resolved_operation_id(&operation, "/project", "revision-2", 0).unwrap());
-        assert_ne!(operation_a, resolved_operation_id(&operation, "/project", "revision-1", 1).unwrap());
+        assert_ne!(
+            operation_a,
+            resolved_operation_id(&operation, "/project", "revision-2", 0).unwrap()
+        );
+        assert_ne!(
+            operation_a,
+            resolved_operation_id(&operation, "/project", "revision-1", 1).unwrap()
+        );
 
-        assert_eq!(resolved_batch_id(&serde_json::json!({"batchId":"caller-batch"}), "/project", "revision-1").unwrap(), "caller-batch");
-        assert_eq!(resolved_operation_id(&serde_json::json!({"operationId":"caller-operation"}), "/project", "revision-1", 0).unwrap(), "caller-operation");
-        assert!(resolved_batch_id(&serde_json::json!({"batchId":""}), "/project", "revision-1").is_err());
-        assert!(resolved_operation_id(&serde_json::json!({"operationId":7}), "/project", "revision-1", 0).is_err());
+        assert_eq!(
+            resolved_batch_id(
+                &serde_json::json!({"batchId":"caller-batch"}),
+                "/project",
+                "revision-1"
+            )
+            .unwrap(),
+            "caller-batch"
+        );
+        assert_eq!(
+            resolved_operation_id(
+                &serde_json::json!({"operationId":"caller-operation"}),
+                "/project",
+                "revision-1",
+                0
+            )
+            .unwrap(),
+            "caller-operation"
+        );
+        assert!(
+            resolved_batch_id(&serde_json::json!({"batchId":""}), "/project", "revision-1")
+                .is_err()
+        );
+        assert!(
+            resolved_operation_id(
+                &serde_json::json!({"operationId":7}),
+                "/project",
+                "revision-1",
+                0
+            )
+            .is_err()
+        );
         assert!(required_expected_revision(&serde_json::json!({})).is_err());
     }
 
@@ -1958,7 +3485,10 @@ mod batch_retry_receipt_tests {
 
     #[test]
     fn receipt_keys_are_scoped_to_the_project() {
-        assert_ne!(receipt_key("project-a", "batch-1"), receipt_key("project-b", "batch-1"));
+        assert_ne!(
+            receipt_key("project-a", "batch-1"),
+            receipt_key("project-b", "batch-1")
+        );
     }
 
     #[test]
@@ -1968,16 +3498,22 @@ mod batch_retry_receipt_tests {
         let operations = vec![
             serde_json::json!({"action":"text_edit"}),
             serde_json::json!({"action":"bulk_audio"}),
-            serde_json::json!({"action":"native_commands"})
+            serde_json::json!({"action":"native_commands"}),
         ];
         let progress = vec![
             Some(serde_json::json!({"operationId":"op-1","action":"text_edit","status":"applied"})),
             None,
-            None
+            None,
         ];
         let report_error = rollback_batch_error(
-            Some("batch-1"), &error, Some(1), &ids, &operations,
-            &[None, None, None], &progress, "revision-before"
+            Some("batch-1"),
+            &error,
+            Some(1),
+            &ids,
+            &operations,
+            &[None, None, None],
+            &progress,
+            "revision-before",
         );
         let serialized = serde_json::to_value(report_error).unwrap();
         let report = &serialized["data"]["batchReport"];
@@ -1985,7 +3521,10 @@ mod batch_retry_receipt_tests {
         assert_eq!(report["operations"][0]["status"], "rolled_back");
         assert_eq!(report["operations"][1]["status"], "refused");
         assert_eq!(report["operations"][2]["status"], "not_attempted");
-        assert_eq!(report["safeToRetryOperationIds"], serde_json::json!(["op-1", "op-3"]));
+        assert_eq!(
+            report["safeToRetryOperationIds"],
+            serde_json::json!(["op-1", "op-3"])
+        );
         assert_eq!(report["safeToRetry"], true);
     }
 
@@ -2005,14 +3544,18 @@ mod batch_retry_receipt_tests {
         ];
 
         for failed_at in 0..operations.len() {
-            let progress = (0..operations.len()).map(|index| {
-                (index < failed_at).then(|| serde_json::json!({
-                    "operationId":ids[index],
-                    "action":operations[index]["action"],
-                    "status":"applied",
-                    "report":{"changed":1,"requested":1}
-                }))
-            }).collect::<Vec<_>>();
+            let progress = (0..operations.len())
+                .map(|index| {
+                    (index < failed_at).then(|| {
+                        serde_json::json!({
+                            "operationId":ids[index],
+                            "action":operations[index]["action"],
+                            "status":"applied",
+                            "report":{"changed":1,"requested":1}
+                        })
+                    })
+                })
+                .collect::<Vec<_>>();
             let error = ApiError::new(ErrorCode::Refused, "simulated operation refusal");
             let report_error = rollback_batch_error(
                 Some("batch-partial"),
@@ -2046,7 +3589,13 @@ mod batch_retry_receipt_tests {
                 report["safeToRetryOperationIds"],
                 serde_json::to_value(expected_retry).unwrap()
             );
-            assert_eq!(report["safeToRetry"], !report["safeToRetryOperationIds"].as_array().unwrap().is_empty());
+            assert_eq!(
+                report["safeToRetry"],
+                !report["safeToRetryOperationIds"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            );
         }
     }
 
@@ -2072,7 +3621,10 @@ mod batch_retry_receipt_tests {
                 "changed":1,
                 "report":{"changed":1,"requested":1}
             })),
-            None, None, None, None
+            None,
+            None,
+            None,
+            None,
         ];
         let progress = vec![
             None,
@@ -2085,7 +3637,7 @@ mod batch_retry_receipt_tests {
                 "skipped":true,"report":{"changed":0,"requested":1}
             })),
             None,
-            None
+            None,
         ];
         let error = ApiError::new(ErrorCode::Refused, "simulated middle failure");
         let report_error = rollback_batch_error(
@@ -2110,7 +3662,10 @@ mod batch_retry_receipt_tests {
         assert_eq!(report["operations"][2]["safeToRetry"], false);
         assert_eq!(report["operations"][3]["status"], "refused");
         assert_eq!(report["operations"][4]["status"], "not_attempted");
-        assert_eq!(report["safeToRetryOperationIds"], serde_json::json!(["staged-op","pending-op"]));
+        assert_eq!(
+            report["safeToRetryOperationIds"],
+            serde_json::json!(["staged-op", "pending-op"])
+        );
         assert_eq!(report["requested"], 5);
         assert_eq!(report["changed"], 0);
         assert_eq!(report["skipped"], 2);
@@ -2127,7 +3682,9 @@ mod batch_retry_receipt_tests {
         ];
         let progress = vec![
             Some(serde_json::json!({"operationId":"op-1","action":"text_edit","status":"applied"})),
-            Some(serde_json::json!({"operationId":"op-2","action":"bulk_audio","status":"applied"})),
+            Some(
+                serde_json::json!({"operationId":"op-2","action":"bulk_audio","status":"applied"}),
+            ),
         ];
         let error = ApiError::new(ErrorCode::Refused, "candidate revision changed");
         let report_error = rollback_batch_error(
@@ -2158,7 +3715,9 @@ mod batch_retry_receipt_tests {
 
         let mut editor = Editor::new();
         let initial = editor.project().clone();
-        editor.apply(Command::SetTimelineMagnetic { enabled: true }).unwrap();
+        editor
+            .apply(Command::SetTimelineMagnetic { enabled: true })
+            .unwrap();
         let before_batch = editor.project().clone();
         let checkpoint = editor.clone();
 
@@ -2202,7 +3761,7 @@ mod batch_retry_receipt_tests {
             serde_json::json!({"status":"applied"}),
             serde_json::json!({"status":"already_applied"}),
             serde_json::json!({"status":"skipped"}),
-            serde_json::json!({"status":"refused"})
+            serde_json::json!({"status":"refused"}),
         ];
         let counts = operation_counts(&reports);
         assert_eq!(counts["requested"], 4);
