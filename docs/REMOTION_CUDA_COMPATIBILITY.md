@@ -16,10 +16,13 @@ New native CUDA transition packages:
 | `concat.film-burn` | 209 | heat (0–100) | Cinematic Impact |
 | `concat.light-leak-transition` | 210 | warmth (0–100) | Air Sweep 02 |
 | `concat.zoom-blur-transition` | 211 | strength (0–100) | Quick Whoosh |
+| `concat.ripple` | 109 (creative) | amplitude (0–64 px), frequency (1–12), decay (0.1–4) | Soft Whoosh 06 |
 
-Existing equivalents include Blur Slide, Clock Wipe, Cross Zoom, Dissolve, Fade,
-Book Flip/Page Curl, Linear Blur, Push/Slide and Wipe. The transition engine retains
-the native half-open timing contract and explicit SFX mapping.
+Related native treatments also include motion-blur-slide, clock-wipe, cross-dissolve,
+fade, page-curl, push/slide, wipe and smooth-zoom. These are not all exact Remotion
+presentation equivalents; see [REMOTION_TRANSITION_PARITY.md](REMOTION_TRANSITION_PARITY.md)
+for the audited 21-presentation comparison. The transition engine retains the native
+half-open timing contract and explicit SFX mappings.
 
 ### Transition timing
 
@@ -159,11 +162,11 @@ timing, overlay or motion-blur APIs are implemented.
 2. **Cut-relative overlays:** procedural overlays support explicit timing and scope, but
    a first-class “center this overlay on this cut, then apply a frame offset” authoring
    operation is not yet documented as a native timeline contract.
-3. **Presentation coverage audit:** compare each Remotion presentation against the
-   existing native transition IDs before adding anything. Similar names or visual
-   resemblance are not proof of equivalent behavior. Prioritize genuinely missing
-   presentations such as ripple-style distortion only after confirming there is no
-   existing native equivalent.
+3. **Presentation coverage audit:** complete. The 21-presentation comparison is
+   recorded in `REMOTION_TRANSITION_PARITY.md`; `concat.ripple` was confirmed missing
+   and is now implemented with a native package, WGSL probe fixtures, CUDA dispatch
+   and transition-SFX mapping. Four no-direct-mapping entries remain: crosswarp, flip,
+   linearBlur and swap.
 
 ### Implementation order
 
