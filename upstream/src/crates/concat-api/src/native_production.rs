@@ -1315,7 +1315,7 @@ fn overlay_template_parameters(layers:&[Value])->Vec<Value>{
             "blur"=>vec!["blurRadius"],
             _=>return None,
         };
-        fields.extend(["scale","offsetX","offsetY"]);
+        fields.extend(["scale","offsetX","offsetY","rotation"]);
         let mut row=json!({"layerIndex":index,"kind":layer["kind"],"fields":fields});
         if let Some(name)=layer.get("slot").and_then(|slot|slot.get("label"))
             .or_else(||layer.get("name")).or_else(||layer.get("content")){
@@ -2540,7 +2540,7 @@ pub fn overlay_group_schema()->Value{
     json!({"type":"object","properties":{
         "action":{"const":"overlay_group"},"groupId":{"type":"string","minLength":1,"maxLength":128,"description":"Exact native group ID, or standalone authored text clip ID for textStyle, motionStyle, typographyLink and typographySync."},
         "mode":{"enum":["transform","remove","ungroup","parameters"]},
-        "parameters":{"type":"array","minItems":1,"maxItems":96,"items":{"type":"object","properties":{"clipId":{"type":"string","minLength":1,"maxLength":128},"field":{"enum":["content","color","background","strokeColor","fill","stroke","mediaId","blurRadius","textStyle","motionStyle","typographyLink","typographySync","scale","offsetX","offsetY"]},"value":{"type":"string","minLength":1,"maxLength":2048}},"required":["clipId","field","value"],"additionalProperties":false}},
+        "parameters":{"type":"array","minItems":1,"maxItems":96,"items":{"type":"object","properties":{"clipId":{"type":"string","minLength":1,"maxLength":128},"field":{"enum":["content","color","background","strokeColor","fill","stroke","mediaId","blurRadius","textStyle","motionStyle","typographyLink","typographySync","scale","offsetX","offsetY","rotation"]},"value":{"type":"string","minLength":1,"maxLength":2048}},"required":["clipId","field","value"],"additionalProperties":false}},
         "offsetX":n(-1.0,1.0),"offsetY":n(-1.0,1.0),"scaleFactor":n(0.05,8.0),
         "rotation":n(-180.0,180.0),"opacityFactor":n(0.0,1.0)},
         "required":["action","groupId","mode"],"additionalProperties":false})
@@ -3856,9 +3856,10 @@ pub trait NativeEditor {
                 let scale=parse_layout(&mut fields,"scale",0.05,8.0)?;
                 let offset_x=parse_layout(&mut fields,"offsetX",-3.0,3.0)?;
                 let offset_y=parse_layout(&mut fields,"offsetY",-3.0,3.0)?;
-                if scale.is_some()||offset_x.is_some()||offset_y.is_some(){
+                let rotation=parse_layout(&mut fields,"rotation",-180.0,180.0)?;
+                if scale.is_some()||offset_x.is_some()||offset_y.is_some()||rotation.is_some(){
                     commands.push(Command::SetClipTransform{clip_id:id.clone(),scale,offset_x,offset_y,
-                        rotation:None,stretch_x:None,stretch_y:None});
+                        rotation,stretch_x:None,stretch_y:None});
                 }
                 if let Some(raw)=fields.remove("motionStyle"){
                     if !(is_title(c)||c.kind==ClipKind::Shape){return Err(refused("Typography motion targets text or shape layers only"));}
