@@ -143,11 +143,21 @@ fn rollback_batch_error(
                 "safeToRetry":false
             }));
         } else if let Some(mut row) = progress[index].clone() {
-            row["status"] = serde_json::json!("rolled_back");
-            row["rolledBack"] = serde_json::json!(true);
-            row["safeToRetry"] = serde_json::json!(failed_operation.is_some());
-            if failed_operation.is_some() {
-                safe_to_retry.push(operation_ids[index].clone());
+            // A successful no-op is not rolled back and must not be offered
+            // as resumable work. Only edits that were actually staged can be
+            // retried after the enclosing transaction restores its checkpoint.
+            let retryable = failed_operation.is_some()
+                && matches!(row["status"].as_str(), Some("applied" | "validated"));
+            if row["status"] == "skipped" {
+                row["rolledBack"] = serde_json::json!(false);
+                row["safeToRetry"] = serde_json::json!(false);
+            } else {
+                row["status"] = serde_json::json!("rolled_back");
+                row["rolledBack"] = serde_json::json!(true);
+                row["safeToRetry"] = serde_json::json!(retryable);
+                if retryable {
+                    safe_to_retry.push(operation_ids[index].clone());
+                }
             }
             rows.push(row);
         } else {
@@ -163,7 +173,9 @@ fn rollback_batch_error(
         }
     }
 
-    let skipped = rows.iter().filter(|row| row["status"] == "already_applied").count();
+    let skipped = rows.iter().filter(|row| {
+        matches!(row["status"].as_str(), Some("skipped" | "already_applied"))
+    }).count();
     let can_retry = !safe_to_retry.is_empty();
     let report = serde_json::json!({
         "batchId":batch_id,
@@ -1900,6 +1912,213 @@ mod batch_retry_receipt_tests {
         assert_eq!(report["operations"][2]["status"], "not_attempted");
         assert_eq!(report["safeToRetryOperationIds"], serde_json::json!(["op-1", "op-3"]));
         assert_eq!(report["safeToRetry"], true);
+    }
+
+    #[test]
+    fn partial_failure_positions_report_only_safe_operations_for_resume() {
+        let ids = vec![
+            "op-1".to_owned(),
+            "op-2".to_owned(),
+            "op-3".to_owned(),
+            "op-4".to_owned(),
+        ];
+        let operations = vec![
+            serde_json::json!({"action":"text_edit"}),
+            serde_json::json!({"action":"bulk_audio"}),
+            serde_json::json!({"action":"native_commands"}),
+            serde_json::json!({"action":"overlay_add"}),
+        ];
+
+        for failed_at in 0..operations.len() {
+            let progress = (0..operations.len()).map(|index| {
+                (index < failed_at).then(|| serde_json::json!({
+                    "operationId":ids[index],
+                    "action":operations[index]["action"],
+                    "status":"applied",
+                    "report":{"changed":1,"requested":1}
+                }))
+            }).collect::<Vec<_>>();
+            let error = ApiError::new(ErrorCode::Refused, "simulated operation refusal");
+            let report_error = rollback_batch_error(
+                Some("batch-partial"),
+                &error,
+                Some(failed_at),
+                &ids,
+                &operations,
+                &[None, None, None, None],
+                &progress,
+                "revision-before",
+            );
+            let serialized = serde_json::to_value(report_error).unwrap();
+            let report = &serialized["data"]["batchReport"];
+
+            assert_eq!(report["status"], "rolled_back");
+            assert_eq!(report["changed"], 0);
+            assert_eq!(report["refused"], 1);
+            assert_eq!(report["operations"][failed_at]["status"], "refused");
+
+            let mut expected_retry = Vec::new();
+            for index in 0..operations.len() {
+                if index < failed_at {
+                    assert_eq!(report["operations"][index]["status"], "rolled_back");
+                    expected_retry.push(ids[index].clone());
+                } else if index > failed_at {
+                    assert_eq!(report["operations"][index]["status"], "not_attempted");
+                    expected_retry.push(ids[index].clone());
+                }
+            }
+            assert_eq!(
+                report["safeToRetryOperationIds"],
+                serde_json::to_value(expected_retry).unwrap()
+            );
+            assert_eq!(report["safeToRetry"], !report["safeToRetryOperationIds"].as_array().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn partial_failure_preserves_committed_receipts_and_does_not_retry_noops() {
+        let ids = vec![
+            "committed-op".to_owned(),
+            "staged-op".to_owned(),
+            "noop-op".to_owned(),
+            "failed-op".to_owned(),
+            "pending-op".to_owned(),
+        ];
+        let operations = vec![
+            serde_json::json!({"action":"text_edit"}),
+            serde_json::json!({"action":"bulk_audio"}),
+            serde_json::json!({"action":"bulk_effects"}),
+            serde_json::json!({"action":"native_commands"}),
+            serde_json::json!({"action":"overlay_add"}),
+        ];
+        let replayed = vec![
+            Some(serde_json::json!({
+                "candidateRevision":"revision-before",
+                "changed":1,
+                "report":{"changed":1,"requested":1}
+            })),
+            None, None, None, None
+        ];
+        let progress = vec![
+            None,
+            Some(serde_json::json!({
+                "operationId":"staged-op","action":"bulk_audio","status":"applied",
+                "report":{"changed":1,"requested":1}
+            })),
+            Some(serde_json::json!({
+                "operationId":"noop-op","action":"bulk_effects","status":"skipped",
+                "skipped":true,"report":{"changed":0,"requested":1}
+            })),
+            None,
+            None
+        ];
+        let error = ApiError::new(ErrorCode::Refused, "simulated middle failure");
+        let report_error = rollback_batch_error(
+            Some("batch-mixed"),
+            &error,
+            Some(3),
+            &ids,
+            &operations,
+            &replayed,
+            &progress,
+            "revision-before",
+        );
+        let serialized = serde_json::to_value(report_error).unwrap();
+        let report = &serialized["data"]["batchReport"];
+
+        assert_eq!(report["operations"][0]["status"], "already_applied");
+        assert_eq!(report["operations"][0]["safeToRetry"], false);
+        assert_eq!(report["operations"][1]["status"], "rolled_back");
+        assert_eq!(report["operations"][1]["safeToRetry"], true);
+        assert_eq!(report["operations"][2]["status"], "skipped");
+        assert_eq!(report["operations"][2]["rolledBack"], false);
+        assert_eq!(report["operations"][2]["safeToRetry"], false);
+        assert_eq!(report["operations"][3]["status"], "refused");
+        assert_eq!(report["operations"][4]["status"], "not_attempted");
+        assert_eq!(report["safeToRetryOperationIds"], serde_json::json!(["staged-op","pending-op"]));
+        assert_eq!(report["requested"], 5);
+        assert_eq!(report["changed"], 0);
+        assert_eq!(report["skipped"], 2);
+        assert_eq!(report["refused"], 1);
+        assert_eq!(report["safeToRetry"], true);
+    }
+
+    #[test]
+    fn post_staging_guard_failure_requires_replanning_not_blind_retry() {
+        let ids = vec!["op-1".to_owned(), "op-2".to_owned()];
+        let operations = vec![
+            serde_json::json!({"action":"text_edit"}),
+            serde_json::json!({"action":"bulk_audio"}),
+        ];
+        let progress = vec![
+            Some(serde_json::json!({"operationId":"op-1","action":"text_edit","status":"applied"})),
+            Some(serde_json::json!({"operationId":"op-2","action":"bulk_audio","status":"applied"})),
+        ];
+        let error = ApiError::new(ErrorCode::Refused, "candidate revision changed");
+        let report_error = rollback_batch_error(
+            Some("batch-guard"),
+            &error,
+            None,
+            &ids,
+            &operations,
+            &[None, None],
+            &progress,
+            "revision-before",
+        );
+        let serialized = serde_json::to_value(report_error).unwrap();
+        let report = &serialized["data"]["batchReport"];
+
+        assert_eq!(report["operations"][0]["status"], "rolled_back");
+        assert_eq!(report["operations"][1]["status"], "rolled_back");
+        assert_eq!(report["safeToRetryOperationIds"], serde_json::json!([]));
+        assert_eq!(report["safeToRetry"], false);
+        assert_eq!(report["committed"], false);
+        assert_eq!(report["autosaveScheduled"], false);
+    }
+
+    #[test]
+    fn editor_partial_failure_rolls_back_then_retry_commits_as_one_undo_step() {
+        use concat_project::{Command, Editor};
+        use serde_json::json;
+
+        let mut editor = Editor::new();
+        let initial = editor.project().clone();
+        editor.apply(Command::SetTimelineMagnetic { enabled: true }).unwrap();
+        let before_batch = editor.project().clone();
+        let checkpoint = editor.clone();
+
+        editor.apply(Command::AddTrack { bottom: false }).unwrap();
+        editor.apply(Command::AddTrack { bottom: false }).unwrap();
+        let failure = editor.apply(Command::SetCaptionPresetSettings {
+            settings: json!({
+                "captionVisibility":"hide",
+                "version":0,
+                "all":true,
+                "clipIds":[]
+            }),
+        });
+        assert!(failure.is_err());
+
+        assert!(!editor.finish_transaction(checkpoint, false));
+        assert_eq!(editor.project(), &before_batch);
+        assert!(editor.can_undo());
+
+        // A retry starts from the restored checkpoint. Both staged edits are
+        // committed together and one undo removes both, not one at a time.
+        let retry_checkpoint = editor.clone();
+        editor.apply(Command::AddTrack { bottom: false }).unwrap();
+        editor.apply(Command::AddTrack { bottom: false }).unwrap();
+        assert!(editor.finish_transaction(retry_checkpoint, true));
+        assert_eq!(
+            editor.project().active().tracks.len(),
+            before_batch.active().tracks.len() + 2
+        );
+
+        assert!(editor.undo());
+        assert_eq!(editor.project(), &before_batch);
+        assert!(editor.undo());
+        assert_eq!(editor.project(), &initial);
+        assert!(!editor.can_undo());
     }
 
     #[test]
