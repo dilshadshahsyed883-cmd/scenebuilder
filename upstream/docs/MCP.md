@@ -293,3 +293,8 @@ transcripts support timed analysis, not karaoke; no word timestamps are invented
 The native project marker is published last, after required sidecars are saved;
 sidecar failure aborts generation before source media archival. Existing duration
 policies, source JSON and media permissions are unchanged.
+
+
+### Mode-aware production capability registry
+
+One registry is built from the canonical production tool catalogue and each tool's actual input schema. It drives direct-mode refusal, Live/Headless batch-operation validation, `concat_version.mcp.capabilities`, `editing_capabilities`, the `x-scene-builder-capability` extension on each production tool schema, and the supported `preset_catalogue` family list. Capability entries expose direct modes separately from batch modes; for example, standalone bulk animation/transition/effects/adjustment/Canvas tools are Live-only, while their supported batch operations are available in Live and Headless through `batch_edit.operations`. Window mode is read-only for the production operations it actually exposes; the native preset catalogue and GUI-thread readiness snapshot require Live or Headless mode. Parameter constraints and units are summarized from the same schemas used for request validation. GPU profile compatibility, local preflight and a successful deployed GPU render are separate states; this registry never marks a GPU render verified.

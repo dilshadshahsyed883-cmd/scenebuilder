@@ -351,7 +351,7 @@ pub fn catalogue() -> Vec<Tool> {
             idempotent: true,
             action: Action::TimelineRead,
         },
-        Tool { name: "preset_catalogue", title: "Discover native production presets", description: "Find native animation, canvas, transition, effect, particle, caption, adjustment, typography, font, text-position, text-motion, text-highlight text-hierarchy, text-decoration, text-backdrop, sfx, overlay, overlay-asset, editing-template and project-style presets. overlay-asset rows include decoded dimensions, aspect ratio, alpha/transparency, colour type/bit depth, source/licence, local availability, live-preview support and a separate GPU-export verification status. includeSettings:true supplies executable style/transform/keyframes for native titles. Use family, query and pagination; requires the active project path.", read_only: true, destructive: false, idempotent: true, action: Action::Production("preset_catalogue") },
+        Tool { name: "preset_catalogue", title: "Discover native production presets", description: "Live or Headless only; Window mode does not expose the native production catalogue. Find native animation, canvas, transition, effect, particle, caption, adjustment, typography, font, text-position, text-motion, text-highlight text-hierarchy, text-decoration, text-backdrop, sfx, overlay, overlay-asset, editing-template and project-style presets. overlay-asset rows include decoded dimensions, aspect ratio, alpha/transparency, colour type/bit depth, source/licence, local availability, live-preview support and a separate GPU-export verification status. includeSettings:true supplies executable style/transform/keyframes for native titles. Use family, query and pagination; requires the active project path.", read_only: true, destructive: false, idempotent: true, action: Action::Production("preset_catalogue") },
         Tool { name: "gpu_zip_prepare", title: "Prepare offline GPU ZIP", description: "Windows desktop headless only. Save current revision and prepare a local GPU-ready ZIP named after the project folder beside that folder. Never upload, start GPU or overwrite. Requires confirm:true and expectedRevision. Poll gpu_zip_status.", read_only: false, destructive: false, idempotent: false, action: Action::Production("gpu_zip_prepare") },
         Tool { name: "gpu_zip_status", title: "Offline ZIP status", description: "Read progress, completion, verified ZIP path, bytes or error for the requested project in the current headless session.", read_only: true, destructive: false, idempotent: true, action: Action::Production("gpu_zip_status") },
         Tool { name: "gpu_zip_cancel", title: "Cancel offline ZIP", description: "Request cooperative cancellation of the active local ZIP job. Partial files are cleaned by the packer. No remote job is affected.", read_only: false, destructive: false, idempotent: false, action: Action::Production("gpu_zip_cancel") },
@@ -365,8 +365,8 @@ pub fn catalogue() -> Vec<Tool> {
         Tool { name: "narration_cancel", title: "Cancel narration job", description: "Live or desktop headless. Request cancellation of the active Groq transcription, without cancelling unrelated GPU rendering or other editor jobs.", read_only: false, destructive: false, idempotent: false, action: Action::Production("narration_cancel") },
         Tool { name: "project_summary", title: "Project overview", description: "Read compact project counts and paged clipGroups/overlayGroups using groupOffset/groupLimit and nextGroupOffset. Discover compound groupId, parentGroupId, recursive clipIds, parentStyle, parentCompositing, editability and absolute time bounds. Does not change GUI selection.", read_only: true, destructive: false, idempotent: true, action: Action::Production("project_summary") },
         Tool { name: "clips_select", title: "Select production clips", description: "Read paged clip IDs by kind, track, absolute time or compoundGroupId (includes nested descendants). Use kind:any for compound discovery and editableOnly:true for editable tracks. Audio, shape, layer, overlay and any are inspection-only filters; bulk picture targets are unchanged. selectedOnly is Live only. Does not change selection.", read_only: true, destructive: false, idempotent: true, action: Action::Production("clips_select") },
-        Tool { name: "editing_capabilities", title: "Discover universal editing contract", description: "Read-only versioned map of native editing tools, including compound parent geometry and retiming, parent/child command envelopes, named filters, masks, motion, keyframes, transitions and revision-bound execution. Not a deployed GPU compatibility report.", read_only: true, destructive: false, idempotent: true, action: Action::Production("editing_capabilities") },
-        Tool { name: "editor_readiness", title: "Inspect live editor readiness", description: "Read-only Live snapshot of playback, active drag and gesture, recording, modal dialogs, pending commits and C Builder Home. Returns specific recovery actions. Headless reports GUI state as unsupported. Snapshot can become stale; mutations recheck readiness on the GUI thread.", read_only: true, destructive: false, idempotent: true, action: Action::Production("editor_readiness") },
+        Tool { name: "editing_capabilities", title: "Discover universal editing contract", description: "Read-only versioned capability registry for the connected backend. Reports per-tool Live, Headless and Window availability, batch-only actions, target types, accepted modes, schema-derived parameters/units, revision and permission requirements, preview/export support, and GPU compatibility separately from actual verification.", read_only: true, destructive: false, idempotent: true, action: Action::Production("editing_capabilities") },
+        Tool { name: "editor_readiness", title: "Inspect live editor readiness", description: "Live or Headless only. Read-only snapshot of playback, active drag and gesture, recording, modal dialogs, pending commits and C Builder Home. Headless reports GUI state as unsupported; Window mode cannot access the GUI-thread readiness snapshot. Mutations recheck readiness on the GUI thread.", read_only: true, destructive: false, idempotent: true, action: Action::Production("editor_readiness") },
         Tool { name: "editing_quality", title: "Analyze timeline quality", description: "Read-only structural findings and adjacent repeated motion and transition records. No perceptual, face, audio-content or GPU analysis.", read_only: true, destructive: false, idempotent: true, action: Action::Production("editing_quality") },
         Tool { name: "text_placement_plan", title: "Plan protected-region title placement", description: "Read-only Live or Headless. Inspect actual frames with preview_frame first; supply normalized text bounds and protected rectangles for faces or important content across sampled frames. Ranks four corners and side positions; returns no recommendation if all overlap. No automatic face detection.", read_only: true, destructive: false, idempotent: true, action: Action::Production("text_placement_plan") },
         Tool { name: "narration_sync_plan", title: "Plan narration-synchronized animation and sound", description: "Live or headless. Read verified cue timestamps; choose intent-specific existing animation and sound presets, align SFX to cue start and animation to nearby clip edges; compile a revision-bound recipe. Prepare/import suggested sounds before replanning. Read-only.", read_only: true, destructive: false, idempotent: true, action: Action::Production("narration_sync_plan") },
@@ -733,6 +733,7 @@ pub struct Toolbox {
     schemas: Schemas,
     // Immutable, per-process catalogue shared by Live and Headless.
     listed: Vec<Value>,
+    capabilities: &'static crate::capabilities::Registry,
 }
 
 impl Toolbox {
@@ -749,8 +750,9 @@ impl Toolbox {
                 (tool, schema)
             })
             .collect();
-        let listed = Self::advertise(&tools);
-        Toolbox { tools, schemas, listed }
+        let capabilities = crate::capabilities::registry();
+        let listed = Self::advertise(&tools, capabilities);
+        Toolbox { tools, schemas, listed, capabilities }
     }
 
     /// `tools/list`'s complete list, independent of transport pagination.
@@ -758,17 +760,22 @@ impl Toolbox {
         self.listed.clone()
     }
 
-    fn advertise(tools: &[(Tool, Value)]) -> Vec<Value> {
+    fn advertise(tools: &[(Tool, Value)], capabilities: &crate::capabilities::Registry) -> Vec<Value> {
         tools.iter()
             .map(|(tool, schema)| {
                 // Keep the full internal schema for request validation.
                 // Production tools already have deliberately concise schemas;
                 // compact the generated legacy schemas only for discovery.
-                let discovery_schema = if matches!(&tool.action, Action::Production(_) | Action::Filesystem(_)) {
+                let mut discovery_schema = if matches!(&tool.action, Action::Production(_) | Action::Filesystem(_)) {
                     schema.clone()
                 } else {
                     crate::schema::compact(schema.clone())
                 };
+                if let Action::Production(name) = tool.action {
+                    if let Some(capability) = capabilities.schema_extension(name) {
+                        discovery_schema["x-scene-builder-capability"] = capability;
+                    }
+                }
                 // Keep small, simple schemas inline for older clients.
                 // Large schemas already use local references; sharing exact
                 // repeated nodes is lossless and never changes request handling.
@@ -901,6 +908,7 @@ impl Toolbox {
     /// Runs the tool `name`; `None` when there is no such tool.
     pub fn call(&self, name: &str, arguments: Value, context: Context<'_>) -> Option<Outcome> {
         let (tool, schema) = self.find(name)?;
+        let mode = context.backend.describe()["mode"].as_str().unwrap_or("unknown").to_owned();
         let arguments = match arguments {
             Value::Null => Value::Object(Map::new()),
             other => other,
@@ -914,6 +922,7 @@ impl Toolbox {
                 if matches!(tool.action, Action::Version) {
                     if let Some(mut value) = outcome.structured.take() {
                         value["mcp"]["discovery"] = self.discovery_report();
+                        value["mcp"]["capabilities"] = self.capabilities.summary(&mode);
                         outcome = Outcome::json(value);
                     }
                 }

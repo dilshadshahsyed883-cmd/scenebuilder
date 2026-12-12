@@ -1,0 +1,794 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! One mode-aware contract for production MCP tools.
+//!
+//! The registry is built from the same tool catalogue and input schemas that
+//! drive tools/list and request validation. It supplies mode policy, target
+//! scope, revision/permission requirements, parameter metadata and render
+//! verification state to every capability surface.
+
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
+use serde_json::{json, Map, Value};
+
+use crate::tools::{Action, Tool};
+
+const LIVE_HEADLESS: &[&str] = &["live", "headless"];
+const PROJECT_READ: &[&str] = &["live", "headless", "window"];
+const LIVE_ONLY: &[&str] = &["live"];
+const HEADLESS_ONLY: &[&str] = &["headless"];
+const NO_BATCH: &[&str] = &[];
+
+pub const BATCH_PRESET_ACTIONS: &[&str] = &[
+    "bulk_animation",
+    "bulk_transition",
+    "bulk_effects",
+    "bulk_canvas",
+    "bulk_adjustment",
+    "bulk_color",
+];
+
+pub const BATCH_ACTIONS: &[&str] = &[
+    "native_commands",
+    "visual_pacing",
+    "text_add",
+    "text_edit",
+    "text_remove",
+    "text_group",
+    "overlay_add",
+    "overlay_group",
+    "clip_group",
+    "adjustment_layer_add",
+    "sfx_add",
+    "bulk_color",
+    "bulk_adjustment",
+    "bulk_canvas",
+    "bulk_animation",
+    "bulk_transition",
+    "bulk_effects",
+];
+
+pub const CATALOGUE_FAMILIES: &[&str] = &[
+    "animation",
+    "canvas",
+    "transition",
+    "effect",
+    "particle",
+    "caption",
+    "adjustment",
+    "typography",
+    "font",
+    "text-position",
+    "text-motion",
+    "text-highlight",
+    "text-hierarchy",
+    "text-decoration",
+    "text-backdrop",
+    "sfx",
+    "overlay",
+    "overlay-asset",
+    "editing-template",
+    "project-style",
+];
+
+const PROJECT: &[&str] = &["project"];
+const PROJECT_COMPOUND: &[&str] = &["project", "compound"];
+const PRESET: &[&str] = &["preset", "asset"];
+const EDITOR: &[&str] = &["editor"];
+const CONTRACT: &[&str] = &["contract"];
+const ASSET: &[&str] = &["asset"];
+const IMAGE: &[&str] = &["image"];
+const IMAGE_VIDEO: &[&str] = &["image", "video"];
+const VISUAL_COMPOUND: &[&str] = &["image", "video", "compound"];
+const VISUAL_TYPES: &[&str] = &["image", "video", "text", "shape"];
+const AUDIO_TEXT: &[&str] = &["audio", "text"];
+const AUDIO_VIDEO: &[&str] = &["audio", "video"];
+const AUDIO_ASSET: &[&str] = &["audio", "asset"];
+const TEXT_VISUAL: &[&str] = &["text", "image", "video"];
+const OVERLAY_TYPES: &[&str] = &["image", "video", "text", "shape", "compound"];
+const ALL_CLIP_TYPES: &[&str] = &["image", "video", "text", "audio", "shape", "compound"];
+const PROJECT_MEDIA: &[&str] = &["project", "audio", "video"];
+
+#[derive(Clone, Copy)]
+struct Policy {
+    direct_modes: &'static [&'static str],
+    batch_modes: &'static [&'static str],
+    target_types: &'static [&'static str],
+    target_scope: &'static str,
+    preview_support: &'static str,
+    export_support: &'static str,
+    gpu_compatibility: &'static str,
+}
+
+macro_rules! policy {
+    ($modes:expr, $batch:expr, $targets:expr, $scope:expr, $preview:expr, $export:expr, $gpu:expr) => {
+        Policy {
+            direct_modes: $modes,
+            batch_modes: $batch,
+            target_types: $targets,
+            target_scope: $scope,
+            preview_support: $preview,
+            export_support: $export,
+            gpu_compatibility: $gpu,
+        }
+    };
+}
+
+fn policy(name: &str) -> Option<Policy> {
+    Some(match name {
+        "preset_catalogue" => policy!(
+            LIVE_HEADLESS, NO_BATCH, PRESET,
+            "Discover only the catalogue families listed in this contract; target eligibility remains operation-specific.",
+            "catalogue_metadata_only",
+            "not_applicable",
+            "per_preset_gpu_profile"
+        ),
+        "gpu_zip_prepare" | "gpu_zip_status" | "gpu_zip_cancel" => policy!(
+            HEADLESS_ONLY, NO_BATCH, PROJECT,
+            "Project package and offline GPU-preflight state; this is not a render operation.",
+            "offline_package_preflight_only",
+            "offline_gpu_package_not_render",
+            "preflight_only_not_render_verification"
+        ),
+        "narration_sections" | "narration_transcribe" | "narration_status"
+        | "narration_read" | "narration_normalization_preview" | "narration_import"
+        | "narration_export" | "narration_cancel" => policy!(
+            LIVE_HEADLESS, NO_BATCH, AUDIO_TEXT,
+            "Explicit narration source clip and its transcript/caption data; no implicit audio target selection.",
+            "transcript_or_job_state_only",
+            "local_narration_json_only",
+            "not_applicable"
+        ),
+        "project_summary" => policy!(
+            PROJECT_READ, NO_BATCH, PROJECT_COMPOUND,
+            "Project overview and paged compound-group metadata; does not change GUI selection.",
+            "structural_inspection_only",
+            "not_applicable",
+            "not_applicable"
+        ),
+        "clips_select" => policy!(
+            PROJECT_READ, NO_BATCH, ALL_CLIP_TYPES,
+            "Explicit kind, track, time or compound scope. selectedOnly is Live-only; audio, shape, layer and overlay filters are inspection scopes, not picture bulk targets.",
+            "structural_inspection_only",
+            "not_applicable",
+            "not_applicable"
+        ),
+        "editing_capabilities" => policy!(
+            PROJECT_READ, NO_BATCH, CONTRACT,
+            "Reports the registered tool contract for the connected backend mode.",
+            "contract_metadata_only",
+            "not_applicable",
+            "not_applicable"
+        ),
+        "editor_readiness" => policy!(
+            LIVE_HEADLESS, NO_BATCH, EDITOR,
+            "Live reports GUI-thread readiness; Headless reports that GUI readiness is unsupported.",
+            "gui_state_snapshot_only",
+            "not_applicable",
+            "not_applicable"
+        ),
+        "editing_quality" => policy!(
+            PROJECT_READ, NO_BATCH, PROJECT,
+            "Structural timeline findings only; no perceptual, face, audio-content or GPU analysis.",
+            "structural_inspection_only",
+            "not_applicable",
+            "not_applicable"
+        ),
+        "text_placement_plan" => policy!(
+            PROJECT_READ, NO_BATCH, TEXT_VISUAL,
+            "Requires caller-supplied normalized text bounds and protected frame regions; it does not detect faces or render frames.",
+            "requires_caller_supplied_preview_samples",
+            "not_applicable",
+            "not_applicable"
+        ),
+        "narration_sync_plan" => policy!(
+            LIVE_HEADLESS, NO_BATCH, AUDIO_VIDEO,
+            "Read-only plan from verified narration cues and explicit visual/SFX scopes.",
+            "plan_only_use_preview_frame_after_apply",
+            "not_applicable",
+            "per_operation_profile_not_verified"
+        ),
+        "recipe_plan" => policy!(
+            LIVE_HEADLESS, NO_BATCH, ALL_CLIP_TYPES,
+            "Compiles explicit operations into a revision-bound batch; does not execute the recipe.",
+            "plan_only_use_preview_frame_after_apply",
+            "not_applicable",
+            "per_operation_profile_not_verified"
+        ),
+        "timeline_validate" => policy!(
+            PROJECT_READ, NO_BATCH, PROJECT,
+            "Structural validation of the selected project timeline.",
+            "structural_inspection_only",
+            "not_applicable",
+            "not_applicable"
+        ),
+        "batch_edit" => policy!(
+            LIVE_HEADLESS, NO_BATCH, ALL_CLIP_TYPES,
+            "Explicit scoped operations only. Each operation has its own target-kind and compound-boundary rules.",
+            "preview_frame_or_preview_frames_after_commit",
+            "native_project_export_pipeline",
+            "operation_and_preset_specific_not_verified"
+        ),
+        "smart_template_library" => policy!(
+            LIVE_HEADLESS, NO_BATCH, PROJECT,
+            "Persistent template library; project edits require the declared revision and explicit confirmation.",
+            "template_metadata_only",
+            "not_applicable",
+            "not_applicable"
+        ),
+        "caption_preset_library" => policy!(
+            LIVE_HEADLESS, NO_BATCH, &["text"],
+            "Explicit authored caption clip IDs or sourceClipId; generated captions and locked/hidden targets are protected.",
+            "preview_frame_after_apply",
+            "native_project_export_pipeline",
+            "caption_preset_profile_not_verified"
+        ),
+        "overlay_preset_library" => policy!(
+            LIVE_HEADLESS, NO_BATCH, OVERLAY_TYPES,
+            "Explicit native overlay group or authored text composition; does not flatten the composition.",
+            "preview_frame_after_apply",
+            "native_project_export_pipeline",
+            "overlay_renderer_path_not_certified"
+        ),
+        "overlay_gradient_edit" => policy!(
+            LIVE_HEADLESS, NO_BATCH, IMAGE,
+            "One exact editable overlay image clip; preserves timing, grouping, transforms and animation.",
+            "preview_frame_after_apply",
+            "native_project_export_pipeline",
+            "not_applicable"
+        ),
+        "overlay_asset_prepare" => policy!(
+            LIVE_HEADLESS, NO_BATCH, ASSET,
+            "Prepares a local project asset; it does not insert the asset into the timeline.",
+            "asset_preview_after_media_import",
+            "not_applicable",
+            "not_applicable"
+        ),
+        "sfx_library" => policy!(
+            LIVE_HEADLESS, NO_BATCH, AUDIO_ASSET,
+            "Local SFX library asset/favourite operations; timeline placement is a separate batch_edit operation.",
+            "audio_asset_inspection_only",
+            "local_audio_asset_only",
+            "not_applicable"
+        ),
+        "bulk_animation" => policy!(
+            LIVE_ONLY, LIVE_HEADLESS, VISUAL_COMPOUND,
+            "Direct calls are Live-only. Headless supports this action only inside batch_edit.operations; picture targets and compound scopes remain explicit.",
+            "preview_frame_after_apply",
+            "native_project_export_pipeline",
+            "animation_preset_profile_not_verified"
+        ),
+        "bulk_transition" => policy!(
+            LIVE_ONLY, LIVE_HEADLESS, VISUAL_COMPOUND,
+            "Direct calls are Live-only. Headless supports this action only inside batch_edit.operations; incoming-cut and parent-boundary rules apply.",
+            "preview_frame_after_apply",
+            "native_project_export_pipeline",
+            "transition_preset_profile_not_verified"
+        ),
+        "bulk_effects" => policy!(
+            LIVE_ONLY, LIVE_HEADLESS, VISUAL_COMPOUND,
+            "Direct calls are Live-only. Headless supports this action only inside batch_edit.operations; authored effect keys and unsupported parameters remain protected.",
+            "preview_frame_after_apply",
+            "native_project_export_pipeline",
+            "effect_preset_profile_not_verified"
+        ),
+        "bulk_adjustment" => policy!(
+            LIVE_ONLY, LIVE_HEADLESS, VISUAL_COMPOUND,
+            "Direct calls are Live-only. Headless supports this action only inside batch_edit.operations; fit/fill and media-dimension guards apply.",
+            "preview_frame_after_apply",
+            "native_project_export_pipeline",
+            "renderer_feature_profile_not_verified"
+        ),
+        "bulk_canvas" => policy!(
+            LIVE_ONLY, LIVE_HEADLESS, IMAGE_VIDEO,
+            "Direct calls are Live-only. Headless supports this action only inside batch_edit.operations; adaptive Canvas and authored-conflict restrictions still apply.",
+            "preview_frame_after_apply",
+            "native_project_export_pipeline",
+            "canvas_preset_profile_not_verified"
+        ),
+        "caption_configure" => policy!(
+            LIVE_HEADLESS, NO_BATCH, &["text"],
+            "Explicit caption IDs/configuration; Headless requires the current expectedRevision.",
+            "preview_frame_after_apply",
+            "native_project_export_pipeline",
+            "caption_preset_profile_not_verified"
+        ),
+        "project_home_list" | "project_home_open" | "project_home_create" => policy!(
+            LIVE_ONLY, NO_BATCH, PROJECT,
+            "Live GUI Home workflow; project cards and configured creation location only.",
+            "not_applicable",
+            "project_creation_or_open_not_render",
+            "not_applicable"
+        ),
+        "c_builder_headless_inspect" | "c_builder_headless_generate" => policy!(
+            HEADLESS_ONLY, NO_BATCH, PROJECT_MEDIA,
+            "Shared-folder C Builder workflow in desktop Headless mode; generated project creation is not a video render.",
+            "native_plan_or_project_status_only",
+            "generated_project_not_render",
+            "not_applicable"
+        ),
+        "c_builder_status" | "c_builder_plan" | "c_builder_preview" | "c_builder_execute"
+        | "c_builder_cancel" | "c_builder_retry_used" | "c_builder_open_generated" => policy!(
+            LIVE_ONLY, NO_BATCH, PROJECT_MEDIA,
+            "Live C Builder Home workflow; requires the appropriate Home state and revision/confirmation for mutations.",
+            "native_shot_plan_preview_not_rendered_frame",
+            "generated_project_not_render",
+            "not_applicable"
+        ),
+        "compositing_inspect" => policy!(
+            PROJECT_READ, NO_BATCH, VISUAL_TYPES,
+            "One selected visual clip at one timeline instant or bounded range; pixel verification still requires preview_frame.",
+            "analysis_only_preview_frame_required_for_pixels",
+            "not_applicable",
+            "preview_renderer_path_not_certified"
+        ),
+        "framing_plan" => policy!(
+            PROJECT_READ, NO_BATCH, IMAGE_VIDEO,
+            "Pure geometry calculation from source/canvas dimensions and explicit fit/fill parameters.",
+            "calculation_only",
+            "not_applicable",
+            "not_applicable"
+        ),
+        "mask_geometry" => policy!(
+            PROJECT_READ, NO_BATCH, IMAGE_VIDEO,
+            "Pure geometry calculation from decoded source/canvas dimensions and the composed transform.",
+            "calculation_only",
+            "not_applicable",
+            "not_applicable"
+        ),
+        _ => return None,
+    })
+}
+
+#[derive(Clone)]
+struct Entry {
+    name: &'static str,
+    title: &'static str,
+    read_only: bool,
+    destructive: bool,
+    idempotent: bool,
+    policy: Policy,
+    schema: Value,
+}
+
+impl Entry {
+    fn supported_directly(&self, mode: &str) -> bool {
+        self.policy.direct_modes.contains(&mode)
+    }
+
+    fn revision_requirements(&self) -> Value {
+        let properties = self.schema.get("properties").and_then(Value::as_object);
+        let required: Vec<&str> = self.schema["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let status = |field: &str| -> &'static str {
+            if !properties.is_some_and(|items| items.contains_key(field)) {
+                "not_present"
+            } else if required.contains(&field) {
+                "required"
+            } else {
+                "conditional"
+            }
+        };
+        let confirmation_fields: Vec<&str> = [
+            "confirm",
+            "confirmUpload",
+            "confirmImport",
+            "confirmExport",
+            "confirmArchiveUsed",
+        ]
+        .into_iter()
+        .filter(|field| properties.is_some_and(|items| items.contains_key(*field)))
+        .collect();
+        json!({
+            "expectedRevision": status("expectedRevision"),
+            "expectedCandidateRevision": status("expectedCandidateRevision"),
+            "confirmationFields": confirmation_fields
+        })
+    }
+
+    fn accepted_modes(&self) -> Value {
+        let mode = &self.schema["properties"]["mode"];
+        if let Some(values) = mode.get("enum") {
+            values.clone()
+        } else if let Some(value) = mode.get("const") {
+            json!([value])
+        } else {
+            json!([])
+        }
+    }
+
+    fn parameter_contract(&self) -> Value {
+        let required: Vec<&str> = self.schema["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let parameters: Vec<Value> = self.schema["properties"]
+            .as_object()
+            .into_iter()
+            .flat_map(|properties| properties.iter())
+            .map(|(name, rule)| {
+                let mut item = compact_rule(rule, 0);
+                item["name"] = json!(name);
+                item["required"] = json!(required.contains(&name.as_str()));
+                item
+            })
+            .collect();
+        json!({
+            "required": required,
+            "acceptedModes": self.accepted_modes(),
+            "parameters": parameters
+        })
+    }
+
+    fn report(&self, mode: &str) -> Value {
+        let revision = self.revision_requirements();
+        let parameters = self.parameter_contract();
+        let gpu_verification = if self.policy.gpu_compatibility == "not_applicable" {
+            "not_applicable"
+        } else {
+            "not_verified"
+        };
+        json!({
+            "name": self.name,
+            "title": self.title,
+            "supported": self.supported_directly(mode),
+            "directModes": self.policy.direct_modes,
+            "batchModes": self.policy.batch_modes,
+            "targetTypes": self.policy.target_types,
+            "targetScope": self.policy.target_scope,
+            "readOnly": self.read_only,
+            "destructive": self.destructive,
+            "idempotent": self.idempotent,
+            "revisionRequirements": revision,
+            "permissionRequirements": {
+                "projectAccess": if self.read_only { "read_only" } else { "write" },
+                "liveEditGrantRequiredForMutation": !self.read_only && self.policy.direct_modes.contains(&"live"),
+                "explicitConfirmationFields": revision["confirmationFields"]
+            },
+            "acceptedModes": self.accepted_modes(),
+            "batchOperationModes": if self.name == "batch_edit" {
+                collect_batch_operation_modes(&self.schema)
+            } else {
+                json!({})
+            },
+            "parameters": parameters["parameters"],
+            "previewSupport": self.policy.preview_support,
+            "exportSupport": self.policy.export_support,
+            "gpuCompatibility": self.policy.gpu_compatibility,
+            "gpuVerification": gpu_verification,
+            "gpuVerified": false
+        })
+    }
+
+    fn schema_extension(&self) -> Value {
+        json!({
+            "registryVersion": 1,
+            "directModes": self.policy.direct_modes,
+            "batchModes": self.policy.batch_modes,
+            "targetTypes": self.policy.target_types,
+            "targetScope": self.policy.target_scope,
+            "readOnly": self.read_only,
+            "destructive": self.destructive,
+            "revisionRequirements": self.revision_requirements(),
+            "acceptedModes": self.accepted_modes(),
+            "previewSupport": self.policy.preview_support,
+            "exportSupport": self.policy.export_support,
+            "gpuCompatibility": self.policy.gpu_compatibility,
+            "gpuVerification": if self.policy.gpu_compatibility == "not_applicable" { "not_applicable" } else { "not_verified" },
+            "gpuVerified": false
+        })
+    }
+}
+
+fn compact_rule(rule: &Value, depth: usize) -> Value {
+    let mut result = Map::new();
+    for key in [
+        "type",
+        "enum",
+        "const",
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "minLength",
+        "maxLength",
+        "minItems",
+        "maxItems",
+        "default",
+        "unit",
+        "description",
+        "pattern",
+    ] {
+        if let Some(value) = rule.get(key) {
+            result.insert(key.to_owned(), value.clone());
+        }
+    }
+    if depth < 2 {
+        if let Some(properties) = rule.get("properties").and_then(Value::as_object) {
+            let nested = properties
+                .iter()
+                .map(|(name, child)| (name.clone(), compact_rule(child, depth + 1)))
+                .collect::<Map<String, Value>>();
+            result.insert("properties".to_owned(), Value::Object(nested));
+        }
+        if let Some(items) = rule.get("items") {
+            result.insert("items".to_owned(), compact_rule(items, depth + 1));
+        }
+        for key in ["oneOf", "anyOf", "allOf"] {
+            if let Some(choices) = rule.get(key).and_then(Value::as_array) {
+                result.insert(
+                    key.to_owned(),
+                    Value::Array(choices.iter().map(|child| compact_rule(child, depth + 1)).collect()),
+                );
+            }
+        }
+    }
+    Value::Object(result)
+}
+
+fn collect_batch_operation_modes(schema: &Value) -> Value {
+    fn walk(node: &Value, modes: &mut Map<String, Value>) {
+        if let Some(action) = node.pointer("/properties/action/const").and_then(Value::as_str) {
+            if let Some(values) = node.pointer("/properties/mode/enum") {
+                modes.insert(action.to_owned(), values.clone());
+            }
+        }
+        if let Some(properties) = node.get("properties").and_then(Value::as_object) {
+            for value in properties.values() {
+                walk(value, modes);
+            }
+        }
+        if let Some(items) = node.get("items") {
+            walk(items, modes);
+        }
+        for key in ["oneOf", "anyOf", "allOf"] {
+            if let Some(values) = node.get(key).and_then(Value::as_array) {
+                for value in values {
+                    walk(value, modes);
+                }
+            }
+        }
+    }
+    let mut modes = Map::new();
+    walk(schema, &mut modes);
+    Value::Object(modes)
+}
+
+pub struct Registry {
+    entries: Vec<Entry>,
+}
+
+impl Registry {
+    fn build() -> Registry {
+        let mut entries = Vec::new();
+        let mut names = HashSet::new();
+        for tool in crate::tools::catalogue() {
+            if let Action::Production(name) = tool.action {
+                let capability = policy(name)
+                    .unwrap_or_else(|| panic!("production tool {name} has no capability policy"));
+                assert!(names.insert(name), "duplicate production capability for {name}");
+                entries.push(Entry {
+                    name,
+                    title: tool.title,
+                    read_only: tool.read_only,
+                    destructive: tool.destructive,
+                    idempotent: tool.idempotent,
+                    policy: capability,
+                    schema: crate::production::schema(name),
+                });
+            }
+        }
+        Registry { entries }
+    }
+
+    fn entry(&self, name: &str) -> Option<&Entry> {
+        self.entries.iter().find(|entry| entry.name == name)
+    }
+
+    pub fn summary(&self, mode: &str) -> Value {
+        let available: Vec<&str> = self.entries
+            .iter()
+            .filter(|entry| entry.supported_directly(mode))
+            .map(|entry| entry.name)
+            .collect();
+        json!({
+            "registryVersion": 1,
+            "contractVersion": 2,
+            "mode": mode,
+            "toolCount": self.entries.len(),
+            "availableToolCount": available.len(),
+            "availableTools": available,
+            "batchActions": supported_batch_actions(mode),
+            "catalogueFamilies": catalogue_families_for_mode(mode),
+            "gpu": {
+                "compatibility": "preset_and_renderer_feature_specific",
+                "verification": "not_verified",
+                "gpuVerified": false,
+                "note": "A profile/preflight capability is not evidence of a successful deployed GPU render."
+            }
+        })
+    }
+
+    pub fn report(&self, mode: &str) -> Value {
+        let mut result = self.summary(mode).as_object().cloned().unwrap_or_default();
+        result.insert(
+            "tools".to_owned(),
+            json!(self.entries.iter().map(|entry| entry.report(mode)).collect::<Vec<_>>()),
+        );
+        Value::Object(result)
+    }
+
+    pub fn schema_extension(&self, name: &str) -> Option<Value> {
+        self.entry(name).map(Entry::schema_extension)
+    }
+}
+
+pub fn registry() -> &'static Registry {
+    static REGISTRY: OnceLock<Registry> = OnceLock::new();
+    REGISTRY.get_or_init(Registry::build)
+}
+
+/// Read-only metadata comes from the canonical tool catalogue, not a second
+/// manually maintained name list in the production request builder.
+pub fn is_read_only(name: &str) -> bool {
+    crate::tools::catalogue().iter().any(|tool| {
+        matches!(tool.action, Action::Production(action) if action == name) && tool.read_only
+    })
+}
+
+pub fn mode_refusal(name: &str, mode: &str) -> Option<String> {
+    let Some(entry) = registry().entry(name) else {
+        return Some(format!("Production tool {name} has no registered capability; refusing an unclassified execution path."));
+    };
+    if entry.supported_directly(mode) {
+        return None;
+    }
+    if entry.policy.batch_modes.contains(&mode) {
+        return Some(format!(
+            "{name} is not available as a standalone tool in {mode} mode. Put the operation inside batch_edit.operations; Headless commits require expectedRevision, a dry run and expectedCandidateRevision."
+        ));
+    }
+    let supported = entry.policy.direct_modes.join(", ");
+    let detail = match (name, mode) {
+        ("preset_catalogue", "window") =>
+            "Window mode does not expose the native preset catalogue; use Live or Headless MCP.",
+        ("editor_readiness", "window") =>
+            "Window mode cannot access the GUI-thread readiness snapshot; use explicit Live MCP.",
+        ("recipe_plan", "window") =>
+            "Recipe planning requires Live or Headless MCP.",
+        _ => "The connected backend does not expose this execution path.",
+    };
+    Some(format!(
+        "{name} is unavailable in {mode} mode. {detail} Supported direct modes: {supported}."
+    ))
+}
+
+pub fn supports_batch_action(action: &str, mode: &str) -> bool {
+    BATCH_ACTIONS.contains(&action) && LIVE_HEADLESS.contains(&mode)
+}
+
+pub fn supported_batch_actions(mode: &str) -> Vec<&'static str> {
+    if LIVE_HEADLESS.contains(&mode) {
+        BATCH_ACTIONS.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+pub fn supports_catalogue_family(mode: &str, family: &str) -> bool {
+    LIVE_HEADLESS.contains(&mode) && CATALOGUE_FAMILIES.contains(&family)
+}
+
+pub fn catalogue_families_for_mode(mode: &str) -> Vec<&'static str> {
+    if LIVE_HEADLESS.contains(&mode) {
+        CATALOGUE_FAMILIES.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+pub fn catalogue_family_report(mode: &str, family: &str) -> Value {
+    let profile_based = matches!(
+        family,
+        "animation" | "canvas" | "transition" | "effect" | "particle" | "caption" | "adjustment"
+    );
+    json!({
+        "family": family,
+        "supported": supports_catalogue_family(mode, family),
+        "supportedModes": LIVE_HEADLESS,
+        "previewSupport": "catalogue_metadata_only",
+        "exportSupport": "not_applicable",
+        "gpuCompatibility": if profile_based { "per_entry_gpu_profile" } else { "not_applicable" },
+        "gpuVerification": if profile_based { "not_verified" } else { "not_applicable" },
+        "gpuVerified": false
+    })
+}
+
+pub fn decorate_editing_capabilities(out: &mut Value, mode: &str) {
+    let report = registry().report(mode);
+    let available = report["availableTools"].clone();
+    let batch_actions = json!(supported_batch_actions(mode));
+    out["contractVersion"] = json!(2);
+    out["backend"] = json!(mode);
+    out["mode"] = json!(mode);
+    out["headless"] = json!(mode == "headless");
+    out["guiSelection"] = json!(mode == "live");
+    out["toolCapabilities"] = report["tools"].clone();
+    out["availableTools"] = available.clone();
+    out["supportedDirectTools"] = available;
+    out["supportedBatchActions"] = batch_actions.clone();
+    out["supportedBatchOperations"] = batch_actions.clone();
+    out["catalogueFamilies"] = json!(catalogue_families_for_mode(mode));
+    out["batchExecution"] = json!({
+        "tool": "batch_edit",
+        "supportedModes": LIVE_HEADLESS,
+        "actions": supported_batch_actions(mode),
+        "expectedRevision": "required for stable IDs and every Headless batch",
+        "headlessCommit": "dryRun followed by expectedCandidateRevision",
+        "liveUndo": "one undo step for a successful batch"
+    });
+    out["gpu"] = report["gpu"].clone();
+    out["gpuVerification"] = json!("not_verified");
+    out["gpuVerified"] = json!(false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_production_tool_has_one_capability_policy() {
+        let mut seen = HashSet::new();
+        for tool in crate::tools::catalogue() {
+            if let Action::Production(name) = tool.action {
+                assert!(policy(name).is_some(), "missing capability policy for {name}");
+                assert!(seen.insert(name), "duplicate production tool {name}");
+            }
+        }
+        assert_eq!(registry().entries.len(), seen.len());
+    }
+
+    #[test]
+    fn headless_bulk_actions_are_batch_only_when_not_directly_supported() {
+        for action in ["bulk_animation", "bulk_transition", "bulk_effects", "bulk_adjustment", "bulk_canvas"] {
+            assert!(!registry().entry(action).unwrap().supported_directly("headless"));
+            assert!(supports_batch_action(action, "headless"));
+            assert!(mode_refusal(action, "headless").unwrap().contains("batch_edit.operations"));
+        }
+    }
+
+    #[test]
+    fn window_mode_does_not_advertise_unavailable_native_inspection_paths() {
+        assert!(!registry().entry("preset_catalogue").unwrap().supported_directly("window"));
+        assert!(!registry().entry("editor_readiness").unwrap().supported_directly("window"));
+        assert!(mode_refusal("preset_catalogue", "window").is_some());
+        assert!(mode_refusal("editor_readiness", "window").is_some());
+    }
+
+    #[test]
+    fn gpu_profile_compatibility_never_claims_a_verified_render() {
+        let report = registry().report("live");
+        for tool in report["tools"].as_array().into_iter().flatten() {
+            assert_eq!(tool["gpuVerified"], false);
+            if tool["gpuCompatibility"] != "not_applicable" {
+                assert_eq!(tool["gpuVerification"], "not_verified");
+            }
+        }
+    }
+
+    #[test]
+    fn batch_schema_modes_and_parameter_units_are_exposed_from_the_schema() {
+        let transition = registry().entry("bulk_transition").unwrap().report("live");
+        assert!(transition["acceptedModes"].as_array().is_some_and(|modes| modes.contains(&json!("apply"))));
+        let intensity = transition["parameters"].as_array().into_iter().flatten()
+            .find(|parameter| parameter["name"] == "intensity").unwrap();
+        assert_eq!(intensity["minimum"], 0);
+        assert_eq!(intensity["maximum"], 1);
+    }
+}
