@@ -815,6 +815,45 @@ pub(crate) fn live_request(
             }
             let item = summary.to_new_media();
             let digest = concat_host::media::sha256_file(&canonical).map_err(ApiError::failed)?;
+            let snapshot = live_request(Request::ProjectGet { path: path.clone() }, grant.clone())?;
+            check_live_generation(initial_grant, grant.load(Ordering::Acquire))?;
+            let view = match &snapshot {
+                Reply::View(view) => view.as_ref(),
+                _ => return Err(ApiError::failed("Could not inspect the project before HyperFrames import")),
+            };
+            let project_value = serde_json::to_value(&view.project)
+                .map_err(|error| ApiError::failed(format!("Could not inspect existing HyperFrames media: {error}")))?;
+            let current_revision = concat_mcp::production::revision(&project_value);
+            if current_revision != expected_revision {
+                return Err(ApiError::new(
+                    ErrorCode::Refused,
+                    format!("The Scene Builder project changed before HyperFrames import. Expected revision {expected_revision}, current revision {current_revision}. Read the project again before retrying."),
+                ));
+            }
+            if let Some(existing) = view.project.media.iter().find(|existing| {
+                std::path::Path::new(&existing.path).canonicalize().ok().as_deref() == Some(canonical.as_path())
+            }) {
+                if existing.path != canonical_text {
+                    return Err(ApiError::new(
+                        ErrorCode::Refused,
+                        "This HyperFrames render is already referenced through a different media path; refusing a duplicate import.",
+                    ));
+                }
+                if existing.kind != concat_project::model::MediaKind::Video {
+                    return Err(ApiError::new(
+                        ErrorCode::Refused,
+                        "The existing media item for this HyperFrames render is not a video.",
+                    ));
+                }
+                if let Some(existing_provenance) = existing.provenance.as_ref() {
+                    if !existing_provenance.recorded.content_sha256.eq_ignore_ascii_case(&digest) {
+                        return Err(ApiError::new(
+                            ErrorCode::Refused,
+                            "The file at this HyperFrames render path no longer matches the media item's recorded SHA-256; refusing to reuse it.",
+                        ));
+                    }
+                }
+            }
             let provenance = concat_host::media::make_provenance(&canonical, &digest, None).map_err(ApiError::failed)?;
             prepared_hyperframes = Some(concat_project::Command::AddMediaWithProvenance { item, provenance });
             Request::HyperFramesImport {

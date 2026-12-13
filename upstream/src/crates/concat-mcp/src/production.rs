@@ -3,6 +3,8 @@ use crate::backend::Backend;
 use concat_api::{ApiError, ErrorCode, Request};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
+#[path = "hyperframes_render_lifecycle.rs"]
+mod hyperframes_render_lifecycle;
 #[path = "overlay_library.rs"]
 pub mod overlay_library;
 #[path = "smart_templates.rs"]
@@ -3485,6 +3487,11 @@ pub fn run(name: &str, args: Value, backend: &mut dyn Backend) -> Result<Value, 
         let contract = schema(name);
         crate::schema::check(&contract, &args, &contract, name).map_err(ApiError::invalid)?;
         return mask_geometry(&args);
+    }
+    if mode == "live" && hyperframes_render_lifecycle::handles(name) {
+        let contract = crate::hyperframes::schema(name);
+        crate::schema::check(&contract, &args, &contract, name).map_err(ApiError::invalid)?;
+        return hyperframes_render_lifecycle::run(name, args, backend);
     }
     if crate::hyperframes::is_action(name) {
         let contract = crate::hyperframes::schema(name);
