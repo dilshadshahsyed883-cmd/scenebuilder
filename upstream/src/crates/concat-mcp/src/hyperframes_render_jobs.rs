@@ -622,14 +622,16 @@ fn capture_frame(
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            if let Some(frame) = capture.last_frame.as_ref() { return Ok(frame.clone()); }
-            return Err(failed("HyperFrames monitor frame capture timed out"));
+            return Err(failed(
+                "HyperFrames monitor frame capture timed out; the previous monitor frame was retained",
+            ));
         }
         let line = match capture.responses.recv_timeout(remaining) {
             Ok(line) => line,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                if let Some(frame) = capture.last_frame.as_ref() { return Ok(frame.clone()); }
-                return Err(failed("HyperFrames monitor frame capture timed out"));
+                return Err(failed(
+                    "HyperFrames monitor frame capture timed out; the previous monitor frame was retained",
+                ));
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(failed("HyperFrames monitor browser disconnected")),
         };
