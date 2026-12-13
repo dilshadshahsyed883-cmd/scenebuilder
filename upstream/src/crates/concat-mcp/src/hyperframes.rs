@@ -1342,6 +1342,126 @@ fn add_item(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     }))
 }
 
+fn record_composition_binding(
+    workspace: &Path,
+    timeline: &Value,
+    composition_id: &str,
+    source: &str,
+    track_index: u32,
+    composition_duration: f64,
+    default_start: f64,
+    binding: Option<&Value>,
+    replace_existing: bool,
+) -> Result<Value, ApiError> {
+    let timeline_id = timeline.get("id").and_then(Value::as_str)
+        .ok_or_else(|| failed("The active Scene Builder timeline has no stable ID"))?;
+    let number = |name: &str, fallback: f64| {
+        binding.and_then(|value| value.get(name)).and_then(Value::as_f64).unwrap_or(fallback)
+    };
+    let start = number("start", default_start);
+    let duration = number("duration", composition_duration);
+    let source_offset = number("sourceOffset", 0.0);
+    let speed = number("speed", 1.0);
+    let opacity = number("opacity", 1.0);
+    let scale = number("scale", 1.0);
+    let offset_x = number("offsetX", 0.0);
+    let offset_y = number("offsetY", 0.0);
+    let rotation = number("rotation", 0.0);
+    let flip_h = binding.and_then(|value| value.get("flipH")).and_then(Value::as_bool).unwrap_or(false);
+    let flip_v = binding.and_then(|value| value.get("flipV")).and_then(Value::as_bool).unwrap_or(false);
+    let alpha = binding.and_then(|value| value.get("alpha")).and_then(Value::as_bool).unwrap_or(true);
+    let blend = binding.and_then(|value| value.get("blend")).and_then(Value::as_str).unwrap_or("normal");
+    let target_track = binding.and_then(|value| value.get("trackId")).and_then(Value::as_str);
+
+    if !start.is_finite() || start < 0.0 || !duration.is_finite() || duration <= 0.0
+        || !source_offset.is_finite() || source_offset < 0.0
+        || !speed.is_finite() || !(0.1..=4.0).contains(&speed)
+        || !opacity.is_finite() || !(0.0..=1.0).contains(&opacity)
+        || !scale.is_finite() || !(0.01..=10.0).contains(&scale)
+        || !offset_x.is_finite() || !(-2.0..=2.0).contains(&offset_x)
+        || !offset_y.is_finite() || !(-2.0..=2.0).contains(&offset_y)
+        || !rotation.is_finite() || !(-360.0..=360.0).contains(&rotation)
+    {
+        return Err(invalid("Invalid HyperFrames native timeline binding values"));
+    }
+    if source_offset + duration * speed > composition_duration + 1e-6 {
+        return Err(invalid("sourceOffset + timeline duration × speed exceeds the HyperFrames composition duration"));
+    }
+    if !matches!(blend, "normal" | "multiply" | "screen" | "add" | "lighten" | "darken") {
+        return Err(invalid("Unsupported HyperFrames native blend mode"));
+    }
+    if let Some(track_id) = target_track {
+        let tracks = timeline.get("tracks").and_then(Value::as_array)
+            .ok_or_else(|| failed("The active timeline has no readable tracks"))?;
+        let track = tracks.iter().find(|track| track.get("id").and_then(Value::as_str) == Some(track_id))
+            .ok_or_else(|| invalid(format!("Unknown native timeline trackId {track_id:?}")))?;
+        if track.get("visible").and_then(Value::as_bool) == Some(false)
+            || track.get("locked").and_then(Value::as_bool) == Some(true)
+        {
+            return Err(refused("HyperFrames overlay target track must be visible and unlocked"));
+        }
+    }
+
+    let manifest_path = workspace.join("scene-builder-bindings.json");
+    if manifest_path.is_symlink() {
+        return Err(refused("Refusing to replace a symlinked HyperFrames binding manifest"));
+    }
+    let mut manifest = if manifest_path.is_file() {
+        let source = fs::read_to_string(&manifest_path)
+            .map_err(|error| failed(format!("Could not read HyperFrames binding manifest: {error}")))?;
+        let value: Value = serde_json::from_str(&source)
+            .map_err(|error| failed(format!("Invalid HyperFrames binding manifest: {error}")))?;
+        if value.get("schemaVersion").and_then(Value::as_u64) != Some(1)
+            || !value.get("bindings").is_some_and(Value::is_array)
+        {
+            return Err(refused("Unsupported HyperFrames binding manifest schema"));
+        }
+        value
+    } else {
+        json!({"schemaVersion":1,"engine":"HyperFrames","bindings":[]})
+    };
+    let bindings = manifest.get_mut("bindings").and_then(Value::as_array_mut)
+        .ok_or_else(|| failed("HyperFrames binding manifest has no bindings array"))?;
+    let existing = bindings.iter().position(|item| {
+        item.get("compositionId").and_then(Value::as_str) == Some(composition_id)
+    });
+    if existing.is_some() && !replace_existing {
+        return Err(refused(format!("A timeline binding already exists for composition {composition_id:?}")));
+    }
+    if let Some(index) = existing { bindings.remove(index); }
+    if bindings.len() >= 5000 {
+        return Err(refused("HyperFrames binding manifest exceeds 5000 compositions"));
+    }
+    let record = json!({
+        "compositionId":composition_id,
+        "source":source,
+        "timelineId":timeline_id,
+        "timelineStart":start,
+        "timelineDuration":duration,
+        "sourceOffset":source_offset,
+        "speed":speed,
+        "trackIndex":track_index,
+        "targetTrackId":target_track,
+        "targetTrackPolicy":if target_track.is_some() { "explicit" } else { "topmost_visible_video" },
+        "opacity":opacity,
+        "scale":scale,
+        "offsetX":offset_x,
+        "offsetY":offset_y,
+        "rotation":rotation,
+        "flipH":flip_h,
+        "flipV":flip_v,
+        "blend":blend,
+        "alpha":alpha
+    });
+    bindings.push(record.clone());
+    let bytes = serde_json::to_vec_pretty(&manifest)
+        .map_err(|error| failed(format!("Could not serialize HyperFrames binding manifest: {error}")))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|error| failed(format!("HyperFrames binding manifest UTF-8 error: {error}")))?;
+    write_atomic(&manifest_path, &text)?;
+    Ok(record)
+}
+
 fn compose(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     let path = string_arg(&args, "path")?;
     let composition_id = string_arg(&args, "compositionId")?;
