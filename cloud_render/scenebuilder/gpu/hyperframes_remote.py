@@ -97,8 +97,10 @@ def _load_bindings(project: Path):
     ]
     if not visible_visual_tracks:
         raise RuntimeError("No visible native video track is available for HyperFrames overlays")
-    # Timeline tracks are serialized top-to-bottom; the first visible visual lane is topmost.
-    topmost_track = visible_visual_tracks[0]
+    # Native rendering composites track ranks in ascending order, so the last
+    # visible visual lane is drawn above every earlier lane.
+    track_order = {track.get("id"): index for index, track in enumerate(tracks) if isinstance(track, dict)}
+    topmost_track = visible_visual_tracks[-1]
     result = []
     seen = set()
     for binding in bindings:
@@ -157,13 +159,12 @@ def _load_bindings(project: Path):
             raise RuntimeError(f"Unknown native target track {target_track!r}")
         target_track = target_track or topmost_track
         target = track_map.get(target_track)
-        if target is None or target.get("visible", True) is False or target.get("locked") is True:
-            raise RuntimeError(f"HyperFrames target track {target_track!r} is not visible and unlocked")
-        if target_track != topmost_track:
+        if (target is None or target.get("visible", True) is False or target.get("locked") is True
+                or target_track not in visible_visual_tracks):
             raise RuntimeError(
-                "Remote compositor currently supports overlays on the topmost visible video track only; "
-                f"{composition_id} targets {target_track!r}, topmost is {topmost_track!r}"
+                f"HyperFrames target track {target_track!r} must be a visible, unlocked visual track"
             )
+        target_track_rank = track_order[target_track]
         result.append({
             "compositionId": composition_id,
             "source": source,
@@ -188,6 +189,7 @@ def _load_bindings(project: Path):
             "flipV": binding.get("flipV") is True,
             "trackIndex": track_index,
             "targetTrackId": target_track,
+            "targetTrackRank": target_track_rank,
         })
     result.sort(key=lambda item: (item["timelineStart"], item["trackIndex"], item["compositionId"]))
     return workspace, result
@@ -553,7 +555,12 @@ class HyperFramesCapture:
     def __init__(self, project: Path, *, frame_count: int, log=print):
         self.project = Path(project).resolve(strict=True)
         self.workspace, bindings = _load_bindings(self.project)
-        self.bindings = sorted(bindings, key=lambda item: (item["trackIndex"], item["timelineStart"], item["compositionId"]))
+        self.bindings = sorted(
+            bindings,
+            key=lambda item: (item["targetTrackRank"], item["trackIndex"],
+                              item["timelineStart"], item["compositionId"]),
+        )
+        self.target_track_ranks = sorted({item["targetTrackRank"] for item in self.bindings})
         if type(frame_count) is not int or frame_count < 1:
             raise RuntimeError("HyperFrames capture requires a valid native timeline frame count")
         for binding in self.bindings:
@@ -876,12 +883,12 @@ class HyperFramesCapture:
             self.cache.popitem(last=False)
         return texture
 
-    def composite_frame(self, canvas, frame_index):
-        if type(frame_index) is not int or frame_index < 0:
-            raise RuntimeError("HyperFrames composition requires a non-negative native frame index")
-        layers = []
+    def composite_track(self, lower_layers, frame_index, track_rank, background):
+        if type(frame_index) is not int or frame_index < 0 or type(track_rank) is not int:
+            raise RuntimeError("HyperFrames composition requires valid native frame and track ranks")
+        overlays = []
         for binding in self.bindings:
-            if (binding["opacity"] <= 0
+            if (binding["targetTrackRank"] != track_rank or binding["opacity"] <= 0
                     or not binding["timelineStartFrame"] <= frame_index < binding["timelineEndFrame"]):
                 continue
             composition_id = binding["compositionId"]
@@ -894,13 +901,20 @@ class HyperFramesCapture:
             source_frame = math.floor(source_time * FPS + 0.5)
             source_frame = min(max(0, source_frame), max(0, math.ceil(binding["compositionDuration"] * FPS) - 1))
             source_time = source_frame / FPS
-            layers.append(Layer(
+            overlays.append(Layer(
                 self._capture_texture(binding, source_time, source_frame),
                 blend=binding["blend"],
             ))
-        if not layers:
-            return canvas
-        return composite([Layer(canvas), *layers], width=WIDTH, height=HEIGHT, background=(0.0, 0.0, 0.0, 1.0))
+        if not overlays:
+            return lower_layers
+        canvas = composite([*lower_layers, *overlays], width=WIDTH, height=HEIGHT, background=background)
+        return [Layer(canvas)]
+
+    def composite_frame(self, canvas, frame_index):
+        layers = [Layer(canvas)]
+        for track_rank in self.target_track_ranks:
+            layers = self.composite_track(layers, frame_index, track_rank, (0.0, 0.0, 0.0, 1.0))
+        return layers[0].texture
 
     def report(self):
         return {
@@ -915,6 +929,14 @@ class HyperFramesCapture:
             "hyperframes_frames_uploaded": self.uploaded_frames,
             "hyperframes_compositor": "existing-cupy-cuda-rgba-blend",
             "hyperframes_blend_modes": sorted({item["blend"] for item in self.bindings}),
+            "hyperframes_target_tracks": [
+                {"trackId": track_id, "rank": track_rank}
+                for track_rank in self.target_track_ranks
+                for track_id in sorted({
+                    item["targetTrackId"] for item in self.bindings
+                    if item["targetTrackRank"] == track_rank
+                })
+            ],
             "hyperframes_encoder": "nvenc-h264-final-only",
             "hyperframes_intermediate_video_encodes": 0,
             "hyperframes_final_video_encodes": 1,

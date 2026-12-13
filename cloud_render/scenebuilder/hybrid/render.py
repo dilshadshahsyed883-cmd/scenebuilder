@@ -436,7 +436,7 @@ def timeline_frames(plan, temporary, log, profiler=None, hyperframes=None):
                      selected_captions=None, selected_boundaries=None,
                      effect_endpoint=None, budget=None,
                      excluded_ids=frozenset(), excluded_cuts=frozenset(),
-                     parent_surface_overrides=None, temporal_enabled=True):
+                     parent_surface_overrides=None, temporal_enabled=True, hyperframes=None):
         # Bound recursive per-frame variant work without retiming cuts.
         if budget is None:
             budget = [4096]
@@ -487,10 +487,31 @@ def timeline_frames(plan, temporary, log, profiler=None, hyperframes=None):
             layers = list(initial_layers)
             caption_ranks = iter(sorted(captions_by_rank))
             caption_rank = next(caption_ranks, None)
+            overlay_ranks = iter(hyperframes.target_track_ranks if hyperframes is not None and not scope else ())
+            overlay_rank = next(overlay_ranks, None)
+
+            def flush_rank_layers(current_layers, limit_rank, *, inclusive):
+                nonlocal caption_rank, overlay_rank
+                while caption_rank is not None or overlay_rank is not None:
+                    candidates = [rank for rank in (caption_rank, overlay_rank) if rank is not None]
+                    next_rank = min(candidates)
+                    if next_rank > limit_rank or (next_rank == limit_rank and not inclusive):
+                        break
+                    if caption_rank == next_rank:
+                        current_layers = draw_caption_rank(
+                            current_layers, captions_by_rank[caption_rank], index, background
+                        )
+                        caption_rank = next(caption_ranks, None)
+                    if overlay_rank == next_rank:
+                        with profiler.stage("hyperframes_capture_cuda_composite", index):
+                            current_layers = hyperframes.composite_track(
+                                current_layers, index, overlay_rank, background
+                            )
+                        overlay_rank = next(overlay_ranks, None)
+                return current_layers
+
             for rank, _, clip, child_path in entries:
-                while caption_rank is not None and caption_rank < rank:
-                    layers = draw_caption_rank(layers, captions_by_rank[caption_rank], index, background)
-                    caption_rank = next(caption_ranks, None)
+                layers = flush_rank_layers(layers, rank, inclusive=False)
                 if isinstance(clip, NativeCut):
                     # Render both sides at their lowest common compound scope.
                     # Other children of either atomic branch remain editable
@@ -659,9 +680,7 @@ def timeline_frames(plan, temporary, log, profiler=None, hyperframes=None):
                 if background[3] == 0 and len(layers) > 2:
                     layers = [Layer(composite(layers, width=WIDTH, height=HEIGHT,
                                               background=background))]
-            while caption_rank is not None:
-                layers = draw_caption_rank(layers, captions_by_rank[caption_rank], index, background)
-                caption_rank = next(caption_ranks, None)
+            layers = flush_rank_layers(layers, 1 << 30, inclusive=True)
         with profiler.stage("composite", index):
             # A previously resolved full-frame stack already has the correct
             # background; do not allocate/copy it again on every nested level.
@@ -877,10 +896,10 @@ def timeline_frames(plan, temporary, log, profiler=None, hyperframes=None):
             event = next(events, None)
         entries, boundaries, overrides = frame_entries(active, index, active_cuts)
         parent_surface_cache.clear()
-        canvas = render_scope((), index, active_cuts, entries, boundaries, overrides=overrides)
-        if hyperframes is not None:
-            with profiler.stage("hyperframes_capture_cuda_composite", index):
-                canvas = hyperframes.composite_frame(canvas, index)
+        canvas = render_scope(
+            (), index, active_cuts, entries, boundaries,
+            overrides=overrides, hyperframes=hyperframes,
+        )
         if index and index % 300 == 0:
             log(f"CUDA rendered {index}/{plan.frames} frames")
         yield canvas
