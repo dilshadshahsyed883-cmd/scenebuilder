@@ -1317,7 +1317,7 @@ fn verify_intro_file(path: &str, folder: &Path, size: u64, modified_ns: u64) -> 
     }
     Ok(actual)
 }
-fn intro_audio_item(asset: &IntroAudio, id: String) -> MediaItem {
+pub(crate) fn intro_audio_item(asset: &IntroAudio, id: String) -> MediaItem {
     MediaItem {
         id,
         path: asset.path.clone(),
@@ -1587,6 +1587,15 @@ pub fn write_native_with_sources_and_sidecars<F>(shots:&[Shot],narration:&Path,d
     profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,supporting:Option<&SupportingAssembly>,
     music:Option<&IntroAudio>,music_settings:BackgroundMusicSettings,sources:&[NarrationSource],sidecars:F)->Result<PathBuf,String>
 where F:FnOnce(&Path)->Result<(),String>{
+    write_native_with_package_and_sources_and_sidecars(shots,narration,duration,parent,name,profile,intro,supporting,
+        music,music_settings,sources,None,sidecars)
+}
+pub fn write_native_with_package_and_sources_and_sidecars<F>(shots:&[Shot],narration:&Path,duration:f64,parent:&Path,name:&str,
+    profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,supporting:Option<&SupportingAssembly>,
+    music:Option<&IntroAudio>,music_settings:BackgroundMusicSettings,sources:&[NarrationSource],
+    package:Option<&crate::c_builder_package::ProjectPackage>,sidecars:F)->Result<PathBuf,String>
+where F:FnOnce(&Path)->Result<(),String>{
+    if let Some(package)=package{package.verify()?;}
     if let Some(profile)=profile {profile.validate()?;}
     let base_name=concat_project::naming::basename(name);
     let total = supporting.map_or((duration * 1_000_000.0).round() as u64, |plan| plan.total_duration_us);
@@ -1606,6 +1615,9 @@ where F:FnOnce(&Path)->Result<(),String>{
         let source_duration=supporting.map_or(duration,|plan|plan.narration_duration_us as f64/1e6);
         let mut project=build_native_project_with_music(shots,narration,source_duration,&name,profile,intro,supporting,music,music_settings)?;
         apply_narration_sources(&mut project,sources)?;
+        if let Some(package)=package{
+            package.apply_timeline_instructions(&mut project,intro.map_or(0.0,ProjectIntro::duration),supporting)?;
+        }
         let settings = DocumentSettings {
             name: name.to_owned(), width: 1920, height: 1080, rate_num: 30, rate_den: 1
         };
