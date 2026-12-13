@@ -325,6 +325,19 @@ fn workspace_revision(workspace: &Path) -> Result<u64, ApiError> {
     Ok(hasher.finish())
 }
 
+/// Revision of the project-local HyperFrames sources, for the monitor's
+/// paused-preview watcher. The caller never receives workspace file paths.
+pub(super) fn preview_revision(project_root: &str) -> Result<u64, ApiError> {
+    let root = canonical_project(project_root)?;
+    let workspace = root.join(WORKSPACE_NAME);
+    let metadata = fs::symlink_metadata(&workspace)
+        .map_err(|_| refused("HyperFrames workspace is unavailable for live preview"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(refused("HyperFrames workspace must be a regular directory"));
+    }
+    workspace_revision(&workspace)
+}
+
 fn captures() -> &'static Mutex<HashMap<String, Arc<Mutex<CaptureSession>>>> {
     static CAPTURES: OnceLock<Mutex<HashMap<String, Arc<Mutex<CaptureSession>>>>> = OnceLock::new();
     CAPTURES.get_or_init(|| Mutex::new(HashMap::new()))
