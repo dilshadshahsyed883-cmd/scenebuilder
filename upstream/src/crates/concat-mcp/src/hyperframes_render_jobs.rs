@@ -338,6 +338,22 @@ pub(super) fn preview_revision(project_root: &str) -> Result<u64, ApiError> {
     workspace_revision(&workspace)
 }
 
+/// Makes the next capture check its source revision even when playback has
+/// not advanced far enough for the normal throttled check.
+pub(super) fn preview_invalidate(project_root: &str) {
+    let Ok(root) = canonical_project(project_root) else { return; };
+    let key = root.to_string_lossy().into_owned();
+    let capture = captures().lock().ok()
+        .and_then(|registry| registry.get(&key).cloned());
+    if let Some(capture) = capture {
+        if let Ok(mut capture) = capture.lock() {
+            if let Some(previous) = Instant::now().checked_sub(Duration::from_millis(201)) {
+                capture.last_revision_check = previous;
+            }
+        }
+    }
+}
+
 fn captures() -> &'static Mutex<HashMap<String, Arc<Mutex<CaptureSession>>>> {
     static CAPTURES: OnceLock<Mutex<HashMap<String, Arc<Mutex<CaptureSession>>>>> = OnceLock::new();
     CAPTURES.get_or_init(|| Mutex::new(HashMap::new()))
