@@ -1000,6 +1000,16 @@ pub(super) fn preview_stop(args: Value) -> Result<Value, ApiError> {
 /// user-owned and is not stopped.
 pub(super) fn project_closed(path: &str) {
     let root = Path::new(path).canonicalize().unwrap_or_else(|_| PathBuf::from(path));
+    let render_controls = jobs().lock().map(|registry| {
+        registry.values()
+            .filter(|control| control.path == root)
+            .cloned()
+            .collect::<Vec<_>>()
+    }).unwrap_or_default();
+    cancel_and_join_unimported(render_controls);
+
+    // Keep the existing monitor-capture and preview-server cleanup isolated
+    // from render-job cleanup above.
     stop_capture(&root);
     let sessions = {
         let Ok(mut registry) = previews().lock() else { return; };
@@ -1050,10 +1060,39 @@ pub(super) fn import(args: Value, backend: &mut dyn Backend) -> Result<Value,Api
     original["expectedRevision"] = args["expectedRevision"].clone();
     let result = import_render(original,backend,Some((output,CliOutput { stdout:String::new(),stderr:logs,success:true,exit_code:Some(0) })));
     if let Ok(mut state) = control.state.lock() {
-        let phase = if result.is_ok() { "imported" } else { "ready" };
+        let mut phase = if result.is_ok() { "imported" } else { "ready" };
+        let mut error = result.as_ref().err().map(|e|e.message.clone());
+        if result.is_err() && control.cancelled() {
+            // Project close or MCP shutdown may request cleanup while the GUI
+            // import transaction is in flight. Preserve output if rollback
+            // reported a failure; it may still be referenced by project state.
+            let rollback_incomplete = error.as_deref()
+                .is_some_and(|message| message.contains("Cleanup requires attention"));
+            if rollback_incomplete {
+                phase = "failed";
+            } else if let Some(output) = state.output.as_ref() {
+                match fs::remove_file(output) {
+                    Ok(()) => { state.output = None; phase = "cancelled"; }
+                    Err(remove_error) if remove_error.kind() == std::io::ErrorKind::NotFound => {
+                        state.output = None;
+                        phase = "cancelled";
+                    }
+                    Err(remove_error) => {
+                        phase = "failed";
+                        let cleanup = format!("Could not remove unimported render {} after project close: {remove_error}", output.display());
+                        error = Some(match error {
+                            Some(message) => format!("{message} {cleanup}"),
+                            None => cleanup,
+                        });
+                    }
+                }
+            } else {
+                phase = "cancelled";
+            }
+        }
         state.phase = phase.into();
         state.progress = Some(json!({"stage":phase,"percent":100}));
-        state.error = result.as_ref().err().map(|e|e.message.clone());
+        state.error = error;
     }
     result
 }
@@ -1081,13 +1120,16 @@ pub(super) fn shutdown() {
         Ok(jobs) => jobs.values().cloned().collect::<Vec<_>>(),
         Err(_) => return,
     };
+    cancel_and_join_unimported(controls);
+}
 
-    // Imported media belongs to the project and must survive MCP shutdown.
-    // Importing is a foreground GUI transaction; do not race it by deleting
-    // its source file while the edit is being committed.
+/// Cancel owned capture/encode workers and remove unimported output files.
+/// An import already executing on the GUI event loop is allowed to finish;
+/// if it fails, its caller observes the cancellation flag and cleans up.
+fn cancel_and_join_unimported(controls: Vec<Arc<Control>>) {
     for control in &controls {
         if let Ok(mut state) = control.state.lock() {
-            if matches!(state.phase.as_str(), "importing" | "imported") {
+            if state.phase == "imported" {
                 continue;
             }
             control.cancel.store(true, Ordering::SeqCst);
@@ -1108,8 +1150,6 @@ pub(super) fn shutdown() {
             }
         }
 
-        // A worker can finish between the cancellation signal and join.
-        // Reconcile its final state and remove every unimported output.
         if let Ok(mut state) = control.state.lock() {
             if !matches!(state.phase.as_str(), "importing" | "imported") {
                 if let Some(output) = state.output.take() {
