@@ -503,9 +503,14 @@ class RenderWorker:
                     shutil.rmtree(extracted)
                 restore_report = restore(archive, extracted)
                 if restore_report.get("hyperframes_files", 0):
-                    self._change(job, hyperframes_state="source_packaged", hyperframes_files=restore_report["hyperframes_files"])
+                    self._change(
+                        job,
+                        hyperframes_state="source_packaged",
+                        hyperframes_files=restore_report["hyperframes_files"],
+                        hyperframes_bindings=restore_report.get("hyperframes_bindings", 0),
+                    )
                     raise RuntimeError(
-                        "This worker image can restore editable HyperFrames sources but does not yet render and composite them. "
+                        "This worker image can restore editable HyperFrames sources and timeline bindings but does not yet render and composite them. "
                         "Refusing to export a video that would silently omit the HyperFrames graphics; source bundle retained."
                     )
             # Friendly names are metadata only; retained ZIP/output paths remain job-ID based.
