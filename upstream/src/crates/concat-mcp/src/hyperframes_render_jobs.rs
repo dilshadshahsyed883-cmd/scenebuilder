@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Background capture/encoding only. Import remains on the calling MCP backend.
 use super::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin};
@@ -279,16 +279,28 @@ struct CaptureResponse {
 const FRAME_TRANSFER_PROTOCOL_VERSION: u64 = 2;
 const MAX_PREVIEW_PNG_BYTES: usize = 64 * 1024 * 1024;
 
+const MAX_PREVIEW_FRAME_CACHE_ENTRIES: usize = 8;
+const MAX_PREVIEW_FRAME_CACHE_BYTES: usize = 32 * 1024 * 1024;
+
+struct CachedPreviewFrame {
+    composition_id: String,
+    frame_index: u64,
+    frame_rate_bits: u64,
+    width: u32,
+    height: u32,
+    transform: Value,
+    png: Vec<u8>,
+}
+
 struct CaptureSession {
     child: Child,
     stdin: ChildStdin,
     responses: mpsc::Receiver<CaptureResponse>,
     next_id: u64,
-    last_frame: Option<Vec<u8>>,
-    last_composition_id: String,
-    last_time: f64,
-    last_size: (u32, u32),
-    last_transform: Value,
+    /// Small LRU of exact, validated browser frames across active compositions.
+    frame_cache: VecDeque<CachedPreviewFrame>,
+    frame_cache_bytes: usize,
+    has_captured_frame: bool,
     /// Isolated browser profile and helper files, removed when capture stops.
     helper_dir: PathBuf,
     /// Last project-local source revision successfully loaded in the page.
@@ -414,11 +426,9 @@ fn reload_capture_if_changed(root: &Path, workspace: &Path) -> Result<(), ApiErr
             return Err(failed(header.get("error").and_then(Value::as_str)
                 .unwrap_or("HyperFrames preview browser rejected source reload")));
         }
-        capture.last_frame = None;
-        capture.last_composition_id.clear();
-        capture.last_time = f64::NAN;
-        capture.last_size = (0, 0);
-        capture.last_transform = Value::Null;
+        capture.frame_cache.clear();
+        capture.frame_cache_bytes = 0;
+        capture.has_captured_frame = false;
         capture.last_workspace_revision = current_revision;
         return Ok(());
     }
@@ -675,9 +685,10 @@ fn ensure_capture_session(
         )));
     }
     let session = Arc::new(Mutex::new(CaptureSession {
-        child, stdin, responses, next_id: 1, last_frame: None,
-        last_composition_id: String::new(),
-        last_time: f64::NAN, last_size: (0, 0), last_transform: Value::Null,
+        child, stdin, responses, next_id: 1,
+        frame_cache: VecDeque::new(),
+        frame_cache_bytes: 0,
+        has_captured_frame: false,
         helper_dir,
         last_workspace_revision: source_revision,
     }));
@@ -717,12 +728,21 @@ fn capture_frame(
     let frame_index = frame_index as u64;
     let capture_time = frame_index as f64 / frame_rate;
     let mut capture = session.lock().map_err(|_| failed("HyperFrames capture session unavailable"))?;
-    let cache_candidate = capture.last_composition_id == composition_id
-        && capture.last_size == (width, height)
-        && (capture.last_time - capture_time).abs() < 0.0005
-        && capture.last_transform == *transform;
-    if cache_candidate {
-        if let Some(frame) = capture.last_frame.as_ref() { return Ok(frame.clone()); }
+    let frame_rate_bits = frame_rate.to_bits();
+    if let Some(index) = capture.frame_cache.iter().position(|cached| {
+        cached.composition_id == composition_id
+            && cached.frame_index == frame_index
+            && cached.frame_rate_bits == frame_rate_bits
+            && cached.width == width
+            && cached.height == height
+            && cached.transform == *transform
+    }) {
+        if let Some(cached) = capture.frame_cache.remove(index) {
+            let png = cached.png.clone();
+            capture.frame_cache.push_back(cached);
+            capture.has_captured_frame = true;
+            return Ok(png);
+        }
     }
     let id = capture.next_id;
     capture.next_id = capture.next_id.saturating_add(1);
@@ -741,7 +761,7 @@ fn capture_frame(
     capture.stdin.flush().map_err(|error| failed(format!("Could not flush preview seek: {error}")))?;
     // The first request includes the browser's page load and WebGL check;
     // later seeks reuse that page and only need the short frame deadline.
-    let timeout = if capture.last_frame.is_none() {
+    let timeout = if !capture.has_captured_frame {
         Duration::from_secs(10)
     } else {
         Duration::from_secs(3)
@@ -805,11 +825,27 @@ fn capture_frame(
     {
         return Err(failed("HyperFrames binary PNG failed its bounded length, SHA-256 or RGBA8 header validation"));
     }
-    capture.last_frame = Some(bytes.clone());
-    capture.last_composition_id = composition_id.to_owned();
-    capture.last_time = capture_time;
-    capture.last_size = (width, height);
-    capture.last_transform = transform.clone();
+    capture.has_captured_frame = true;
+    if bytes.len() <= MAX_PREVIEW_FRAME_CACHE_BYTES {
+        while capture.frame_cache.len() >= MAX_PREVIEW_FRAME_CACHE_ENTRIES
+            || capture.frame_cache_bytes.saturating_add(bytes.len()) > MAX_PREVIEW_FRAME_CACHE_BYTES
+        {
+            let Some(evicted) = capture.frame_cache.pop_front() else { break; };
+            capture.frame_cache_bytes = capture.frame_cache_bytes.saturating_sub(evicted.png.len());
+        }
+        if bytes.len() <= MAX_PREVIEW_FRAME_CACHE_BYTES {
+            capture.frame_cache_bytes = capture.frame_cache_bytes.saturating_add(bytes.len());
+            capture.frame_cache.push_back(CachedPreviewFrame {
+                composition_id: composition_id.to_owned(),
+                frame_index,
+                frame_rate_bits,
+                width,
+                height,
+                transform: transform.clone(),
+                png: bytes.clone(),
+            });
+        }
+    }
     Ok(bytes)
 }
 
