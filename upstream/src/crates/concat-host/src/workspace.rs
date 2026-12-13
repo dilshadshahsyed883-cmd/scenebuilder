@@ -278,10 +278,9 @@ fn rename_handle(
     replace:bool,
     purpose:RenamePurpose,
 )->Result<(),String>{
-    // Use the already-pinned destination directory as RootDirectory and pass
-    // only the final component. This avoids resolving an absolute destination
-    // path again inside the kernel and keeps rename/create bound to the
-    // directory whose identity was authorized above.
+    // Keep the destination parent and ancestors pinned, then pass the
+    // canonical absolute target with RootDirectory=NULL. The source itself is
+    // still renamed through its already-open DELETE-capable file handle.
     if destination.parent()!=Some(destination_parent.path.as_path()) {
         return Err(refused("Destination is not inside the pinned workspace directory"));
     }
@@ -292,7 +291,8 @@ fn rename_handle(
     if name.len()<=1 || name.len()>2048 || name.iter().take(name.len()-1).any(|unit|*unit==0) {
         return Err(refused("Destination filename is invalid or too long"));
     }
-    // FILE_RENAME_INFO carries the authorized destination directory handle.
+    // FILE_RENAME_INFO carries the canonical target path while the pinned
+    // source and destination handles preserve the authorization boundary.
     // Retry only transient sharing/lock violations; never switch to a
     // path-based rename, overwrite, or weaker authorization path.
     let off=std::mem::offset_of!(RenameInfo,name);
