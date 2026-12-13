@@ -30,6 +30,7 @@ on:
       - "upstream/src/crates/concat-effects/packages/concat.particles-film-scratches/**"
       - "cloud_render/scenebuilder/tests/test_hybrid_particles.py"
       - "cloud_render/scenebuilder/hybrid/particles.py"
+      - "upstream/src/crates/concat-render/**"
   pull_request:
     branches: [main]
     paths:
@@ -59,6 +60,7 @@ on:
       - "upstream/src/crates/concat-project/**"
       - "upstream/src/Cargo.toml"
       - "upstream/src/Cargo.lock"
+      - "upstream/src/crates/concat-render/**"
   workflow_dispatch:
 
 permissions:
@@ -87,6 +89,16 @@ jobs:
       - name: Validate built-in effect manifests, WGSL shaders and GPU probe fixtures
         working-directory: upstream/src
         run: cargo test --locked -p concat-effects
+      - name: Install Vulkan software adapter for native shader probes
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
+      - name: Render native effect and overlay probes on Vulkan
+        working-directory: upstream/src
+        env:
+          CONCAT_REQUIRE_GPU: "1"
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+        run: cargo test --locked -p concat-render every_package_probe_holds -- --nocapture
 
   python-contract:
     name: Python contract and preflight (GPU tests auto-skip without NVIDIA hardware)
