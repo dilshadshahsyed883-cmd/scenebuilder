@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1.7
 # CUDA/NVENC hybrid candidate for Salad.
 # The native concat-cli / Rust wgpu / Vulkan / Mesa renderer is retired.
 # This image DOES NOT modify Salad configuration or deploy to VPS.
@@ -80,10 +81,21 @@ RUN set -eu; \
       sleep "$((attempt * 10))"; \
     done; \
     /opt/venv/bin/python -m pip check
-# Preseed the desktop's default small ASR model; other explicitly selected
-# sizes may still download into this writable cache when requested.
-RUN /opt/venv/bin/python -c "from faster_whisper import download_model; download_model('small', cache_dir='/worker/asr-models')" \
-    && chown -R 10001:10001 /worker/asr-models
+# Preseed the desktop's default small ASR model. A BuildKit secret may
+# provide HF_TOKEN without persisting credentials in any image layer. Retry
+# the Hub's explicit rate-limit window instead of failing on a transient 429.
+RUN --mount=type=secret,id=hf_token,required=false \
+    set -eu; \
+    if [ -s /run/secrets/hf_token ]; then export HF_TOKEN="$(cat /run/secrets/hf_token)"; fi; \
+    for attempt in 1 2 3 4 5; do \
+      if /opt/venv/bin/python -c "from faster_whisper import download_model; download_model('small', cache_dir='/worker/asr-models')"; then \
+        break; \
+      fi; \
+      if [ "$attempt" -eq 5 ]; then echo "Pinned Whisper model download failed after five attempts" >&2; exit 1; fi; \
+      echo "Hugging Face model download failed on attempt $attempt; retrying after rate-limit backoff" >&2; \
+      sleep 150; \
+    done; \
+    chown -R 10001:10001 /worker/asr-models
 ENV CONCAT_ASR_MODEL_CACHE=/worker/asr-models
 ENV HOME=/worker
 ENV PATH=/opt/node/bin:/opt/venv/bin:$PATH
