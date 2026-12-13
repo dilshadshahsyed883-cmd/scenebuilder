@@ -168,7 +168,7 @@ fn refused(message:&str)->String {message.into()}
             // pinned without write/delete sharing so the authorized root
             // cannot be swapped while a file is being published.
             let file=if last {
-                OpenOptions::new().access_mode(0x80000046).share_mode(7)
+                OpenOptions::new().access_mode(0x80000006).share_mode(7)
                     .custom_flags(0x02000000|0x00200000).open(p).map_err(io_error)?
             } else {
                 OpenOptions::new().read(true).share_mode(1)
