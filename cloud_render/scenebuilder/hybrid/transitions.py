@@ -223,8 +223,18 @@ def temporal_sample_weights(frame_index, shutter_angle, shutter_samples, frame_c
 
     exposure_frames = shutter_angle / 360.0
     weights = {}
-    for sample in range(shutter_samples):
-        position = frame_index + (((sample + 0.5) / shutter_samples) - 0.5) * exposure_frames
+    half = shutter_samples // 2
+    positions = []
+    for sample in range(half):
+        # A fixed, mirrored low-discrepancy jitter keeps samples stratified
+        # and symmetric while allowing sample count to improve convergence.
+        jitter = (((sample + 1) * 0.6180339887498949) % 1.0 - 0.5) * 0.7
+        left = (sample + 0.5 + jitter) / shutter_samples
+        positions.extend((left, 1.0 - left))
+    if shutter_samples % 2:
+        positions.append(0.5)
+    for position_u in positions:
+        position = frame_index + (position_u - 0.5) * exposure_frames
         lower = floor(position)
         fraction = position - lower
         for sample_frame, weight in ((lower, 1.0 - fraction), (lower + 1, fraction)):
