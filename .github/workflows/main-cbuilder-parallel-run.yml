@@ -1,11 +1,7 @@
 name: Main C Builder five-runner verification and Windows EXE (checkout-order fix)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/main-cbuilder-parallel-run.yml"
-
+  workflow_dispatch:
 permissions:
   contents: read
 

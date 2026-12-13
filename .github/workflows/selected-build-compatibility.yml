@@ -1,8 +1,5 @@
 name: Selected EXE and image compatibility
 on:
-  push:
-    branches: [main]
-    paths: [.github/workflows/selected-build-compatibility.yml]
   workflow_dispatch:
 permissions:
   contents: read

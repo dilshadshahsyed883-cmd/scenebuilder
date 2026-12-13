@@ -2,24 +2,7 @@
 name: HyperFrames MCP verification
 
 on:
-  push:
-    branches: [hyperframes]
-    paths:
-      - "upstream/src/crates/concat-mcp/**"
-      - "upstream/src/crates/concat/**"
-      - "tools/hyperframes/**"
-      - "tools/run_verified_tests.py"
-      - "upstream/src/crates/concat-api/**"
-      - "upstream/src/crates/concat-project/**"
-      - "upstream/src/crates/concat-host/**"
-      - "upstream/src/crates/concat-media/**"
-      - "upstream/src/crates/concat-export/**"
-      - "upstream/src/crates/concat-effects/**"
-      - "upstream/src/crates/concat-vision/**"
-      - "upstream/src/Cargo.toml"
-      - ".github/workflows/hyperframes-mcp-verify.yml"
   workflow_dispatch:
-
 permissions:
   contents: read
 

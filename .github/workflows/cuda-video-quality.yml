@@ -1,24 +1,6 @@
 name: CUDA video quality checks
 
 on:
-  push:
-    branches: [feature/video-enhancement]
-    paths:
-      - 'cloud_render/scenebuilder/hybrid/codec.py'
-      - 'cloud_render/scenebuilder/hybrid/render.py'
-      - 'cloud_render/scenebuilder/hybrid/scaling.py'
-      - 'cloud_render/scenebuilder/tests/test_codec.py'
-      - 'cloud_render/scenebuilder/tests/test_cuda_scaling.py'
-      - '.github/workflows/cuda-video-quality.yml'
-  pull_request:
-    branches: [feature/video-enhancement]
-    paths:
-      - 'cloud_render/scenebuilder/hybrid/codec.py'
-      - 'cloud_render/scenebuilder/hybrid/render.py'
-      - 'cloud_render/scenebuilder/hybrid/scaling.py'
-      - 'cloud_render/scenebuilder/tests/test_codec.py'
-      - 'cloud_render/scenebuilder/tests/test_cuda_scaling.py'
-      - '.github/workflows/cuda-video-quality.yml'
   workflow_dispatch:
 
 permissions:

@@ -1,7 +1,19 @@
 name: SceneBuilder Windows EXE only (manual)
 
-# Explicit manual build. No push trigger, no GPU jobs, no deployment or release.
+# This is the only main-branch workflow automatically started by source edits.
+# No standalone test matrix, GPU image, Docker build, deployment, or release.
 on:
+  push:
+    branches: [main]
+    paths:
+      - "upstream/src/**"
+      - "upstream/scripts/ci/**"
+      - "tools/prepare_ort_nuget.py"
+      - "tools/test_concat_mcp_exe.py"
+      - "scenebuilder_gpu/concat_gpu_client.ps1"
+      - "README.md"
+      - ".github/workflows/concat-windows-exe-only.yml"
+      - ".github/workflows/concat-windows-exe-engine.yml"
   workflow_dispatch:
 
 permissions:

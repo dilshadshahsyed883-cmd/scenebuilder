@@ -5,17 +5,12 @@ name: Concat native development build
 # an explicit desktop-only request still must not build a GPU image.
 
 on:
-  # A committed request marker starts the exact-SHA EXE + GPU candidate pipeline.
-  push:
-    branches: [main]
-    paths:
-      - '.github/release-requests/windows-and-gpu.txt'
   workflow_dispatch:
     inputs:
       build_gpu:
         description: Build matching GPU candidate after successful EXE packaging
         type: boolean
-        default: true
+        default: false
 permissions:
   contents: read
 

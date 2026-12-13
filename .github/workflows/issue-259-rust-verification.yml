@@ -1,14 +1,7 @@
 name: Issue 259 and 264 Rust verification
 
 on:
-  push:
-    branches: [11dec-improvements, issue-264-code-gaps]
-    paths:
-      - "upstream/src/**"
-      - "upstream/scripts/ci/**"
-      - ".github/workflows/issue-259-rust-verification.yml"
   workflow_dispatch:
-
 permissions:
   contents: read
 
