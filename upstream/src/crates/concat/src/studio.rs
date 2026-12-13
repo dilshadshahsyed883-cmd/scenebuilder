@@ -2531,7 +2531,7 @@ fn expand_hyperframes_timeline_clips(
         .map(|(index, track)| (track.id.as_str(), index))
         .collect::<HashMap<_, _>>();
     let visible_visual_tracks = timeline.tracks.iter()
-        .filter(|track| track.visible && visual_track_ids.contains(track.id.as_str()))
+        .filter(|track| track.visible && visual_track_ids.contains(&track.id.as_str()))
         .map(|track| track.id.as_str())
         .collect::<Vec<_>>();
     let topmost_visual_track = visible_visual_tracks.last().copied();
@@ -2681,11 +2681,11 @@ fn expand_hyperframes_timeline_clips(
             let track = timeline.tracks.iter().find(|track| track.id == target_track)
                 .ok_or_else(|| format!("HyperFrames composition {composition_id} targets an unknown track"))?;
             if !track.visible || track.extra.get("locked").and_then(serde_json::Value::as_bool) == Some(true)
-                || !visual_track_ids.contains(target_track)
+                || !visual_track_ids.contains(&target_track)
             {
                 return Err(format!("HyperFrames composition {composition_id} target must be a visible, unlocked video/image track"));
             }
-            let target_rank = *track_order.get(target_track)
+            let target_rank = *track_order.get(&target_track)
                 .ok_or_else(|| format!("HyperFrames composition {composition_id} target track has no native rank"))?;
             let _ = track_index; // Root-page stacking remains owned by the mounted composition.
 
