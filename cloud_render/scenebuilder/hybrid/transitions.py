@@ -136,8 +136,16 @@ class Transition:
                 raise ValueError("Invalid native directional transition controls")
         elif self.params:
             from .creative_transitions import controls
-            if self.kind not in CREATIVE_KINDS or self.kind=="clock-wipe":raise ValueError("Unsupported transition controls")
-            controls(dict(self.params))
+            if self.kind not in CREATIVE_KINDS or self.kind == "clock-wipe":
+                raise ValueError("Unsupported transition controls")
+            values = dict(self.params)
+            ripple_controls = {"amplitude", "frequency", "decay"}
+            if self.kind == "ripple":
+                if set(values) - ripple_controls:
+                    raise ValueError("Unsupported ripple transition controls")
+            elif set(values) & ripple_controls:
+                raise ValueError("Ripple controls are only valid for the ripple transition")
+            controls(values)
         if not isinstance(self.span, FrameSpan):
             raise TypeError("Expected a FrameSpan")
         if type(self.direction) is not str or self.direction not in _DIRECTIONS:
