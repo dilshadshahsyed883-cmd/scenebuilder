@@ -46,10 +46,12 @@ jobs:
       - name: Build and publish the candidate image
         env:
           GHCR_TOKEN: ${{ github.token }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN || secrets.HUGGINGFACE_HUB_TOKEN }}
         run: |
           set -euo pipefail
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/scenebuilder-gpu-candidate:${GITHUB_SHA}"
-          docker build --build-arg SOURCE_SHA="$GITHUB_SHA" --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+          DOCKER_BUILDKIT=1 docker build --secret id=hf_token,env=HF_TOKEN \
+            --build-arg SOURCE_SHA="$GITHUB_SHA" --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             -f cloud_render/scenebuilder/gpu/Dockerfile -t "$image" .
           docker run --rm --entrypoint python3 "$image" -c "from cloud_render.scenebuilder.gpu.worker import RenderWorker; from cloud_render.scenebuilder.hybrid.project import validate_gpu_manifest; print('Cuda worker and compatibility validator import PASS')"
