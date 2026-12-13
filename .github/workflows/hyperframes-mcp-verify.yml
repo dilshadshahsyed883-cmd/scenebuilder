@@ -108,6 +108,10 @@ jobs:
         working-directory: upstream/src
         run: cargo check --locked -p concat-mcp --lib --target x86_64-pc-windows-msvc
 
+      - name: Verify transition SFX mappings and bundled WAV payloads
+        working-directory: upstream/src
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-export --lib --target x86_64-pc-windows-msvc transition_sfx::tests::mappings_use_real_sounds_and_leave_gentle_or_unknown_cuts_silent -- --exact
+
       - name: Run MCP integration unit tests
         working-directory: upstream/src
         run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-mcp --lib --target x86_64-pc-windows-msvc

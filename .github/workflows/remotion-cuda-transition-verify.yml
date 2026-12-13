@@ -1,0 +1,53 @@
+name: Remotion-inspired CUDA transition contract
+
+on:
+  push:
+    branches: [hyperframes]
+    paths:
+      - "cloud_render/scenebuilder/hybrid/transitions.py"
+      - "cloud_render/scenebuilder/hybrid/gpu_ui_capabilities.json"
+      - "cloud_render/scenebuilder/tests/test_hybrid_transitions.py"
+      - "cloud_render/scenebuilder/tests/test_gpu_compat_validation.py"
+      - ".github/workflows/remotion-cuda-transition-verify.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "cloud_render/scenebuilder/hybrid/transitions.py"
+      - "cloud_render/scenebuilder/hybrid/gpu_ui_capabilities.json"
+      - "cloud_render/scenebuilder/tests/test_hybrid_transitions.py"
+      - "cloud_render/scenebuilder/tests/test_gpu_compat_validation.py"
+      - ".github/workflows/remotion-cuda-transition-verify.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: remotion-cuda-transition-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-contract:
+    name: Python contract and preflight (GPU tests auto-skip without NVIDIA hardware)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pinned hybrid test dependencies
+        run: |
+          python -m pip install -r cloud_render/scenebuilder/hybrid/requirements-captions.txt
+          python -m pip install numpy==2.2.6
+      - name: Compile transition implementation and tests
+        run: |
+          python -m compileall -q cloud_render/scenebuilder/hybrid/transitions.py
+          python -m compileall -q cloud_render/scenebuilder/tests/test_hybrid_transitions.py
+          python -m compileall -q cloud_render/scenebuilder/tests/test_gpu_compat_validation.py
+      - name: Run CUDA transition timing and GPU preflight regressions
+        run: |
+          python -m unittest cloud_render.scenebuilder.tests.test_hybrid_transitions -v
+          python -m unittest cloud_render.scenebuilder.tests.test_gpu_compat_validation.GpuManifestValidationTests.test_remotion_inspired_transition_packages_are_admitted_by_cuda_preflight -v
