@@ -2607,8 +2607,9 @@ fn expand_hyperframes_timeline_clips(
                 .ok_or_else(|| "HyperFrames binding is missing its compositionId".to_owned())?;
             let bytes = composition_id.as_bytes();
             if composition_id == "root" || bytes.is_empty() || bytes.len() > 64
-                || !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit()
+                || !bytes[0].is_ascii_lowercase()
                 || !bytes.iter().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+                || !bytes.last().is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
                 || !seen.insert(composition_id.to_owned())
             {
                 return Err(format!("Invalid or duplicate HyperFrames composition ID: {composition_id}"));
