@@ -179,6 +179,42 @@ pub(super) fn start(mut args: Value, backend: &mut dyn Backend) -> Result<Value,
         "next":"Poll hyperframes_render_status; call hyperframes_render mode=import when ready. Cancellation stops capture and encoding without importing."}))
 }
 
+pub(super) fn media_probe(args: Value, backend: &mut dyn Backend) -> Result<Value,ApiError> {
+    let (id, control) = job(&args)?;
+    let output = {
+        let state = control.state.lock().map_err(|_|failed("Render job state unavailable"))?;
+        if !matches!(state.phase.as_str(), "ready" | "imported") {
+            return Err(refused("Only a completed session-owned HyperFrames render can be inspected"));
+        }
+        state.output.clone().ok_or_else(||failed("Completed HyperFrames render has no output path"))?
+    };
+    backend.call(concat_api::Request::HyperFramesMediaProbe {
+        path: string_arg(&args, "path")?.to_owned(),
+        file: output.to_string_lossy().into_owned(),
+        job_id: id,
+    })
+}
+
+pub(super) fn media_filmstrip(args: Value, backend: &mut dyn Backend) -> Result<Value,ApiError> {
+    let (id, control) = job(&args)?;
+    let output = {
+        let state = control.state.lock().map_err(|_|failed("Render job state unavailable"))?;
+        if !matches!(state.phase.as_str(), "ready" | "imported") {
+            return Err(refused("Only a completed session-owned HyperFrames render can be inspected"));
+        }
+        state.output.clone().ok_or_else(||failed("Completed HyperFrames render has no output path"))?
+    };
+    let count = args.get("count").and_then(Value::as_u64).unwrap_or(6) as u32;
+    let height = args.get("height").and_then(Value::as_u64).unwrap_or(120) as u32;
+    backend.call(concat_api::Request::HyperFramesMediaFilmstrip {
+        path: string_arg(&args, "path")?.to_owned(),
+        file: output.to_string_lossy().into_owned(),
+        job_id: id,
+        count,
+        height,
+    })
+}
+
 pub(super) fn status(args: Value) -> Result<Value,ApiError> {
     let (id,control) = job(&args)?;
     let state = control.state.lock().map_err(|_|failed("Render job state unavailable"))?;
