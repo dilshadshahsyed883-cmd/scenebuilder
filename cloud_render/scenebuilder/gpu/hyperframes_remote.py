@@ -147,16 +147,21 @@ def _load_bindings(project: Path):
         if binding.get("alpha") is not True:
             raise RuntimeError("Remote HyperFrames compositor currently requires transparent alpha output")
         blend = binding.get("blend", "normal")
-        if blend not in BLEND_MODES:
+        if not isinstance(blend, str) or blend not in BLEND_MODES:
             raise RuntimeError(
                 f"Unsupported HyperFrames blend mode {blend!r}; supported modes: {', '.join(BLEND_MODES)}"
             )
+        flip_h = binding.get("flipH", False)
+        flip_v = binding.get("flipV", False)
+        if type(flip_h) is not bool or type(flip_v) is not bool:
+            raise RuntimeError("HyperFrames flipH and flipV values must be booleans")
         track_index = binding.get("trackIndex")
         if type(track_index) is not int or not 0 <= track_index <= 1024:
             raise RuntimeError("Invalid HyperFrames composition trackIndex")
         target_track = binding.get("targetTrackId")
-        if target_track is not None and target_track not in track_map:
-            raise RuntimeError(f"Unknown native target track {target_track!r}")
+        if target_track is not None and (
+                not isinstance(target_track, str) or target_track not in track_map):
+            raise RuntimeError(f"Unknown or invalid native target track {target_track!r}")
         target_track = target_track or topmost_track
         target = track_map.get(target_track)
         if (target is None or target.get("visible", True) is False or target.get("locked") is True
@@ -185,8 +190,8 @@ def _load_bindings(project: Path):
             "offsetX": offset_x,
             "offsetY": offset_y,
             "rotation": rotation,
-            "flipH": binding.get("flipH") is True,
-            "flipV": binding.get("flipV") is True,
+            "flipH": flip_h,
+            "flipV": flip_v,
             "trackIndex": track_index,
             "targetTrackId": target_track,
             "targetTrackRank": target_track_rank,
