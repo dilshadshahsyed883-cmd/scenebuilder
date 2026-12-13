@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def run(exe, args, env, messages):
@@ -139,6 +140,75 @@ def run_background_powershell_lifecycle(exe, env, project):
             process.wait(timeout=5)
 
 
+def run_background_powershell_shutdown(exe, env, project):
+    pid_file = project / "shutdown-powershell-pid.txt"
+    shutdown_env = env.copy()
+    shutdown_env["SCENEBUILDER_SMOKE_PID_FILE"] = str(pid_file)
+    process = subprocess.Popen(
+        [str(exe), "--mcp", "headless"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=shutdown_env,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        cwd=exe.parent,
+        bufsize=1,
+    )
+
+    def request(request_id, method, params):
+        process.stdin.write(json.dumps({
+            "jsonrpc": "2.0", "id": request_id, "method": method, "params": params,
+        }) + "\n")
+        process.stdin.flush()
+        while True:
+            line = process.stdout.readline()
+            assert line, f"Packaged MCP exited before replying to {method}"
+            reply = json.loads(line)
+            if reply.get("id") == request_id:
+                return reply
+
+    try:
+        initialized = request(1, "initialize", {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "packaged-powershell-shutdown-smoke", "version": "1"},
+        })
+        assert initialized["result"]["serverInfo"]["name"] == "concat", initialized
+        process.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+        process.stdin.flush()
+        script = (
+            "[System.IO.File]::WriteAllText($env:SCENEBUILDER_SMOKE_PID_FILE, [string]$PID); "
+            "Start-Sleep -Seconds 30"
+        )
+        started = request(2, "tools/call", {"name": "powershell_execute", "arguments": {
+            "path": str(project), "script": script, "confirm": True,
+            "background": True, "timeoutSeconds": 60,
+        }})["result"]["structuredContent"]
+        assert started["phase"] == "running" and started["background"] is True, started
+        deadline = time.monotonic() + 5
+        while not pid_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert pid_file.is_file(), "Background PowerShell did not publish its process ID"
+        child_pid = pid_file.read_text(encoding="utf-8").strip()
+        assert child_pid.isdigit(), child_pid
+
+        # EOF must invoke powershell::shutdown and reap the child process tree.
+        process.stdin.close()
+        assert process.wait(timeout=15) == 0, "Packaged MCP did not exit cleanly"
+        remaining = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {child_pid}", "/NH"],
+            capture_output=True, text=True, timeout=10,
+        )
+        assert child_pid not in remaining.stdout, (
+            f"PowerShell child {child_pid} survived MCP shutdown: {remaining.stdout}"
+        )
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+
+
 def main():
     exe = Path(sys.argv[1]).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="concat-mcp-smoke-") as root:
@@ -265,6 +335,7 @@ def main():
         assert "SCENEBUILDER_POWERSHELL_SMOKE_OK" in powershell["stdout"], powershell
         assert powershell["background"] is False, powershell
         run_background_powershell_lifecycle(exe, env, powershell_project)
+        run_background_powershell_shutdown(exe, env, powershell_project)
         # Explicit live mode must fail closed without a running opted-in GUI,
         # not silently run a headless engine or claim a project lock.
         denied = run(exe, ["--mcp", "live"], env, [])
