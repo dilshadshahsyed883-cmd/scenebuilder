@@ -20,7 +20,10 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use concat_core::animate::{Animation, Ease, Key, Track};
+use concat_core::timeline::Transform;
 use concat_host::preview::FrameSpec;
+use serde_json::json;
 use concat_project::model::Project;
 
 use crate::host::{spawn_detached, spawn_frame};
@@ -286,11 +289,13 @@ impl MonitorPane {
                                 return Err("HyperFrames workspace has no project root".to_owned());
                             };
                             let source_time = hyperframes_source_time(clip, spec.time);
+                            let transform = hyperframes_transform(clip, spec.time);
                             let png = concat_mcp::hyperframes_preview_frame(
                                 &project_root.to_string_lossy(),
                                 source_time,
                                 width,
                                 height,
+                                transform,
                             ).map_err(|error| error.to_string())?;
                             let elapsed = (spec.time - clip.start).clamp(0.0, clip.duration.max(0.0));
                             let mut opacity = clip.opacity.clamp(0.0, 1.0);
@@ -337,6 +342,74 @@ impl MonitorPane {
             },
         );
     }
+}
+
+fn hyperframes_transform(
+    clip: &concat_export::ExportClip,
+    timeline_time: f64,
+) -> serde_json::Value {
+    // Match the engine's clip-local animation clock and easing rather than
+    // approximating keyframes in the browser.
+    let fraction = if clip.duration.is_finite() && clip.duration > 0.0 && timeline_time.is_finite() {
+        ((timeline_time - clip.start) / clip.duration).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    let mut scale = Vec::new();
+    let mut offset_x = Vec::new();
+    let mut offset_y = Vec::new();
+    let mut rotation = Vec::new();
+    let mut opacity = Vec::new();
+    for key in &clip.animation {
+        let sampled = Key {
+            at: key.at,
+            value: key.value,
+            ease: Ease::new(key.ease[0], key.ease[1], key.ease[2], key.ease[3]),
+        };
+        match key.property.as_str() {
+            "scale" => scale.push(sampled),
+            "offsetX" => offset_x.push(sampled),
+            "offsetY" => offset_y.push(sampled),
+            "rotation" => rotation.push(sampled),
+            "opacity" => opacity.push(sampled),
+            _ => {}
+        }
+    }
+
+    let animation = Animation {
+        scale: Track::new(scale),
+        offset_x: Track::new(offset_x),
+        offset_y: Track::new(offset_y),
+        rotation: Track::new(rotation),
+        opacity: Track::new(opacity),
+        ..Animation::default()
+    };
+    let transform = animation.transform_at(
+        Transform {
+            scale: clip.scale,
+            offset_x: clip.offset_x,
+            offset_y: clip.offset_y,
+            rotation: clip.rotation,
+            stretch_x: clip.stretch_x,
+            stretch_y: clip.stretch_y,
+        },
+        fraction,
+    );
+
+    json!({
+        "scale": transform.scale,
+        "stretchX": transform.stretch_x,
+        "stretchY": transform.stretch_y,
+        "offsetX": transform.offset_x,
+        "offsetY": transform.offset_y,
+        "rotation": transform.rotation,
+        // Base opacity is applied once by native alpha compositing; only the
+        // animated multiplier belongs in the captured PNG's alpha.
+        "opacity": animation.opacity_at(1.0, fraction),
+        "flipH": clip.flip_h,
+        "flipV": clip.flip_v
+    })
 }
 
 fn hyperframes_source_time(clip: &concat_export::ExportClip, timeline_time: f64) -> f64 {
