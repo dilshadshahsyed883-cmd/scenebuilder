@@ -260,16 +260,23 @@ def _run(command, cwd: Path, timeout: int, cancel, status, stage: str, compositi
                     if len(logs) > 100:
                         logs = logs[-100:]
                     lower = clean.lower()
+                    progress = None
+                    frame_match = re.search(r"(\d+)\s*/\s*(\d+)\s*frames?", clean, re.I)
                     if any(token in lower for token in ("downloading chrome", "checking browser", "preparing browser", "installing browser")):
                         current_stage = "preparing_browser"
                     elif "encoding" in lower or "muxing" in lower:
                         current_stage = "encoding"
-                    elif "frame" in lower:
+                    elif frame_match:
                         current_stage = "capturing_frames"
+                        done, total = int(frame_match.group(1)), int(frame_match.group(2))
+                        if total > 0 and done <= total:
+                            progress = {"stage":"capturing_frames","framesCompleted":done,
+                                        "framesTotal":total,"percent":min(100, done * 100 // total)}
                     _status(
                         status,
                         hyperframes_state=current_stage,
                         hyperframes_composition_id=composition_id,
+                        hyperframes_progress=progress,
                         hyperframes_message=clean[:300],
                         hyperframes_logs="\n".join(logs)[-12000:],
                     )
@@ -321,6 +328,12 @@ def _probe(path: Path):
 def _render_one(cli: str, workspace: Path, binding: dict, output: Path, cancel, status):
     index = workspace / "index.html"
     original = index.read_text(encoding="utf-8")
+    renders = workspace / "renders"
+    if renders.is_symlink():
+        raise RuntimeError("HyperFrames renders directory must not be a symlink")
+    renders.mkdir(parents=True, exist_ok=True)
+    cli_output = renders / f"scene-builder-remote-{binding['compositionId']}.mov"
+    cli_output.unlink(missing_ok=True)
     try:
         index.write_text(_filtered_index(original, binding), encoding="utf-8")
         _status(
@@ -343,14 +356,16 @@ def _render_one(cli: str, workspace: Path, binding: dict, output: Path, cancel, 
             [
                 cli, "render", "--browser-gpu", "--format", "mov",
                 "--quality", "delivery", "--fps", "30",
-                "--output", str(output), "--sdr",
+                "--output", str(cli_output), "--sdr",
             ],
             workspace, 7200, cancel, status, "render", binding["compositionId"],
         )
     finally:
         index.write_text(original, encoding="utf-8")
-    if not output.is_file() or output.is_symlink() or output.stat().st_size < 1024:
+    if not cli_output.is_file() or cli_output.is_symlink() or cli_output.stat().st_size < 1024:
         raise RuntimeError(f"HyperFrames produced no usable MOV for {binding['compositionId']}")
+    _probe(cli_output)
+    shutil.move(str(cli_output), str(output))
     return _probe(output)
 
 
