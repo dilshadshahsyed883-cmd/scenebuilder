@@ -20,7 +20,7 @@
 //! through the frame pool, the plan and every cache for one reader.
 
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{atomic::{AtomicU64, Ordering}, OnceLock};
 
 /// Bytes per pixel of an eight-bit frame, the format nearly everything uses.
 pub const BYTES_PER_PIXEL: usize = 4;
@@ -60,6 +60,7 @@ pub enum Signal {
 
 /// The next frame identity; see [`Frame::id`].
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+static SRGB_TO_BT709: OnceLock<[u8; 256]> = OnceLock::new();
 
 fn mint() -> u64 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
@@ -174,9 +175,9 @@ impl Frame {
         if pixels.len() != Self::byte_len(width, height) {
             return None;
         }
-        for pixel in pixels.chunks_exact_mut(BYTES_PER_PIXEL) {
-            for channel in &mut pixel[..3] {
-                let srgb = f32::from(*channel) / 255.0;
+        let lookup = SRGB_TO_BT709.get_or_init(|| {
+            std::array::from_fn(|value| {
+                let srgb = value as f32 / 255.0;
                 let linear = if srgb <= 0.04045 {
                     srgb / 12.92
                 } else {
@@ -187,7 +188,12 @@ impl Frame {
                 } else {
                     1.099 * linear.powf(0.45) - 0.099
                 };
-                *channel = (bt709.clamp(0.0, 1.0) * 255.0).round() as u8;
+                (bt709.clamp(0.0, 1.0) * 255.0).round() as u8
+            })
+        });
+        for pixel in pixels.chunks_exact_mut(BYTES_PER_PIXEL) {
+            for channel in &mut pixel[..3] {
+                *channel = lookup[usize::from(*channel)];
             }
         }
         Self::from_rgba(width, height, pixels)
