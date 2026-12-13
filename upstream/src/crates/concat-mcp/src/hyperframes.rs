@@ -1884,8 +1884,12 @@ fn import_render(args: Value, backend: &mut dyn Backend, prepared: Option<(PathB
         let after_render = project_view(backend,path)?;
         require_revision(&after_render,&expected_revision)?;
         let imported = backend.call(Request::MediaImport {
-            path:path.to_owned(),
-            file:output.to_string_lossy().into_owned()
+            path: path.to_owned(),
+            file: output.to_string_lossy().into_owned(),
+            // The render output already lives in the project's managed workspace.
+            // Keep its workspace path; do not create a duplicate media-folder copy.
+            copy_to_project: false,
+            provenance: None,
         })?;
         let after_import = imported.clone();
         let imported_media_id = imported.get("createdId").and_then(Value::as_str).map(str::to_owned);
