@@ -17,6 +17,7 @@
 //! stage and the lanes, so they live with the timeline's.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use concat_host::preview::FrameSpec;
@@ -254,6 +255,18 @@ impl MonitorPane {
         if !studio.playing {
             self.cadence.report(studio.project().active().video.rate());
         }
+        let hyperframes_clips = clips.iter()
+            .filter(|clip| clip.path.starts_with("hyperframes://"))
+            .cloned()
+            .collect::<Vec<_>>();
+        let base_clips = if hyperframes_clips.is_empty() {
+            Arc::clone(&clips)
+        } else {
+            Arc::new(clips.iter()
+                .filter(|clip| !clip.path.starts_with("hyperframes://"))
+                .cloned()
+                .collect())
+        };
         let monitor = studio.host.monitor.clone();
         self.busy = true;
         self.wanted = false;
@@ -262,13 +275,39 @@ impl MonitorPane {
             move || {
                 // On the window's device the frame stays a texture; without
                 // one it comes back as pixels and is uploaded here.
-                let frame = if monitor.has_gpu() {
+                let frame = if !hyperframes_clips.is_empty() {
+                    monitor.frame(Arc::clone(&base_clips), &settings, spec).and_then(|mut bytes| {
+                        for clip in &hyperframes_clips {
+                            if clip.hidden || spec.time < clip.start || spec.time >= clip.start + clip.duration {
+                                continue;
+                            }
+                            let Some(workspace) = clip.path.strip_prefix("hyperframes://") else { continue; };
+                            let Some(project_root) = Path::new(workspace).parent() else {
+                                return Err("HyperFrames workspace has no project root".to_owned());
+                            };
+                            let source_time = hyperframes_source_time(clip, spec.time);
+                            let png = concat_mcp::hyperframes_preview_frame(
+                                &project_root.to_string_lossy(),
+                                source_time,
+                                width,
+                                height,
+                            ).map_err(|error| error.to_string())?;
+                            let elapsed = (spec.time - clip.start).clamp(0.0, clip.duration.max(0.0));
+                            let mut opacity = clip.opacity.clamp(0.0, 1.0);
+                            if clip.video_fade_in > 0.0 {
+                                opacity *= (elapsed / clip.video_fade_in).clamp(0.0, 1.0);
+                            }
+                            composite_hyperframes_png(&mut bytes, &png, width, height, opacity)?;
+                        }
+                        Ok(Picture::Pixels(bytes, width, height))
+                    })
+                } else if monitor.has_gpu() {
                     monitor
-                        .frame_sources(Arc::clone(&clips), &settings, spec)
+                        .frame_sources(Arc::clone(&base_clips), &settings, spec)
                         .map(Picture::Sources)
                 } else {
                     monitor
-                        .frame(Arc::clone(&clips), &settings, spec)
+                        .frame(Arc::clone(&base_clips), &settings, spec)
                         .map(|bytes| Picture::Pixels(bytes, width, height))
                 };
                 // Decode-ahead for whatever comes next, on a worker of its
@@ -286,7 +325,7 @@ impl MonitorPane {
                     } else {
                         2
                     };
-                    spawn_detached(move || monitor.prefetch(clips, &settings, spec, ahead));
+                    spawn_detached(move || monitor.prefetch(base_clips, &settings, spec, ahead));
                 }
                 frame
             },
@@ -295,6 +334,78 @@ impl MonitorPane {
             },
         );
     }
+}
+
+fn hyperframes_source_time(clip: &concat_export::ExportClip, timeline_time: f64) -> f64 {
+    let elapsed = (timeline_time - clip.start).clamp(0.0, clip.duration.max(0.0));
+    if clip.speed_curve.is_empty() || clip.duration <= 0.0 {
+        return clip.source_start + elapsed * clip.speed;
+    }
+    let fraction = (elapsed / clip.duration).clamp(0.0, 1.0);
+    let mut points = clip.speed_curve.clone();
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let speed_at = |at: f64| -> f64 {
+        let Some(first) = points.first() else { return clip.speed; };
+        if at <= first.0 { return first.1; }
+        for pair in points.windows(2) {
+            let (a_at, a_speed) = pair[0];
+            let (b_at, b_speed) = pair[1];
+            if at <= b_at {
+                let span = (b_at - a_at).max(f64::EPSILON);
+                let mix = ((at - a_at) / span).clamp(0.0, 1.0);
+                return a_speed + (b_speed - a_speed) * mix;
+            }
+        }
+        points.last().map(|point| point.1).unwrap_or(clip.speed)
+    };
+    let mut cursor = 0.0;
+    let mut consumed = 0.0;
+    while cursor < fraction {
+        let next = points.iter().map(|point| point.0)
+            .filter(|at| *at > cursor + 1e-9)
+            .fold(fraction, f64::min)
+            .min(fraction);
+        let from_speed = speed_at(cursor);
+        let to_speed = speed_at(next);
+        consumed += (from_speed + to_speed) * 0.5 * (next - cursor);
+        if next <= cursor { break; }
+        cursor = next;
+    }
+    clip.source_start + clip.duration * consumed
+}
+
+fn composite_hyperframes_png(
+    base: &mut [u8],
+    png: &[u8],
+    width: u32,
+    height: u32,
+    opacity: f64,
+) -> Result<(), String> {
+    let expected = width as usize * height as usize * 4;
+    if base.len() != expected {
+        return Err("Native monitor frame is not RGBA".to_owned());
+    }
+    let decoded = image::load_from_memory(png)
+        .map_err(|error| format!("HyperFrames PNG decode: {error}"))?;
+    let mut overlay = decoded.to_rgba8();
+    if overlay.dimensions() != (width, height) {
+        overlay = image::imageops::resize(
+            &overlay, width, height, image::imageops::FilterType::Lanczos3
+        );
+    }
+    let opacity = opacity.clamp(0.0, 1.0);
+    for (destination, source) in base.chunks_exact_mut(4).zip(overlay.as_raw().chunks_exact(4)) {
+        let alpha = (f64::from(source[3]) / 255.0) * opacity;
+        let inverse = 1.0 - alpha;
+        for channel in 0..3 {
+            destination[channel] = (
+                f64::from(source[channel]) * alpha
+                    + f64::from(destination[channel]) * inverse
+            ).round().clamp(0.0, 255.0) as u8;
+        }
+        destination[3] = 255;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
