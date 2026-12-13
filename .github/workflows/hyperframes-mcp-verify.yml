@@ -21,7 +21,8 @@ permissions:
 
 concurrency:
   group: hyperframes-mcp-verify-${{ github.ref }}
-  cancel-in-progress: true
+  # Keep the active Windows compile/test run alive while rapid follow-up commits queue.
+  cancel-in-progress: false
 
 jobs:
   verify:
