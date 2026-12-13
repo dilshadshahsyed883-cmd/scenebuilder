@@ -96,7 +96,7 @@ class TransitionTimingTests(unittest.TestCase):
     def test_temporal_shutter_is_opt_in_and_bounded(self):
         default = Transition("dissolve", FrameSpan(10, 15))
         self.assertEqual(default.shutter_angle, 0.0)
-        self.assertEqual(default.shutter_samples, 8)
+        self.assertEqual(default.shutter_samples, 16)
         enabled = Transition("dissolve", FrameSpan(10, 15),
                              shutter_angle=180, shutter_samples=16)
         self.assertEqual((enabled.shutter_angle, enabled.shutter_samples), (180, 16))
