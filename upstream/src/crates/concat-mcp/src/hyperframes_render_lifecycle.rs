@@ -172,13 +172,13 @@ fn workspace_state(
     if terminal_phase(phase) {
         return Ok((false, false, None));
     }
-    if render_lock_path(root).exists()
-        && matches!(
-            phase,
-            "queued" | "checking" | "preparing_browser" | "rendering"
-                | "capturing_frames" | "encoding"
-        )
-    {
+    if matches!(
+        phase,
+        "queued" | "checking" | "preparing_browser" | "rendering"
+            | "capturing_frames" | "encoding"
+    ) {
+        // The lock itself participates in the existing workspace fingerprint.
+        // Defer until the worker exits to avoid a lock-create/remove race.
         return Ok((false, true, None));
     }
     if phase == "ready" && render_lock_path(root).exists() {
@@ -277,9 +277,22 @@ fn start(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     let expected_revision = required_string(&args, "expectedRevision")?.to_owned();
     let root = canonical_project(path)?;
 
+    reap_stale_jobs(path, &root, backend)?;
+    {
+        let jobs = registry()
+            .lock()
+            .map_err(|_| ApiError::failed("Render lifecycle metadata is unavailable"))?;
+        if let Some((job_id, meta)) = jobs.iter().find(|(_, meta)| {
+            meta.project.as_path() == root.as_path() && active_phase(&meta.phase)
+        }) {
+            return Err(ApiError::new(
+                ErrorCode::Busy,
+                format!("Render job {job_id} is still {}. Import it or cancel it before starting another render for this project.", meta.phase),
+            ));
+        }
+    }
     crate::hyperframes::run("hyperframes_project", json!({"path":path}), backend)?;
     let workspace_revision = crate::hyperframes::preview_revision(path)?;
-    reap_stale_jobs(path, &root, backend)?;
 
     let mut result = crate::hyperframes::run("hyperframes_render", args, backend)?;
     let job_id = result["jobId"]
