@@ -525,8 +525,24 @@ fn ensure_capture_session(
         .stderr(Stdio::null());
     let mut child = command.spawn()
         .map_err(|error| failed(format!("Could not start HyperFrames monitor browser: {error}")))?;
-    let stdin = child.stdin.take().ok_or_else(|| failed("Preview capture stdin was not available"))?;
-    let stdout = child.stdout.take().ok_or_else(|| failed("Preview capture stdout was not available"))?;
+    let stdin = match child.stdin.take() {
+        Some(stdin) => stdin,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_dir_all(&helper_dir);
+            return Err(failed("Preview capture stdin was not available"));
+        }
+    };
+    let stdout = match child.stdout.take() {
+        Some(stdout) => stdout,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_dir_all(&helper_dir);
+            return Err(failed("Preview capture stdout was not available"));
+        }
+    };
     let (sender, responses) = mpsc::channel::<String>();
     thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
@@ -538,12 +554,28 @@ fn ensure_capture_session(
             }
         }
     });
-    let ready_line = responses.recv_timeout(Duration::from_secs(45))
-        .map_err(|_| failed("HyperFrames monitor browser did not become ready within 45 seconds"))?;
-    let ready: Value = serde_json::from_str(&ready_line)
-        .map_err(|error| failed(format!("Invalid HyperFrames capture startup response: {error}")))?;
+    let ready_line = match responses.recv_timeout(Duration::from_secs(45)) {
+        Ok(line) => line,
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_dir_all(&helper_dir);
+            return Err(failed("HyperFrames monitor browser did not become ready within 45 seconds"));
+        }
+    };
+    let ready: Value = match serde_json::from_str(&ready_line) {
+        Ok(ready) => ready,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_dir_all(&helper_dir);
+            return Err(failed(format!("Invalid HyperFrames capture startup response: {error}")));
+        }
+    };
     if ready.get("ready").and_then(Value::as_bool) != Some(true) {
         let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&helper_dir);
         return Err(failed(format!("HyperFrames monitor browser failed to start: {}", tail(&ready.to_string(), 1800))));
     }
     let session = Arc::new(Mutex::new(CaptureSession {
@@ -652,8 +684,18 @@ fn stop_capture(root: &Path) {
         if let Ok(mut capture) = capture.lock() {
             let _ = writeln!(capture.stdin, "{{\"cmd\":\"stop\"}}");
             let _ = capture.stdin.flush();
-            let _ = capture.responses.recv_timeout(Duration::from_secs(3));
-            let _ = capture.child.kill();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                match capture.child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+                    _ => {
+                        let _ = capture.child.kill();
+                        let _ = capture.child.wait();
+                        break;
+                    }
+                }
+            }
             let _ = fs::remove_dir_all(&capture.helper_dir);
         }
     }
