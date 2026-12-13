@@ -13,6 +13,9 @@ import stat
 import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
+from html.parser import HTMLParser
+from urllib.parse import unquote, urlsplit
+import posixpath
 
 # Works both as a Python module and when invoked directly as an offline CLI.
 try:
@@ -160,6 +163,97 @@ def _validate_hyperframes_bindings(workspace: Path, available_paths: set[str]) -
     return bindings
 
 
+class _HyperFramesHTMLRefs(HTMLParser):
+    def __init__(self, *, root_index: bool, bound_sources: set[str]):
+        super().__init__(convert_charrefs=True)
+        self.root_index = root_index
+        self.bound_sources = bound_sources
+        self.references = []
+        self.current = None
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if tag == "style":
+            self.current = "style"
+        elif tag == "script":
+            script_type = (values.get("type") or "").lower()
+            self.current = "script" if not script_type or "javascript" in script_type or script_type == "module" else None
+        for key in ("src", "poster", "xlink:href"):
+            if values.get(key):
+                self.references.append(values[key])
+        if tag == "link" and values.get("href"):
+            rel = set((values.get("rel") or "").lower().split())
+            if rel.intersection({"stylesheet", "preload", "modulepreload", "icon", "manifest"}):
+                self.references.append(values["href"])
+        composition_source = values.get("data-composition-src")
+        if composition_source and (not self.root_index or composition_source in self.bound_sources):
+            self.references.append(composition_source)
+        if values.get("srcset"):
+            for candidate in values["srcset"].split(","):
+                candidate = candidate.strip().split()
+                if candidate:
+                    self.references.append(candidate[0])
+        if values.get("style"):
+            self.references.extend(_css_references(values["style"]))
+
+    def handle_endtag(self, tag):
+        if tag in ("style", "script"):
+            self.current = None
+
+    def handle_data(self, data):
+        if self.current == "style":
+            self.references.extend(_css_references(data))
+        elif self.current == "script":
+            self.references.extend(_js_references(data))
+
+
+def _css_references(source: str) -> list[str]:
+    references = re.findall(r"url\(\s*['\"]?([^'\")]+)['\"]?\s*\)", source, flags=re.I)
+    references.extend(re.findall(r"@import\s+(?:url\()?['\"]([^'\"]+)['\"]", source, flags=re.I))
+    return references
+
+
+def _js_references(source: str) -> list[str]:
+    if re.search(r"\bimport\s*\(\s*(?!['\"])", source) or re.search(r"\bfetch\s*\(\s*(?!['\"])", source):
+        raise TransferError("HyperFrames source contains a dynamic dependency that cannot be packaged safely")
+    patterns = (
+        r"\bimport\s*(?:\(\s*)?['\"]([^'\"]+)['\"]",
+        r"\bfrom\s*['\"]([^'\"]+)['\"]",
+        r"\bnew\s+URL\s*\(\s*['\"]([^'\"]+)['\"]",
+        r"\bfetch\s*\(\s*['\"]([^'\"]+)['\"]",
+    )
+    return [match for pattern in patterns for match in re.findall(pattern, source)]
+
+
+def _resolve_hyperframes_reference(current: str, reference: str, available: set[str]) -> str | None:
+    reference = reference.strip()
+    if not reference or reference.startswith("#"):
+        return None
+    parsed = urlsplit(reference)
+    if parsed.scheme:
+        if parsed.scheme.lower() in {"data", "blob", "mailto", "tel", "about"}:
+            return None
+        raise TransferError(f"Unsupported external HyperFrames dependency in {current}: {reference}")
+    if parsed.netloc:
+        raise TransferError(f"Unsupported external HyperFrames dependency in {current}: {reference}")
+    raw_path = unquote(parsed.path)
+    if not raw_path:
+        return None
+    if raw_path.startswith("/"):
+        candidate = raw_path.lstrip("/")
+    else:
+        candidate = posixpath.join(posixpath.dirname(current), raw_path)
+    normalized = posixpath.normpath(candidate)
+    if normalized in ("", ".", "..") or normalized.startswith("../") or normalized.startswith("/"):
+        raise TransferError(f"HyperFrames dependency escapes its workspace: {reference}")
+    if normalized not in available:
+        raise TransferError(
+            f"Missing local HyperFrames dependency referenced by {current}: {reference}. "
+            "External URLs and unbundled npm packages are not supported in GPU jobs."
+        )
+    return normalized
+
+
 def _hyperframes_sources(root: Path):
     workspace = root / "HyperFrames"
     if workspace.is_symlink():
@@ -175,8 +269,6 @@ def _hyperframes_sources(root: Path):
     if binding_manifest.is_symlink():
         raise TransferError("HyperFrames binding manifest must not be a symlink")
     if not binding_manifest.is_file():
-        # Do not ship unrelated or unbound HTML from a workspace. The native
-        # media-only ZIP remains unchanged until a composition is explicitly bound.
         return [], None
     try:
         binding_document = json.loads(binding_manifest.read_text(encoding="utf-8"))
@@ -189,8 +281,11 @@ def _hyperframes_sources(root: Path):
         raise TransferError("Unsupported HyperFrames binding manifest")
     if not binding_document["bindings"]:
         return [], None
-    files = []
-    total = 0
+    bound_sources = {
+        _safe_workspace_relative(item.get("source"))
+        for item in binding_document["bindings"] if isinstance(item, dict)
+    }
+    available_files = {}
     for directory, subdirs, filenames in os.walk(workspace, followlinks=False):
         current = Path(directory)
         for name in list(subdirs):
@@ -211,31 +306,68 @@ def _hyperframes_sources(root: Path):
             resolved = source.resolve(strict=True)
             if not resolved.is_relative_to(canonical_workspace) or not resolved.is_file():
                 raise TransferError("HyperFrames source resolves outside its workspace")
-            size = resolved.stat().st_size
-            total += size
-            if total > MAX_HYPERFRAMES_BYTES:
-                raise TransferError("HyperFrames source package exceeds 100 GiB")
-            files.append(("hyperframes/" + relative, resolved, sha256(resolved), size))
-            if len(files) > MAX_HYPERFRAMES_FILES:
+            available_files[relative] = (resolved, sha256(resolved), resolved.stat().st_size)
+            if len(available_files) > MAX_HYPERFRAMES_FILES:
                 raise TransferError("HyperFrames workspace exceeds 10000 source files")
-    if not any(member == "hyperframes/index.html" for member, *_ in files):
-        raise TransferError("HyperFrames workspace exists but index.html is missing or unsupported")
-    files.sort(key=lambda item: item[0])
+    required_roots = {"index.html", "scene-builder-bindings.json", *bound_sources}
+    missing_roots = required_roots - set(available_files)
+    if missing_roots:
+        raise TransferError("HyperFrames workspace is missing bound source files: " + ", ".join(sorted(missing_roots)))
+    if available_files["index.html"][2] == 0:
+        raise TransferError("HyperFrames index.html is empty")
+    _validate_hyperframes_bindings(workspace, set(available_files))
+
+    # Package only the dependency closure of the root page and explicitly bound
+    # compositions. Unbound composition hosts in index.html are deliberately
+    # ignored; nested composition references inside a bound source are included.
+    pending = list(sorted(required_roots))
+    included = set()
+    while pending:
+        relative = pending.pop()
+        if relative in included:
+            continue
+        included.add(relative)
+        source_path, _, _ = available_files[relative]
+        suffix = source_path.suffix.lower()
+        if suffix not in {".html", ".htm", ".css", ".js", ".mjs", ".cjs"}:
+            continue
+        try:
+            source_text = source_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            raise TransferError(f"HyperFrames source is not readable UTF-8: {relative}") from None
+        if suffix in {".html", ".htm"}:
+            parser = _HyperFramesHTMLRefs(root_index=relative == "index.html", bound_sources=bound_sources)
+            parser.feed(source_text)
+            references = parser.references
+        elif suffix == ".css":
+            references = _css_references(source_text)
+        else:
+            references = _js_references(source_text)
+        for reference in references:
+            resolved = _resolve_hyperframes_reference(relative, reference, set(available_files))
+            if resolved is not None and resolved not in included:
+                pending.append(resolved)
+    files = []
+    total = 0
+    for relative in sorted(included):
+        source, digest, size = available_files[relative]
+        total += size
+        if total > MAX_HYPERFRAMES_BYTES:
+            raise TransferError("HyperFrames dependency package exceeds 100 GiB")
+        files.append(("hyperframes/" + relative, source, digest, size))
     metadata = {
         "version": 1,
         "workspace": "HyperFrames",
+        "dependency_closure": "static-local-v1",
         "files": [
             {"path": member.removeprefix("hyperframes/"), "member": member,
              "sha256": digest, "size": size}
             for member, _, digest, size in files
         ],
     }
-    bindings = _validate_hyperframes_bindings(
-        workspace, {member.removeprefix("hyperframes/") for member, *_ in files}
-    )
+    bindings = _validate_hyperframes_bindings(workspace, included)
     metadata["binding_count"] = len(bindings)
     return files, metadata
-
 
 def requires_compound_renderer(project: dict) -> bool:
     timelines = project.get("timelines") or [project]
