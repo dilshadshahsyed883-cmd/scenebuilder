@@ -31,8 +31,8 @@ HyperFrames is integrated into the existing Scene Builder MCP. There is **no sec
 - hyperframes_doctor: check the local HyperFrames CLI, Node.js, FFmpeg and browser prerequisites. Node.js 22.19.0 or newer is enforced before the CLI starts.
 - hyperframes_project: create/open SceneBuilderProject/HyperFrames; synchronize canvas dimensions and exact rational frame rate from the active Scene Builder timeline.
 - hyperframes_context: inspect active timeline, tracks, media and clip timing with a revision token.
-- hyperframes_prepare_sources: copy selected media to workspace-relative assets/ paths. Existing files are compared byte-for-byte before reuse; content-fingerprint suffixes make changed source copies repeatable; symlink destinations are refused.
-- hyperframes_catalog: list the official registry or search by query/tag/type.
+- hyperframes_prepare_sources: copy selected media to workspace-relative assets/ paths. Absolute media paths and paths relative to the Scene Builder project root are supported. Existing files are compared byte-for-byte before reuse; content-fingerprint suffixes make changed source copies repeatable; symlink destinations are refused.
+- hyperframes_catalog: list the official registry or search by query/tag/type. Defaults to 50 results and supports a limit up to 100; reports totalItems and whether the result was truncated.
 - hyperframes_add: install an exact registry item. Accepts optional per-instance variables and trackIndex. Returns written and preserved workspace-relative files and mounts supported blocks natively.
 - hyperframes_compose: write and mount a custom nested composition. Requires a template-wrapped div#root with a matching data-composition-id. trackIndex controls stacking order. Existing files are protected unless replaceExisting=true.
 - hyperframes_check: run the HyperFrames quality gate and return its structured report, including non-zero findings.
