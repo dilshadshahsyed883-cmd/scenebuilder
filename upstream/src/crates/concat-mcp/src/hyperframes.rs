@@ -136,6 +136,27 @@ pub fn schema(name: &str) -> Value {
                 "start":{"type":"number","minimum":0,"maximum":86400},
                 "duration":{"type":"number","exclusiveMinimum":0,"maximum":86400},
                 "trackIndex":{"type":"integer","minimum":0,"maximum":1024},
+                "timelineBinding":{
+                    "type":"object",
+                    "properties":{
+                        "trackId":{"type":"string","minLength":1,"maxLength":128},
+                        "start":{"type":"number","minimum":0,"maximum":86400},
+                        "duration":{"type":"number","exclusiveMinimum":0,"maximum":86400},
+                        "sourceOffset":{"type":"number","minimum":0,"maximum":86400,"default":0},
+                        "speed":{"type":"number","minimum":0.1,"maximum":4,"default":1},
+                        "opacity":{"type":"number","minimum":0,"maximum":1,"default":1},
+                        "scale":{"type":"number","minimum":0.01,"maximum":10,"default":1},
+                        "offsetX":{"type":"number","minimum":-2,"maximum":2,"default":0},
+                        "offsetY":{"type":"number","minimum":-2,"maximum":2,"default":0},
+                        "rotation":{"type":"number","minimum":-360,"maximum":360,"default":0},
+                        "flipH":{"type":"boolean","default":false},
+                        "flipV":{"type":"boolean","default":false},
+                        "blend":{"type":"string","enum":["normal","multiply","screen","add","lighten","darken"],"default":"normal"},
+                        "alpha":{"type":"boolean","default":true}
+                    },
+                    "additionalProperties":false,
+                    "description":"Explicit native timeline binding. Times are timeline seconds; sourceOffset and speed address the HyperFrames composition. trackId may be omitted to target the topmost visible video track."
+                },
                 "replaceExisting":{"type":"boolean"}
             },
             "required":["path","compositionId","html","start","duration"],
