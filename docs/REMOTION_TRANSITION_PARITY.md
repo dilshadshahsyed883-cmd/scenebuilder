@@ -110,7 +110,7 @@ The native transition engine uses half-open frame spans and explicit SFX mapping
 | Priority | Gap | Required behavior |
 | --- | --- | --- |
 | 1 | Shared timing contract | **Implemented:** six bounded curves, deterministic frame-index evaluation, linear default and exact endpoints across desktop preview/export and Python CUDA |
-| 2 | Transition motion blur | Hybrid CUDA source implementation committed; bounded opt-in shutter controls and regression tests authored. Test execution, real NVIDIA acceptance and desktop preview/export parity remain pending. |
+| 2 | Transition motion blur | Hybrid CUDA and desktop WGPU monitor-preview source implementations committed; bounded opt-in controls and regression tests authored. Final local WGPU export, test execution, real NVIDIA acceptance and visual parity remain pending. |
 | 3 | Cut-relative overlays | Pending: center on a selected cut, support an integer-frame offset and preserve both scene durations |
 | 4 | Presentation audit | **Audit complete:** 21 reference presentations classified; `concat.ripple` implemented as the first verified missing effect; four no-direct-mapping entries remain |
 | 5 | Visual acceptance | Pending: compare desktop preview with real NVIDIA CUDA exports, including alpha, timing, SFX and render cost |
