@@ -27,8 +27,8 @@ from .scaling import fit_rgba_to_canvas
 from .compositor import Layer, composite
 from .contract import FrameRate, cuda
 from .filters import (FilterSettings, apply as filter_picture, apply_contrast,
-                      apply_exposure, apply_saturation, CINEMATIC_LUT_IDS, apply_cinematic_lut,
-                      CINEMATIC_EFFECT_PARAMS, apply_cinematic_effect)
+                      apply_exposure, apply_saturation, apply_vignette, CINEMATIC_LUT_IDS,
+                      apply_cinematic_lut, CINEMATIC_EFFECT_PARAMS, apply_cinematic_effect)
 from .adjust import Adjust, apply_adjust
 from .project import CONTRAST, EXPOSURE, SATURATION, VIGNETTE, FPS, HEIGHT, WIDTH, NativeColorEffect, MotionBlur, AnimationBlur, GaussianBlur, NativeCut, Picture, load_project
 from .motion_blur import apply_motion_blur, apply_animation_blur
