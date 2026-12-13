@@ -3613,6 +3613,24 @@ impl PreviewSources {
         &self.plan
     }
 
+    /// Adds a browser-captured picture as an ordinary timeline layer.
+    ///
+    /// The caller supplies its resolved track, geometry and opacity. Sorting
+    /// by track keeps it in the same bottom-to-top order as native footage.
+    /// Temporal shutter accumulation is already a finished frame, so it
+    /// cannot accept another layer without re-rendering its samples.
+    pub fn add_external_layer(&mut self, layer: PlannedLayer) -> Result<(), String> {
+        if self.temporal_frame.is_some() {
+            return Err(
+                "HyperFrames live preview cannot be combined with temporal shutter accumulation"
+                    .to_owned(),
+            );
+        }
+        self.plan.layers.push(layer);
+        self.plan.layers.sort_by_key(|layer| layer.track);
+        Ok(())
+    }
+
     /// Whether the frame cannot be drawn from [`PreviewSources::plan`]
     /// alone, and can only be drawn whole through
     /// [`PreviewSources::composite`]: a live transition is a two-input
