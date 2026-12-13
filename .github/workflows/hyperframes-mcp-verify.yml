@@ -1,0 +1,31 @@
+name: HyperFrames MCP verification
+
+on:
+  push:
+    branches: [hyperframes]
+    paths:
+      - "upstream/src/crates/concat-mcp/**"
+      - "upstream/src/crates/concat-api/**"
+      - "upstream/src/crates/concat-project/**"
+      - "upstream/src/Cargo.toml"
+      - ".github/workflows/hyperframes-mcp-verify.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Compile and test HyperFrames MCP integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Rust 1.93
+        uses: dtolnay/rust-toolchain@1.93.0
+
+      - name: Compile and run MCP unit tests
+        run: cargo test -p concat-mcp
+        working-directory: upstream/src
