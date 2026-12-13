@@ -1050,6 +1050,8 @@ def render_and_composite(project: Path, candidate: Path, attempt_dir: Path, *, s
         hyperframes_frame_transport=report.get("hyperframes_frame_transport"),
         hyperframes_zero_copy=report.get("hyperframes_zero_copy"),
         hyperframes_frames_uploaded=report.get("hyperframes_frames_uploaded"),
+        hyperframes_blend_modes=report.get("hyperframes_blend_modes"),
+        hyperframes_target_tracks=report.get("hyperframes_target_tracks"),
         hyperframes_browser_gpu_renderer=report.get("hyperframes_browser_gpu_renderer"),
         hyperframes_browser_gpu_vendor=report.get("hyperframes_browser_gpu_vendor"),
         hyperframes_visible_nvidia_gpu=report.get("hyperframes_visible_nvidia_gpu"),
