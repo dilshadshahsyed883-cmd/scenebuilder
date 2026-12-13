@@ -490,7 +490,7 @@ fn hyperframes_entrypoint() -> Result<PathBuf, ApiError> {
         let path = PathBuf::from(value);
         if path.is_file() { return Ok(path); }
     }
-    resolve_cli()?;
+    let cli = resolve_cli()?;
     if let Some(path) = cli.prefix.iter().map(PathBuf::from).find(|path| {
         path.is_file() && matches!(
             path.extension().and_then(|value| value.to_str()).unwrap_or("").to_ascii_lowercase().as_str(),
