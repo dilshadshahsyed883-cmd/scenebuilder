@@ -39,6 +39,10 @@ pub fn preview_frame(project_root: &str, time: f64, width: u32, height: u32, tra
     render_jobs::preview_frame(project_root, time, width, height, transform)
 }
 
+pub fn preview_revision(project_root: &str) -> Result<u64, ApiError> {
+    render_jobs::preview_revision(project_root)
+}
+
 /// Stop project-owned browser capture when the GUI closes the project.
 pub fn project_closed(path: &str) {
     render_jobs::project_closed(path);
