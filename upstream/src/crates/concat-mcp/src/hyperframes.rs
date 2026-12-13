@@ -32,6 +32,8 @@ const DEFAULT_CATALOG_LIMIT: usize = 50;
 mod scene_plan;
 #[path = "hyperframes_captions.rs"]
 mod captions;
+#[path = "hyperframes_media_audit.rs"]
+mod media_audit;
 
 pub fn is_action(name: &str) -> bool {
     matches!(
@@ -47,6 +49,7 @@ pub fn is_action(name: &str) -> bool {
             | "hyperframes_check"
             | "hyperframes_media"
             | "hyperframes_captions"
+            | "hyperframes_media_audit"
             | "hyperframes_render"
             | "hyperframes_scene_plan"
     )
@@ -191,6 +194,7 @@ pub fn schema(name: &str) -> Value {
             "additionalProperties":false
         }),
         "hyperframes_captions" => captions::schema(),
+        "hyperframes_media_audit" => media_audit::schema(),
         "hyperframes_render" => json!({
             "type":"object",
             "properties":{
@@ -225,6 +229,7 @@ pub fn run(
         "hyperframes_check" => check(args, backend),
         "hyperframes_media" => media(args, backend),
         "hyperframes_captions" => captions::run(args, backend),
+        "hyperframes_media_audit" => media_audit::run(args, backend),
         "hyperframes_render" => render_import(args, backend),
         "hyperframes_scene_plan" => scene_plan::analyze(&args),
         _ => Err(ApiError::invalid(format!("unknown HyperFrames action {name:?}"))),
