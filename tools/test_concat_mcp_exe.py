@@ -73,6 +73,7 @@ def run_background_powershell_lifecycle(exe, env, project):
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
+        env=env,
         text=True,
         encoding="utf-8",
         errors="replace",
