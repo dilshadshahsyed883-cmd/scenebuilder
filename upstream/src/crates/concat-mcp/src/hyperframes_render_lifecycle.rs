@@ -578,23 +578,20 @@ fn status(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
 
     let mut timeline_revision_current = None;
     let mut timeline_revision_changed = false;
+    let mut timeline_revision_verified = false;
+    let mut timeline_revision_error = None;
     if matches!(raw_phase.as_str(), "ready" | "imported") {
         match backend.call(Request::ProjectGet { path: path.to_owned() }) {
             Ok(view) => {
                 let current = super::revision(&view["project"]);
                 timeline_revision_changed = current != meta.expected_revision;
                 timeline_revision_current = Some(current);
+                timeline_revision_verified = true;
             }
             Err(error) => {
-                if raw_phase == "ready" {
-                    stale = true;
-                    if stale_reason.is_none() {
-                        stale_reason = Some(format!(
-                            "Could not verify the current timeline revision before import: {}",
-                            error.message
-                        ));
-                    }
-                }
+                // A transient GUI-busy response is not proof of stale work.
+                // Keep import disabled until a later read can verify the pin.
+                timeline_revision_error = Some(error.message);
             }
         }
     }
@@ -654,14 +651,22 @@ fn status(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     if let Some(reason) = stale_reason {
         result["staleReason"] = json!(reason);
     }
+    if let Some(error) = timeline_revision_error {
+        result["timelineRevisionError"] = json!(error);
+    }
+    result["timelineRevisionVerified"] = json!(timeline_revision_verified);
     result["timelineRevisionChanged"] = json!(timeline_revision_changed);
     if let Some(current) = timeline_revision_current {
         result["timelineRevisionCurrent"] = json!(current);
     }
     result["timelineStale"] = json!(raw_phase == "ready" && timeline_revision_changed);
+    if raw_phase == "ready" && !timeline_revision_verified {
+        result["readyToImport"] = json!(false);
+    }
     result["canImport"] = json!(
         effective_phase == "ready"
             && !stale
+            && timeline_revision_verified
             && !timeline_revision_changed
             && output_available
             && meta.receipt.is_none()
