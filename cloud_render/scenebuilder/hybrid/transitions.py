@@ -237,6 +237,41 @@ def temporal_sample_weights(frame_index, shutter_angle, shutter_samples, frame_c
 
 
 
+def temporal_blend_frames(samples):
+    """Alpha-aware CUDA average of rendered temporal samples."""
+    if not isinstance(samples, (tuple, list)) or not samples:
+        raise ValueError("Temporal blend needs at least one rendered frame")
+    cp = cuda()
+    first = rgba(samples[0][0])
+    premultiplied = cp.zeros((first.shape[0], first.shape[1], 3), dtype=cp.float32)
+    accumulated_alpha = cp.zeros((first.shape[0], first.shape[1], 1), dtype=cp.float32)
+    total_weight = 0.0
+    for pixels, weight in samples:
+        surface = rgba(pixels)
+        if surface.shape != first.shape:
+            raise ValueError("Temporal samples must have identical dimensions")
+        if type(weight) not in (int, float) or not isfinite(weight) or weight < 0.0:
+            raise ValueError("Temporal sample weights must be finite and nonnegative")
+        if weight == 0.0:
+            continue
+        weighted_alpha = surface[..., 3:4] * cp.float32(weight)
+        premultiplied += surface[..., :3] * weighted_alpha
+        accumulated_alpha += weighted_alpha
+        total_weight += float(weight)
+    if total_weight <= 0.0:
+        raise ValueError("Temporal sample weights must have a positive sum")
+    premultiplied /= cp.float32(total_weight)
+    accumulated_alpha /= cp.float32(total_weight)
+    output = cp.empty_like(first)
+    output[..., :3] = cp.where(
+        accumulated_alpha > 1e-8,
+        premultiplied / cp.maximum(accumulated_alpha, 1e-8), 0.0)
+    output[..., 3:4] = accumulated_alpha
+    return output
+
+
+
+
 
 _KERNEL_SOURCE = r"""
 __device__ __forceinline__ float4 blend_rgba(float4 a, float4 b, float t) {
