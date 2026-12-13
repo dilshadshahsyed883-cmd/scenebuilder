@@ -16,7 +16,7 @@ New native CUDA transition packages:
 | `concat.film-burn` | 209 | heat (0–100) | Cinematic Impact |
 | `concat.light-leak-transition` | 210 | warmth (0–100) | Air Sweep 02 |
 | `concat.zoom-blur-transition` | 211 | strength (0–100) | Quick Whoosh |
-| `concat.ripple` | 109 (creative) | amplitude (0–64 px), frequency (1–12), decay (0.1–4) | Soft Whoosh 06 |
+| `concat.ripple` | 109 (creative) | amplitude (0–64 px), frequency (1–12), decay (0.1–4) | Shared soft whoosh (clock-wipe) |
 
 Related native treatments also include motion-blur-slide, clock-wipe, cross-dissolve,
 fade, page-curl, push/slide, wipe and smooth-zoom. These are not all exact Remotion
