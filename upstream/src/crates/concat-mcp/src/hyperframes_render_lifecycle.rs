@@ -429,7 +429,7 @@ fn start(
 ) -> Result<Value, ApiError> {
     let path = required_string(&args, "path")?.to_owned();
     let expected_revision = required_string(&args, "expectedRevision")?.to_owned();
-    let root = canonical_project(path)?;
+    let root = canonical_project(&path)?;
     let mut fingerprint_args = args.clone();
     fingerprint_args["path"] = json!(root.to_string_lossy().to_string());
     let request_fingerprint = render_request_fingerprint(&fingerprint_args)?;
@@ -507,7 +507,7 @@ fn start(
     jobs.retain(|_, meta| meta.started.elapsed() < JOB_TTL || active_phase(&meta.phase));
     if jobs.len() >= MAX_METADATA {
         drop(jobs);
-        let _ = cancel_and_wait(path, &job_id, backend);
+        let _ = cancel_and_wait(&path, &job_id, backend);
         return Err(ApiError::new(
             ErrorCode::Busy,
             "Live render metadata limit reached. Complete or cancel older jobs before starting another.",
