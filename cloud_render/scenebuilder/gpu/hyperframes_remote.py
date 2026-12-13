@@ -134,7 +134,7 @@ def _load_bindings(project: Path):
             raise RuntimeError(f"Unknown native target track {target_track!r}")
         target_track = target_track or topmost_track
         target = track_map.get(target_track)
-        if target is None or target.get("visible", True) is False or target.get("extra", {}).get("locked") is True:
+        if target is None or target.get("visible", True) is False or target.get("locked") is True:
             raise RuntimeError(f"HyperFrames target track {target_track!r} is not visible and unlocked")
         if target_track != topmost_track:
             raise RuntimeError(
@@ -196,7 +196,7 @@ def _filtered_index(source: str, binding: dict) -> str:
         'html,body{margin:0;padding:0}</style>'
     )
     filtered = re.sub(
-        r"(?is)<h1\\b(?=[^>]*\\bid\\s*=\\s*(['\"])title\\1)[^>]*>\\s*Title\\s*</h1>",
+        r"(?is)<h1\b(?=[^>]*\bid\s*=\s*(['\"])title\1)[^>]*>\s*Title\s*</h1>",
         "", filtered, count=1,
     )
     if "scene-builder-hyperframes-overlay-root" not in filtered.lower():
@@ -333,6 +333,8 @@ def _render_one(cli: str, workspace: Path, binding: dict, output: Path, cancel, 
         raise RuntimeError("HyperFrames renders directory must not be a symlink")
     renders.mkdir(parents=True, exist_ok=True)
     cli_output = renders / f"scene-builder-remote-{binding['compositionId']}.mov"
+    if cli_output.is_symlink():
+        raise RuntimeError("HyperFrames remote render output must not be a symlink")
     cli_output.unlink(missing_ok=True)
     try:
         index.write_text(_filtered_index(original, binding), encoding="utf-8")
