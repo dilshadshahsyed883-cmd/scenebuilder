@@ -403,12 +403,6 @@ impl MonitorPane {
                         spec,
                         |sources| {
                             for external in sources.external_layers() {
-                                let clip = hyperframes_clips.iter()
-                                    .find(|clip| clip.id == external.clip_id)
-                                    .ok_or_else(|| format!(
-                                        "HyperFrames layer {} is missing from the current preview clip list",
-                                        external.clip_id
-                                    ))?;
                                 let workspace = external.path.strip_prefix("hyperframes://")
                                     .ok_or_else(|| "Invalid HyperFrames workspace reference".to_owned())?;
                                 let project_root = Path::new(workspace).parent()
@@ -434,15 +428,10 @@ impl MonitorPane {
                                 let frame = concat_core::frame::Frame::from_rgba(
                                     width, height, overlay.into_raw()
                                 ).ok_or_else(|| "HyperFrames PNG did not match the monitor dimensions".to_owned())?;
-                                let opacity = if external.hold {
-                                    1.0
-                                } else {
-                                    hyperframes_fade_opacity(clip, external.timeline_time)
-                                };
                                 sources.set_external_layer_frame(
                                     &external.handle,
                                     Arc::new(frame),
-                                    opacity,
+                                    external.opacity_multiplier(),
                                 )?;
                             }
                             Ok(())
@@ -488,23 +477,6 @@ impl MonitorPane {
             },
         );
     }
-}
-
-fn hyperframes_fade_opacity(clip: &concat_export::ExportClip, timeline_time: f64) -> f32 {
-    if !timeline_time.is_finite() || !clip.start.is_finite() || !clip.duration.is_finite() {
-        return 0.0;
-    }
-    let fade_in = if clip.fade_in.is_finite() && clip.fade_in > 0.0 {
-        ((timeline_time - clip.start) / clip.fade_in).clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
-    let fade_out = if clip.fade_out.is_finite() && clip.fade_out > 0.0 {
-        ((clip.start + clip.duration - timeline_time) / clip.fade_out).clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
-    fade_in.min(fade_out).clamp(0.0, 1.0) as f32
 }
 
 #[cfg(test)]

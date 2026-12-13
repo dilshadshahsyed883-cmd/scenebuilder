@@ -1389,6 +1389,56 @@ pub fn live_session_picture(session:&Session,titles:&Titles,monitor:&Monitor,
     picture_from_pixels(w,h,&pixels)
 }
 
+/// The Live GUI preview variant: the same bounded native plan, with a
+/// caller-owned provider for browser-backed HyperFrames layers.
+pub fn live_session_picture_with_external_layers<F>(
+    session: &Session,
+    titles: &Titles,
+    monitor: &Monitor,
+    time: f64,
+    size: Option<(u32, u32)>,
+    populate_external_layers: F,
+) -> Result<Picture, ApiError>
+where
+    F: FnMut(&mut concat_export::PreviewSources) -> Result<(), String>,
+{
+    if !time.is_finite() || time < 0.0 {
+        return Err(ApiError::invalid("Invalid preview time"));
+    }
+    let settings = session.settings();
+    let (width, height) = size.unwrap_or_else(|| {
+        let scale = (1280.0 / f64::from(settings.width.max(settings.height).max(1))).min(1.0);
+        (
+            (f64::from(settings.width) * scale).round().max(1.0) as u32,
+            (f64::from(settings.height) * scale).round().max(1.0) as u32,
+        )
+    });
+    if width == 0 || height == 0 || width > 1280 || height > 1280 {
+        return Err(ApiError::invalid("Live preview is limited to 1280 pixels per side"));
+    }
+    let mut clips = session.flattened_clips();
+    clips.extend(
+        titles.clips_in_range(session.project(), width, height, time, time, &|| false)
+            .into_iter()
+            .map(|title| title.clip),
+    );
+    let sources = monitor.frame_sources_with_external_layers(
+        Arc::new(clips),
+        &settings,
+        FrameSpec {
+            time,
+            width,
+            height,
+            moving: false,
+            proxy: false,
+            color_space: session.video().color_space,
+        },
+        populate_external_layers,
+    ).map_err(ApiError::failed)?;
+    let pixels = sources.pixels().map_err(ApiError::failed)?;
+    picture_from_pixels(width, height, &pixels)
+}
+
 /// A frame size a caller may ask for, or why not.
 fn checked_size(width: u32, height: u32) -> Result<(u32, u32), ApiError> {
     if width == 0 || height == 0 {

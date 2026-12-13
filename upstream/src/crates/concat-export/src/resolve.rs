@@ -148,6 +148,10 @@ pub(crate) struct ExternalSourceSpec {
     pub(crate) clip_id: String,
     pub(crate) path: String,
     pub(crate) hold: bool,
+    pub(crate) start: f64,
+    pub(crate) duration: f64,
+    pub(crate) fade_in: f64,
+    pub(crate) fade_out: f64,
 }
 
 /// An engine timeline plus the per-clip facts the decoders need that the
@@ -381,6 +385,10 @@ pub(crate) fn build_timeline(
                     clip_id: clip.id.clone(),
                     path: clip.path.clone(),
                     hold: clip.hold,
+                    start: clip.start,
+                    duration: clip.duration,
+                    fade_in: clip.fade_in,
+                    fade_out: clip.fade_out,
                 });
             }
             if !clip.compound_path.is_empty(){compound_paths.insert(id,clip.compound_path.clone());}

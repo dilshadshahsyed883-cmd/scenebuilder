@@ -3605,8 +3605,32 @@ pub struct ExternalPreviewLayer {
     pub source_time: f64,
     /// Timeline instant represented by this sample.
     pub timeline_time: f64,
+    /// Timeline placement used by the layer's fade ramps.
+    pub start: f64,
+    pub duration: f64,
+    pub fade_in: f64,
+    pub fade_out: f64,
     /// Whether this is a transition hold of the last source frame.
     pub hold: bool,
+}
+
+impl ExternalPreviewLayer {
+    /// Opacity ramp applied in addition to the native layer opacity and
+    /// animated opacity already resolved by the timeline engine.
+    pub fn opacity_multiplier(&self) -> f32 {
+        if self.hold { return 1.0; }
+        if !self.timeline_time.is_finite() || !self.start.is_finite() || !self.duration.is_finite() {
+            return 0.0;
+        }
+        let elapsed = (self.timeline_time - self.start).clamp(0.0, self.duration.max(0.0));
+        let fade_in = if self.fade_in.is_finite() && self.fade_in > 0.0 {
+            (elapsed / self.fade_in).clamp(0.0, 1.0)
+        } else { 1.0 };
+        let fade_out = if self.fade_out.is_finite() && self.fade_out > 0.0 {
+            ((self.duration - elapsed) / self.fade_out).clamp(0.0, 1.0)
+        } else { 1.0 };
+        fade_in.min(fade_out).clamp(0.0, 1.0) as f32
+    }
 }
 
 /// The paused monitor's frame, described but not yet drawn: the plan
@@ -3645,6 +3669,10 @@ impl PreviewSources {
                 path: source.path.clone(),
                 source_time: layer.source_time.as_f64(),
                 timeline_time: self.plan.time.as_f64(),
+                start: source.start,
+                duration: source.duration,
+                fade_in: source.fade_in,
+                fade_out: source.fade_out,
                 hold: source.hold,
             })
         }).collect()
@@ -3691,6 +3719,11 @@ impl PreviewSources {
                 .transitions
                 .iter()
                 .any(|span| span.covers(self.plan.time))
+    }
+
+    /// The output dimensions of this native preview plan.
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.plan.width, self.plan.height)
     }
 
     /// The instant, in seconds.

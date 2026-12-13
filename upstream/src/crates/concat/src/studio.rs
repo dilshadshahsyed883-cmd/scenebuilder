@@ -3326,8 +3326,51 @@ impl Studio {
             if output.is_some() { return Err(ApiError::new(ErrorCode::Refused,"Live preview is inline only")); }
             if width.is_some()!=height.is_some(){return Err(ApiError::invalid("Supply both preview dimensions"));}
             let session=self.session.as_ref().ok_or_else(||ApiError::new(ErrorCode::NotOpen,"Project closed"))?;
-            return concat_api::live_session_picture(session,&self.host.titles,&self.host.monitor,*time,
-                (*width).zip(*height)).map(Reply::Picture);
+            return concat_api::live_session_picture_with_external_layers(
+                session,
+                &self.host.titles,
+                &self.host.monitor,
+                *time,
+                (*width).zip(*height),
+                |sources| {
+                    let (frame_width, frame_height) = sources.dimensions();
+                    for external in sources.external_layers() {
+                        let workspace = external.path.strip_prefix("hyperframes://")
+                            .ok_or_else(|| "Invalid HyperFrames workspace reference".to_owned())?;
+                        let project_root = Path::new(workspace).parent()
+                            .ok_or_else(|| "HyperFrames workspace has no project root".to_owned())?;
+                        let png = concat_mcp::hyperframes_preview_frame(
+                            &project_root.to_string_lossy(),
+                            external.source_time,
+                            1920,
+                            1080,
+                            serde_json::Value::Null,
+                        ).map_err(|error| error.to_string())?;
+                        let mut overlay = image::load_from_memory(&png)
+                            .map_err(|error| format!("HyperFrames PNG decode: {error}"))?
+                            .to_rgba8();
+                        if overlay.dimensions() != (frame_width, frame_height) {
+                            overlay = image::imageops::resize(
+                                &overlay,
+                                frame_width,
+                                frame_height,
+                                image::imageops::FilterType::Lanczos3,
+                            );
+                        }
+                        let frame = concat_core::frame::Frame::from_rgba(
+                            frame_width,
+                            frame_height,
+                            overlay.into_raw(),
+                        ).ok_or_else(|| "HyperFrames PNG did not match the live preview dimensions".to_owned())?;
+                        sources.set_external_layer_frame(
+                            &external.handle,
+                            Arc::new(frame),
+                            external.opacity_multiplier(),
+                        )?;
+                    }
+                    Ok(())
+                },
+            ).map(Reply::Picture);
         }
         match &request {
             Request::PreviewFramesStart { times, request_id, frame_ids, max_side, start_index, batch_limit, concurrency, .. } => {
