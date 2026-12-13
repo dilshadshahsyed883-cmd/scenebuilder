@@ -163,11 +163,11 @@ try {
     if (request.cmd === "reload") {
       try {
         await reloadPages();
-        process.stdout.write(JSON.stringify({ id: request.id, ok: true, reloaded: true }) + "\\n");
+        process.stdout.write(JSON.stringify({ id: request.id, ok: true, reloaded: true }) + "\n");
       } catch (error) {
         process.stdout.write(JSON.stringify({
           id: request.id, ok: false, error: String(error?.message || error).slice(0, 1500)
-        }) + "\\n");
+        }) + "\n");
       }
       continue;
     }
