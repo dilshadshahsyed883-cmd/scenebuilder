@@ -43,6 +43,10 @@ pub fn preview_revision(project_root: &str) -> Result<u64, ApiError> {
     render_jobs::preview_revision(project_root)
 }
 
+pub fn preview_invalidate(project_root: &str) {
+    render_jobs::preview_invalidate(project_root);
+}
+
 /// Stop project-owned browser capture when the GUI closes the project.
 pub fn project_closed(path: &str) {
     render_jobs::project_closed(path);
