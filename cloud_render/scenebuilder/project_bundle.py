@@ -223,7 +223,15 @@ def _css_references(source: str) -> list[str]:
 
 
 def _js_references(source: str) -> list[str]:
-    if re.search(r"\bimport\s*\(\s*(?!['\"])", source) or re.search(r"\bfetch\s*\(\s*(?!['\"])", source):
+    dynamic_patterns = (
+        r"\bimport\s*\(\s*(?!['\"])",
+        r"\bfetch\s*\(\s*(?!['\"])",
+        r"\bnew\s+URL\s*\(\s*(?!['\"])",
+        r"\bnew\s+(?:Audio|Worker|SharedWorker)\s*\(\s*(?!['\"\)])",
+        r"\.\s*(?:src|poster|srcset)\s*=\s*(?!['\"]|new\s+URL\s*\(|URL\.createObjectURL\s*\()",
+        r"\bsetAttribute(?:NS)?\s*\(\s*['\"](?:src|poster|href|xlink:href|srcset)['\"]\s*,\s*(?!['\"])",
+    )
+    if any(re.search(pattern, source) for pattern in dynamic_patterns):
         raise TransferError("HyperFrames source contains a dynamic dependency that cannot be packaged safely")
     patterns = (
         r"\bimport\s*(?:\(\s*)?['\"]([^'\"]+)['\"]",
@@ -242,12 +250,12 @@ def _js_references(source: str) -> list[str]:
 
 def _json_references(source: str, current: str) -> list[str]:
     try:
-        document = json.loads(source)
+        document = json.loads(source.lstrip("\ufeff"))
     except (ValueError, TypeError):
         raise TransferError(f"Referenced HyperFrames JSON dependency is invalid: {current}") from None
 
     path_keys = {
-        "src", "href", "url", "path", "file", "asset", "assets", "poster",
+        "src", "srcset", "href", "url", "path", "file", "asset", "assets", "poster",
         "image", "images", "font", "fonts", "texture", "textures",
         "model", "models", "video", "videos", "audio", "audios",
         "script", "scripts", "stylesheet", "stylesheets", "module", "modules",
@@ -275,8 +283,11 @@ def _resolve_hyperframes_reference(current: str, reference: str, available: set[
         return None
     parsed = urlsplit(reference)
     if parsed.scheme:
-        if parsed.scheme.lower() in {"data", "blob", "mailto", "tel", "about"}:
+        scheme = parsed.scheme.lower()
+        if scheme in {"data", "mailto", "tel", "about"}:
             return None
+        if scheme == "blob":
+            raise TransferError(f"Non-portable blob URL in HyperFrames dependency {current}: {reference}")
         raise TransferError(f"Unsupported external HyperFrames dependency in {current}: {reference}")
     if parsed.netloc:
         raise TransferError(f"Unsupported external HyperFrames dependency in {current}: {reference}")
