@@ -31,6 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /worker/jobs /worker/outputs /worker/state /worker/.config /worker/.local/share \
        /worker/.cache/puppeteer /worker/.cache/ms-playwright \
+    && chmod 700 /worker /worker/.cache /worker/.cache/puppeteer /worker/.cache/ms-playwright \
     && chown -R 10001:10001 /worker
 
 COPY --from=motion-generator /src/target/release/concat-motion-expand /usr/local/bin/concat-motion-expand
@@ -44,10 +45,11 @@ RUN set -eu; \
     mkdir -p /opt/node; \
     tar -xJf "node-v${NODE_VERSION}-linux-x64.tar.xz" --strip-components=1 -C /opt/node; \
     export PATH="/opt/node/bin:$PATH"; \
-    HOME=/worker PUPPETEER_CACHE_DIR=/worker/.cache/puppeteer PLAYWRIGHT_BROWSERS_PATH=/worker/.cache/ms-playwright \
+    HOME=/worker PUPPETEER_CACHE_DIR=/worker/.cache/puppeteer PLAYWRIGHT_BROWSERS_PATH=/worker/.cache/ms-playwright HYPERFRAMES_NO_TELEMETRY=1 DO_NOT_TRACK=1 \
       /opt/node/bin/npm install --global --prefix /opt/node --no-audit --no-fund "hyperframes@${HYPERFRAMES_VERSION}"; \
     /opt/node/bin/node -e "const p=require('/opt/node/lib/node_modules/hyperframes/package.json'); if(p.version !== '${HYPERFRAMES_VERSION}') process.exit(1)"; \
-    HOME=/worker PUPPETEER_CACHE_DIR=/worker/.cache/puppeteer PLAYWRIGHT_BROWSERS_PATH=/worker/.cache/ms-playwright \
+    chmod 700 /worker /worker/.cache /worker/.cache/puppeteer /worker/.cache/ms-playwright; \
+    HOME=/worker PUPPETEER_CACHE_DIR=/worker/.cache/puppeteer PLAYWRIGHT_BROWSERS_PATH=/worker/.cache/ms-playwright HYPERFRAMES_NO_TELEMETRY=1 DO_NOT_TRACK=1 \
       /opt/node/bin/hyperframes browser ensure; \
     test -n "$(find /worker/.cache/puppeteer -type f -name chrome-headless-shell -perm -111 -print -quit)"; \
     rm -f "node-v${NODE_VERSION}-linux-x64.tar.xz" "SHASUMS256.txt"; \
