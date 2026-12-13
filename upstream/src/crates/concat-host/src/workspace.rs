@@ -139,7 +139,17 @@ fn refused(message:&str)->String {message.into()}
             let last=i+1==chain.len();
             let file=if last{
                 OpenOptions::new().access_mode(0x80010000).share_mode(1)
-                    .custom_flags(0x02000000|0x00200000).open(p).map_err(io_error)?
+                    .custom_flags(0x02000000|0x00200000).open(p).map_err(|error| match error.raw_os_error() {
+                        Some(32) => format!(
+                            "Windows sharing violation (error 32) while opening {} for DELETE access. Another process has the source open without FILE_SHARE_DELETE; close that handle and retry.",
+                            p.display()
+                        ),
+                        Some(33) => format!(
+                            "Windows lock violation (error 33) while opening {} for DELETE access. Release the file lock and retry.",
+                            p.display()
+                        ),
+                        _ => io_error(error),
+                    })?
             }else{
                 OpenOptions::new().read(true).share_mode(1)
                     .custom_flags(0x02000000|0x00200000).open(p).map_err(io_error)?
@@ -295,7 +305,7 @@ fn rename_handle(
     // File watchers and preview processes can briefly hold a file while
     // processing a change notification. Give those transient handles a
     // short bounded window to close, then fail with a stage-specific reason.
-    const RETRY_DELAYS_MS:[u64;3]=[50,125,300];
+    const RETRY_DELAYS_MS:[u64;6]=[50,125,300,600,1000,1500];
     for attempt in 0..=RETRY_DELAYS_MS.len() {
         let renamed=unsafe {
             SetFileInformationByHandle(file.as_raw_handle(),3,info.cast(),bytes as u32)
@@ -417,4 +427,57 @@ pub fn trash(root:&Path,src:&str)->Result<PathBuf,String>{
     let dest=trash.join(format!("{}-{}",token(),name));
     move_file(root,src,dest.to_str().ok_or("Invalid destination")?)?;
     Ok(dest)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::sync::atomic::AtomicBool;
+
+    fn test_root(label: &str) -> PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "scenebuilder-workspace-{label}-{}-{stamp}", std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn write_publishes_verified_file_and_never_overwrites() {
+        let root = test_root("write");
+        let cancel = AtomicBool::new(false);
+        let (size, digest) = write(&root, "new.txt", "verified payload", &cancel).unwrap();
+        assert_eq!(size, "verified payload".len() as u64);
+        assert_eq!(digest, format!("{:x}", Sha256::digest(b"verified payload")));
+        assert_eq!(fs::read(root.join("new.txt")).unwrap(), b"verified payload");
+        let second = write(&root, "new.txt", "replacement", &cancel);
+        assert!(second.is_err(), "generic filesystem writes must not overwrite existing files");
+        assert_eq!(fs::read(root.join("new.txt")).unwrap(), b"verified payload");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn move_reports_sharing_violation_without_losing_source_then_retries() {
+        let root = test_root("move");
+        let source = root.join("source.txt");
+        let destination = root.join("destination.txt");
+        fs::write(&source, b"source remains recoverable").unwrap();
+
+        // Deliberately deny FILE_SHARE_DELETE as a preview/file watcher can.
+        let blocker = OpenOptions::new().read(true).share_mode(1).open(&source).unwrap();
+        let error = move_file(&root, "source.txt", "destination.txt").unwrap_err();
+        assert!(error.contains("error 32"), "expected actionable Windows sharing error, got: {error}");
+        assert!(source.exists());
+        assert!(!destination.exists());
+        drop(blocker);
+
+        move_file(&root, "source.txt", "destination.txt").unwrap();
+        assert!(!source.exists());
+        assert_eq!(fs::read(&destination).unwrap(), b"source remains recoverable");
+        fs::remove_dir_all(root).unwrap();
+    }
 }
