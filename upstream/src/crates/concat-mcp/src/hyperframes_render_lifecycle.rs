@@ -348,8 +348,10 @@ fn reap_stale_jobs(backend: &mut dyn Backend) -> Result<(), ApiError> {
 fn start(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     let path = required_string(&args, "path")?;
     let expected_revision = required_string(&args, "expectedRevision")?.to_owned();
-    let request_fingerprint = render_request_fingerprint(&args)?;
     let root = canonical_project(path)?;
+    let mut fingerprint_args = args.clone();
+    fingerprint_args["path"] = json!(root.to_string_lossy().to_string());
+    let request_fingerprint = render_request_fingerprint(&fingerprint_args)?;
 
     reap_stale_jobs(backend)?;
     let existing = {
