@@ -85,7 +85,6 @@ def _load_bindings(project: Path):
     if not visible_visual_tracks:
         raise RuntimeError("No visible native video track is available for HyperFrames overlays")
     topmost_track = visible_visual_tracks[-1]
-    base_duration = _probe_video(project / ".unused") if False else None
     result = []
     seen = set()
     for binding in bindings:
@@ -102,8 +101,11 @@ def _load_bindings(project: Path):
         source = binding.get("source")
         if not isinstance(source, str) or "\\" in source or source.startswith("/") or ".." in PurePosixPath(source).parts:
             raise RuntimeError(f"Unsafe HyperFrames composition source: {composition_id}")
-        source_path = (workspace / PurePosixPath(source)).resolve(strict=True)
-        if not source_path.is_relative_to(root) or not source_path.is_file() or source_path.is_symlink():
+        source_candidate = workspace / PurePosixPath(source)
+        if source_candidate.is_symlink():
+            raise RuntimeError(f"HyperFrames source must not be a symlink: {source}")
+        source_path = source_candidate.resolve(strict=True)
+        if not source_path.is_relative_to(root) or not source_path.is_file():
             raise RuntimeError(f"Missing or unsafe HyperFrames source: {source}")
         if not (workspace / "index.html").is_file():
             raise RuntimeError("HyperFrames index.html is missing")
@@ -132,8 +134,8 @@ def _load_bindings(project: Path):
             raise RuntimeError(f"Unknown native target track {target_track!r}")
         target_track = target_track or topmost_track
         target = track_map.get(target_track)
-        if target is None or target.get("visible", True) is False:
-            raise RuntimeError(f"HyperFrames target track {target_track!r} is not visible")
+        if target is None or target.get("visible", True) is False or target.get("extra", {}).get("locked") is True:
+            raise RuntimeError(f"HyperFrames target track {target_track!r} is not visible and unlocked")
         if target_track != topmost_track:
             raise RuntimeError(
                 "Remote compositor currently supports overlays on the topmost visible video track only; "
@@ -192,6 +194,10 @@ def _filtered_index(source: str, binding: dict) -> str:
         '<style id="scene-builder-hyperframes-overlay-root">'
         'html,body,#root{background:transparent!important;background-color:transparent!important}'
         'html,body{margin:0;padding:0}</style>'
+    )
+    filtered = re.sub(
+        r"(?is)<h1\\b(?=[^>]*\\bid\\s*=\\s*(['\"])title\\1)[^>]*>\\s*Title\\s*</h1>",
+        "", filtered, count=1,
     )
     if "scene-builder-hyperframes-overlay-root" not in filtered.lower():
         if re.search(r"</head>", filtered, flags=re.I):
