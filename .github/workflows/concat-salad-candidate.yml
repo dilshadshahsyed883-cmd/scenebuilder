@@ -64,9 +64,15 @@ jobs:
           python3 tools/verify_container_entrypoint.py
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push "$image"
-          docker logout ghcr.io
           reference="$(docker inspect --format '{{index .RepoDigests 0}}' "$image")"
-          printf 'Tag: `%s`\n\nDigest: `%s`\n' "$image" "$reference" >> "$GITHUB_STEP_SUMMARY"
+          # Prove the just-published tag can be pulled back from GHCR, not just
+          # that a local build was tagged or a push command returned success.
+          docker image rm "$image"
+          docker pull "$image"
+          pulled_reference="$(docker inspect --format '{{index .RepoDigests 0}}' "$image")"
+          test "$pulled_reference" = "$reference"
+          docker logout ghcr.io
+          printf 'Tag: `%s`\n\nDigest: `%s`\n\nPulled back from GHCR and digest verified.\n' "$image" "$reference" >> "$GITHUB_STEP_SUMMARY"
           printf '%s\n%s\n' "$image" "$reference" > image-reference.txt
           export IMAGE_TAG="$image" IMAGE_DIGEST="$reference"
           python3 -c 'import json,os; smoke=json.load(open("image-smoke.json")); assert smoke["source_sha"]==os.environ["GITHUB_SHA"]; smoke.update(image=os.environ["IMAGE_TAG"],digest=os.environ["IMAGE_DIGEST"]); json.dump(smoke,open("image-reference.json","w"),indent=2)'
