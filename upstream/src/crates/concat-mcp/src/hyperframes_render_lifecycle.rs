@@ -519,7 +519,7 @@ fn status(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     );
     result["canRestartRender"] = json!(
         matches!(effective_phase, "failed" | "cancelled")
-            || (effective_phase == "ready" && (!output_available || timeline_revision_changed))
+            || (effective_phase == "ready" && stale)
     );
     remember_phase(job_id, effective_phase);
     Ok(result)
