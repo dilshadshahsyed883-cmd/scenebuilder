@@ -24,6 +24,7 @@ pub mod backend;
 pub mod capabilities;
 mod headless_production;
 mod filesystem;
+mod hyperframes;
 pub mod protocol;
 pub mod production;
 pub mod schema;
