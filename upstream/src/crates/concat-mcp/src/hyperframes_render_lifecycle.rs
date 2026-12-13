@@ -175,45 +175,103 @@ fn remove_metadata(job_id: &str) {
 }
 
 fn validate_job_output(root: &Path, job_id: &str, status: &Value) -> Result<PathBuf, ApiError> {
+    if job_id.is_empty()
+        || job_id.len() > 128
+        || !job_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return Err(ApiError::invalid("Invalid HyperFrames render job ID"));
+    }
     let render = status["render"]
         .as_str()
         .filter(|path| !path.trim().is_empty())
         .ok_or_else(|| ApiError::failed("Completed render status has no output path"))?;
-    let output = Path::new(render)
+    let requested = Path::new(render);
+    if !requested.is_absolute() {
+        return Err(ApiError::new(
+            ErrorCode::Refused,
+            "Completed render output must be an absolute local path.",
+        ));
+    }
+
+    let workspace_path = root.join("HyperFrames");
+    let workspace_meta = std::fs::symlink_metadata(&workspace_path)
+        .map_err(|_| ApiError::new(ErrorCode::Refused, "HyperFrames workspace is unavailable"))?;
+    if workspace_meta.file_type().is_symlink() || !workspace_meta.is_dir() {
+        return Err(ApiError::new(
+            ErrorCode::Refused,
+            "HyperFrames workspace must be a regular project folder.",
+        ));
+    }
+    let workspace = workspace_path
+        .canonicalize()
+        .map_err(|error| ApiError::failed(format!("Could not resolve HyperFrames workspace: {error}")))?;
+    if !workspace.starts_with(root) {
+        return Err(ApiError::new(
+            ErrorCode::Refused,
+            "HyperFrames workspace resolves outside the project.",
+        ));
+    }
+
+    let renders_path = workspace.join("renders");
+    let renders_meta = std::fs::symlink_metadata(&renders_path)
+        .map_err(|_| ApiError::new(ErrorCode::Refused, "HyperFrames render folder is unavailable"))?;
+    if renders_meta.file_type().is_symlink() || !renders_meta.is_dir() {
+        return Err(ApiError::new(
+            ErrorCode::Refused,
+            "HyperFrames render folder must be a regular directory.",
+        ));
+    }
+    let renders = renders_path
+        .canonicalize()
+        .map_err(|error| ApiError::failed(format!("Could not resolve HyperFrames render folder: {error}")))?;
+    if !renders.starts_with(&workspace) {
+        return Err(ApiError::new(
+            ErrorCode::Refused,
+            "HyperFrames render folder resolves outside its workspace.",
+        ));
+    }
+
+    let requested_meta = std::fs::symlink_metadata(requested)
+        .map_err(|error| ApiError::failed(format!("Could not inspect completed render output: {error}")))?;
+    if requested_meta.file_type().is_symlink() || !requested_meta.is_file() {
+        return Err(ApiError::new(
+            ErrorCode::Refused,
+            "Completed HyperFrames render must be a regular file, not a link.",
+        ));
+    }
+    let output = requested
         .canonicalize()
         .map_err(|error| ApiError::failed(format!("Could not resolve completed render output: {error}")))?;
-    let renders = root
-        .join("HyperFrames")
-        .join("renders")
-        .canonicalize()
-        .map_err(|error| ApiError::failed(format!("Could not resolve project-owned render folder: {error}")))?;
     if output.parent() != Some(renders.as_path()) {
         return Err(ApiError::new(
             ErrorCode::Refused,
             "Render output is not directly inside the project-owned HyperFrames/renders folder.",
         ));
     }
-    let expected_prefix = format!("scene-builder-{job_id}.");
-    let file_name = output.file_name().and_then(|name| name.to_str()).unwrap_or("");
-    if !file_name.starts_with(&expected_prefix) {
+    let extension = output
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| ApiError::invalid("HyperFrames render must be MP4 or MOV"))?;
+    if !matches!(extension.as_str(), "mp4" | "mov") {
         return Err(ApiError::new(
             ErrorCode::Refused,
-            "Render output filename does not match its session-owned job ID.",
+            "Only MP4 or MOV HyperFrames renders can be imported.",
         ));
     }
-    let extension = output.extension().and_then(|value| value.to_str()).unwrap_or("");
-    if !matches!(extension.to_ascii_lowercase().as_str(), "mp4" | "mov") {
+    let expected_name = format!("scene-builder-{job_id}.{extension}");
+    if output.file_name().and_then(|name| name.to_str()) != Some(expected_name.as_str()) {
         return Err(ApiError::new(
             ErrorCode::Refused,
-            "Render output has an unsupported or missing container extension.",
+            "Render filename does not exactly match its session-owned job ID.",
         ));
     }
     let metadata = std::fs::metadata(&output)
         .map_err(|error| ApiError::failed(format!("Could not inspect completed render output: {error}")))?;
-    if !metadata.is_file() || metadata.len() == 0 {
+    if metadata.len() == 0 {
         return Err(ApiError::new(
             ErrorCode::Refused,
-            "Completed render output is not a non-empty regular file.",
+            "Completed render output is empty.",
         ));
     }
     Ok(output)
