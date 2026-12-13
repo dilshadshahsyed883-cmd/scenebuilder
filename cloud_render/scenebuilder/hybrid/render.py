@@ -718,7 +718,8 @@ def timeline_frames(plan, temporary, log, profiler=None, hyperframes=None):
                 index, active_cuts, full_canvas_entries, active_boundaries)
             if shutter is not None:
                 canvas = temporal_blur_scope(
-                    scope, index, canvas, shutter, excluded_ids, excluded_cuts)
+                    scope, index, canvas, shutter, excluded_ids, excluded_cuts,
+                    hyperframes=hyperframes)
         return canvas
 
     # The hierarchy and ranks are immutable for this export invocation.
@@ -830,7 +831,7 @@ def timeline_frames(plan, temporary, log, profiler=None, hyperframes=None):
                    default=None)
 
 
-    def temporal_blur_scope(scope, index, canvas, transition, excluded_ids, excluded_cuts):
+    def temporal_blur_scope(scope, index, canvas, transition, excluded_ids, excluded_cuts, hyperframes):
         weights = temporal_sample_weights(
             index, transition.shutter_angle, transition.shutter_samples, plan.frames)
         if len(weights) == 1:
@@ -849,7 +850,7 @@ def timeline_frames(plan, temporary, log, profiler=None, hyperframes=None):
                         scope, sample_frame, sample_cuts, sample_entries, sample_boundaries,
                         overrides=sample_overrides, budget=[4096],
                         excluded_ids=excluded_ids, excluded_cuts=excluded_cuts,
-                        temporal_enabled=False)
+                        temporal_enabled=False, hyperframes=hyperframes)
                 sampled_frames.append((sample, weight))
             return temporal_blend_frames(sampled_frames)
 

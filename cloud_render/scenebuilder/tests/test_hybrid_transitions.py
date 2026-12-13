@@ -1,10 +1,12 @@
+import ast
+import inspect
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from cloud_render.scenebuilder.hybrid.contract import FrameSpan, cuda
 from cloud_render.scenebuilder.hybrid.project import NativeCut, Picture
-from cloud_render.scenebuilder.hybrid.render import native_transition_frame
+from cloud_render.scenebuilder.hybrid.render import native_transition_frame, timeline_frames
 from cloud_render.scenebuilder.hybrid.creative_transitions import ripple_offset
 from cloud_render.scenebuilder.hybrid.transitions import (Transition, render_transition,
     PROFESSIONAL_IDS, professional_controls, NATIVE_PRESET_IDS, NATIVE_PRESET_KINDS,
@@ -132,6 +134,40 @@ class TransitionTimingTests(unittest.TestCase):
         at_start = temporal_sample_weights(0, 360, 16, 30)
         self.assertEqual({frame for frame, _ in at_start}, {0, 1})
         self.assertEqual(temporal_sample_weights(0, 360, 8, 1), ((0, 1.0),))
+
+    def test_temporal_shutter_samples_include_hyperframes_at_each_sample(self):
+        tree = ast.parse(inspect.getsource(timeline_frames))
+        timeline = next(node for node in tree.body
+                        if isinstance(node, ast.FunctionDef) and node.name == "timeline_frames")
+        temporal = next(node for node in timeline.body
+                        if isinstance(node, ast.FunctionDef) and node.name == "temporal_blur_scope")
+        self.assertIn("hyperframes", [argument.arg for argument in temporal.args.args])
+
+        sample_calls = [
+            node for node in ast.walk(temporal)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "render_scope"
+        ]
+        self.assertTrue(any(
+            any(keyword.arg == "hyperframes"
+                and isinstance(keyword.value, ast.Name)
+                and keyword.value.id == "hyperframes"
+                for keyword in call.keywords)
+            for call in sample_calls
+        ), "temporal sample frames must include HyperFrames at their own sample time")
+
+        shutter_calls = [
+            node for node in ast.walk(timeline)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "temporal_blur_scope"
+        ]
+        self.assertTrue(any(
+            any(keyword.arg == "hyperframes"
+                and isinstance(keyword.value, ast.Name)
+                and keyword.value.id == "hyperframes"
+                for keyword in call.keywords)
+            for call in shutter_calls
+        ), "render_scope must forward HyperFrames into temporal shutter sampling")
 
     def test_ripple_reference_offsets_are_bounded_and_endpoint_exact(self):
         self.assertEqual(ripple_offset(.8, .5, 0., 1920, 1080), (0.0, 0.0))
