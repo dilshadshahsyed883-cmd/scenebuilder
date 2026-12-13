@@ -675,7 +675,7 @@ fn status(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
         matches!(effective_phase, "failed" | "cancelled")
             || (effective_phase == "ready" && stale)
     );
-    remember_phase(job_id, effective_phase);
+    remember_phase(&job_id, effective_phase);
     Ok(result)
 }
 
