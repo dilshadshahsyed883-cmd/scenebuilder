@@ -2649,6 +2649,21 @@ mod tests {
         assert_eq!(fs::read_to_string(outside).unwrap(), "{}");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn motion_sidecar_refuses_symbolic_link_destinations() {
+        let temp = tempdir().unwrap();
+        let outside = temp.path().join("outside.json");
+        fs::write(&outside, "{}").unwrap();
+        let link = temp.path().join("index.motion.json");
+        if let Err(error) = std::os::windows::fs::symlink_file(&outside, &link) {
+            eprintln!("Skipping Windows motion-sidecar symlink creation because the runner denied it: {error}");
+            return;
+        }
+        assert!(write_motion_spec(temp.path(), "{}", true).is_err());
+        assert_eq!(fs::read_to_string(outside).unwrap(), "{}");
+    }
+
     #[test]
     fn motion_assert_schema_is_explicit_and_bounded() {
         let contract = schema("hyperframes_motion_assert");
