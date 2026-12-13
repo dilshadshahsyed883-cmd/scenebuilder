@@ -2509,6 +2509,216 @@ fn hyperframes_preview_provider(frame_rate: f64) -> concat_api::ExternalLayerPro
     })
 }
 
+
+/// Expands a project-local HyperFrames workspace into its manifest-bound
+/// compositions so the native preview planner can place each on its target lane.
+fn expand_hyperframes_timeline_clips(
+    project: &concat_project::model::Project,
+    project_dir: &Path,
+    clips: &mut Vec<concat_export::ExportClip>,
+) -> Result<(), String> {
+    use std::path::Component;
+
+    let timeline = project.active();
+    let visual_track_ids = timeline.clips.iter()
+        .filter(|clip| clip.kind.is_visual())
+        .map(|clip| clip.track_id.as_str())
+        .collect::<HashSet<_>>();
+    let track_order = timeline.tracks.iter().enumerate()
+        .map(|(index, track)| (track.id.as_str(), index))
+        .collect::<HashMap<_, _>>();
+    let visible_visual_tracks = timeline.tracks.iter()
+        .filter(|track| track.visible && visual_track_ids.contains(track.id.as_str()))
+        .map(|track| track.id.as_str())
+        .collect::<Vec<_>>();
+    let topmost_visual_track = *visible_visual_tracks.last()
+        .ok_or_else(|| "HyperFrames requires at least one visible native video/image track".to_owned())?;
+
+    let project_root = project_dir.canonicalize()
+        .map_err(|error| format!("Could not resolve project folder for HyperFrames bindings: {error}"))?;
+    let mut expanded = Vec::with_capacity(clips.len());
+    for clip in clips.drain(..) {
+        let Some(workspace_text) = clip.path.strip_prefix("hyperframes://") else {
+            expanded.push(clip);
+            continue;
+        };
+        let workspace = Path::new(workspace_text).canonicalize()
+            .map_err(|error| format!("Could not resolve HyperFrames workspace: {error}"))?;
+        let expected_workspace = project_root.join("HyperFrames").canonicalize()
+            .map_err(|error| format!("Project HyperFrames workspace is unavailable: {error}"))?;
+        if workspace != expected_workspace || !workspace.starts_with(&project_root) {
+            return Err("HyperFrames preview source must reference this project's HyperFrames workspace".into());
+        }
+        let manifest_path = workspace.join("scene-builder-bindings.json");
+        let manifest_meta = match std::fs::symlink_metadata(&manifest_path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                expanded.push(clip);
+                continue;
+            }
+            Err(error) => return Err(format!("Could not inspect HyperFrames binding manifest: {error}")),
+        };
+        if manifest_meta.file_type().is_symlink() || !manifest_meta.is_file() {
+            return Err("HyperFrames binding manifest must be a regular file".into());
+        }
+        let manifest_text = std::fs::read_to_string(&manifest_path)
+            .map_err(|error| format!("Could not read HyperFrames binding manifest: {error}"))?;
+        let manifest: serde_json::Value = serde_json::from_str(&manifest_text)
+            .map_err(|error| format!("Invalid HyperFrames binding manifest: {error}"))?;
+        if manifest.get("schemaVersion").and_then(serde_json::Value::as_u64) != Some(1)
+            || manifest.get("engine").and_then(serde_json::Value::as_str) != Some("HyperFrames")
+        {
+            return Err("Unsupported HyperFrames binding manifest schema".into());
+        }
+        let bindings = manifest.get("bindings").and_then(serde_json::Value::as_array)
+            .ok_or_else(|| "HyperFrames binding manifest has no bindings array".to_owned())?;
+        if bindings.len() > 64 {
+            return Err("Native HyperFrames preview supports at most 64 composition bindings per workspace".into());
+        }
+        if bindings.is_empty() {
+            expanded.push(clip);
+            continue;
+        }
+        let mut seen = HashSet::new();
+        for binding in bindings {
+            let composition_id = binding.get("compositionId").and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "HyperFrames binding is missing its compositionId".to_owned())?;
+            let bytes = composition_id.as_bytes();
+            if composition_id == "root" || bytes.is_empty() || bytes.len() > 64
+                || !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit()
+                || !bytes.iter().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+                || !seen.insert(composition_id.to_owned())
+            {
+                return Err(format!("Invalid or duplicate HyperFrames composition ID: {composition_id}"));
+            }
+            if binding.get("timelineId").and_then(serde_json::Value::as_str) != Some(&timeline.id) {
+                return Err(format!("HyperFrames composition {composition_id} belongs to a different native timeline"));
+            }
+            let source = binding.get("source").and_then(serde_json::Value::as_str)
+                .filter(|source| !source.is_empty() && !source.contains('\\'))
+                .ok_or_else(|| format!("HyperFrames composition {composition_id} has an invalid source path"))?;
+            let source_path = Path::new(source);
+            if source_path.is_absolute() || source_path.components().any(|part| {
+                matches!(part, Component::ParentDir | Component::RootDir | Component::Prefix(_))
+            }) {
+                return Err(format!("HyperFrames composition {composition_id} source escapes its workspace"));
+            }
+            let source_candidate = workspace.join(source_path);
+            let source_meta = std::fs::symlink_metadata(&source_candidate)
+                .map_err(|error| format!("HyperFrames composition {composition_id} source is unavailable: {error}"))?;
+            if source_meta.file_type().is_symlink() || !source_meta.is_file() {
+                return Err(format!("HyperFrames composition {composition_id} source must be a regular file"));
+            }
+            let source_canonical = source_candidate.canonicalize()
+                .map_err(|error| format!("Could not resolve HyperFrames composition {composition_id}: {error}"))?;
+            if !source_canonical.starts_with(&workspace) {
+                return Err(format!("HyperFrames composition {composition_id} source escaped its workspace"));
+            }
+
+            let number = |key: &str, default: f64, min: f64, max: f64| -> Result<f64, String> {
+                let value = binding.get(key).and_then(serde_json::Value::as_f64).unwrap_or(default);
+                if !value.is_finite() || !(min..=max).contains(&value) {
+                    return Err(format!("HyperFrames composition {composition_id} has an invalid {key}"));
+                }
+                Ok(value)
+            };
+            let timeline_start = number("timelineStart", 0.0, 0.0, 86400.0)?;
+            let duration = number("timelineDuration", 0.0, 0.000001, 86400.0)?;
+            let composition_duration = number("compositionDuration", 0.0, 0.000001, 86400.0)?;
+            let source_offset = number("sourceOffset", 0.0, 0.0, 86400.0)?;
+            let speed = number("speed", 1.0, 0.1, 4.0)?;
+            if source_offset + duration * speed > composition_duration + 1e-6 {
+                return Err(format!("HyperFrames composition {composition_id} exceeds its source duration"));
+            }
+            let opacity = number("opacity", 1.0, 0.0, 1.0)?;
+            let scale = number("scale", 1.0, 0.01, 10.0)?;
+            let stretch_x = number("stretchX", 1.0, 0.01, 10.0)?;
+            let stretch_y = number("stretchY", 1.0, 0.01, 10.0)?;
+            let offset_x = number("offsetX", 0.0, -2.0, 2.0)?;
+            let offset_y = number("offsetY", 0.0, -2.0, 2.0)?;
+            let rotation = number("rotation", 0.0, -360.0, 360.0)?;
+            if binding.get("alpha").and_then(serde_json::Value::as_bool).unwrap_or(true) != true {
+                return Err(format!("HyperFrames composition {composition_id} requires straight-alpha output"));
+            }
+            let blend = binding.get("blend").and_then(serde_json::Value::as_str).unwrap_or("normal");
+            if !matches!(blend, "normal" | "multiply" | "screen" | "add" | "lighten" | "darken") {
+                return Err(format!("HyperFrames composition {composition_id} uses an unsupported blend mode"));
+            }
+            let flip_h = binding.get("flipH").and_then(serde_json::Value::as_bool).unwrap_or(false);
+            let flip_v = binding.get("flipV").and_then(serde_json::Value::as_bool).unwrap_or(false);
+            if binding.get("flipH").is_some_and(|value| !value.is_boolean())
+                || binding.get("flipV").is_some_and(|value| !value.is_boolean())
+            {
+                return Err(format!("HyperFrames composition {composition_id} has invalid flip flags"));
+            }
+            let track_index = binding.get("trackIndex").and_then(serde_json::Value::as_u64)
+                .filter(|index| *index <= 1024)
+                .ok_or_else(|| format!("HyperFrames composition {composition_id} has an invalid trackIndex"))?;
+            let target_track = match binding.get("targetTrackId") {
+                None | Some(serde_json::Value::Null) => topmost_visual_track,
+                Some(serde_json::Value::String(id)) if !id.is_empty() => id.as_str(),
+                _ => return Err(format!("HyperFrames composition {composition_id} has an invalid targetTrackId")),
+            };
+            let track = timeline.tracks.iter().find(|track| track.id == target_track)
+                .ok_or_else(|| format!("HyperFrames composition {composition_id} targets an unknown track"))?;
+            if !track.visible || track.extra.get("locked").and_then(serde_json::Value::as_bool) == Some(true)
+                || !visual_track_ids.contains(target_track)
+            {
+                return Err(format!("HyperFrames composition {composition_id} target must be a visible, unlocked video/image track"));
+            }
+            let target_rank = *track_order.get(target_track)
+                .ok_or_else(|| format!("HyperFrames composition {composition_id} target track has no native rank"))?;
+            let _ = track_index; // Root-page stacking remains owned by the mounted composition.
+
+            let mut layer = clip.clone();
+            layer.id = format!("{}__hf__{}", clip.id, composition_id);
+            layer.hyperframes_composition_id = Some(composition_id.to_owned());
+            layer.kind = concat_export::ClipKind::Layer;
+            layer.start = timeline_start;
+            layer.duration = duration;
+            layer.source_start = source_offset;
+            layer.speed = speed;
+            layer.track = target_rank;
+            layer.scale = scale;
+            layer.stretch_x = stretch_x;
+            layer.stretch_y = stretch_y;
+            layer.offset_x = offset_x;
+            layer.offset_y = offset_y;
+            layer.rotation = rotation;
+            layer.flip_h = flip_h;
+            layer.flip_v = flip_v;
+            layer.opacity = opacity;
+            layer.blend = blend.to_owned();
+            layer.media_duration = Some(composition_duration);
+            layer.has_audio = Some(false);
+            layer.muted = true;
+            layer.volume = 0.0;
+            layer.speed_curve.clear();
+            layer.animation.clear();
+            layer.transition = None;
+            layer.fade_in = 0.0;
+            layer.fade_out = 0.0;
+            layer.video_fade_in = 0.0;
+            layer.hold = false;
+            expanded.push(layer);
+        }
+    }
+    *clips = expanded;
+    Ok(())
+}
+
+fn expanded_session_hyperframes_clips(
+    session: &Session,
+) -> Result<Vec<concat_export::ExportClip>, concat_api::ApiError> {
+    let mut clips = session.flattened_clips();
+    expand_hyperframes_timeline_clips(
+        session.project(),
+        Path::new(session.path()),
+        &mut clips,
+    ).map_err(concat_api::ApiError::failed)?;
+    Ok(clips)
+}
+
 impl Studio {
     /// A window with nothing open: the launch screen, with the recents list
     /// read off disk.
@@ -3864,6 +4074,7 @@ impl Studio {
                 if worker_cancel.load(Ordering::Acquire) { return Ok(None); }
                 concat_project::compound::render_specs(project.active()).map_err(|error| error.to_string())?;
                 let mut clips = concat_export::flatten::flatten_timeline_in(&project, None, Some(&dir));
+                expand_hyperframes_timeline_clips(&project, &dir, &mut clips)?;
                 if worker_cancel.load(Ordering::Acquire) { return Ok(None); }
                 let mut blocks = Vec::new();
                 for title in titles.clips_in_range(&project, width, height, start, end,
@@ -3972,6 +4183,11 @@ impl Studio {
                 None,
                 Some(&project_dir),
             );
+            if let Err(error) = expand_hyperframes_timeline_clips(self.project(), &project_dir, &mut clips) {
+                log::warn!("Preview refused HyperFrames binding: {error}");
+                self.notify(&format!("Preview refused: {error}"), true);
+                return None;
+            }
             // Titles, painted to pictures and rejoined; see concat-host's titles.
             if self.echo.is_some() {
                 // A change in flight: the titles are painted in memory at
