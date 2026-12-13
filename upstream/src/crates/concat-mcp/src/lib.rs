@@ -100,5 +100,9 @@ pub fn run(mode: Mode) -> Result<(), String> {
         std::io::stdout(),
         backend,
     );
+    // EOF is the MCP process-lifetime boundary. Reap every job-owned browser,
+    // renderer and PowerShell child before returning from the executable.
+    hyperframes::shutdown();
+    powershell::shutdown();
     Ok(())
 }
