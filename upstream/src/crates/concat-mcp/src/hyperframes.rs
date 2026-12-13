@@ -599,7 +599,7 @@ fn resolve_node_runtime() -> Result<NodeRuntime, ApiError> {
     for candidate in candidates.iter().filter(|path| path.is_file()) {
         match inspect_node(candidate) {
             Ok(version) => return Ok(NodeRuntime {
-                executable: candidate.clone(),
+                executable: candidate.to_path_buf(),
                 version,
             }),
             Err(error) => failures.push(format!("{}: {}", candidate.display(), error.message)),
@@ -2676,7 +2676,7 @@ fn doctor() -> Result<Value, ApiError> {
         "hyperframesExecutable":cli.program.to_string_lossy(),
         "hyperframesSource":cli.source,
         "nodeExecutable":cli.node_executable.as_ref().map(|path|path.to_string_lossy().into_owned()),
-        "nodeVersion":cli.node_version,
+        "nodeVersion":cli.node_version.as_deref(),
         "npmExecutable":npm.as_ref().map(|path|path.to_string_lossy().into_owned()),
         "npmAvailable":npm.is_some()
     });
