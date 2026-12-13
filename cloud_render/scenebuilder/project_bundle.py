@@ -171,6 +171,24 @@ def _hyperframes_sources(root: Path):
     canonical_workspace = workspace.resolve(strict=True)
     if not canonical_workspace.is_relative_to(root):
         raise TransferError("HyperFrames workspace resolves outside the project")
+    binding_manifest = workspace / "scene-builder-bindings.json"
+    if binding_manifest.is_symlink():
+        raise TransferError("HyperFrames binding manifest must not be a symlink")
+    if not binding_manifest.is_file():
+        # Do not ship unrelated or unbound HTML from a workspace. The native
+        # media-only ZIP remains unchanged until a composition is explicitly bound.
+        return [], None
+    try:
+        binding_document = json.loads(binding_manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        raise TransferError("Invalid HyperFrames binding manifest JSON") from None
+    if (not isinstance(binding_document, dict)
+            or binding_document.get("schemaVersion") != 1
+            or binding_document.get("engine") != "HyperFrames"
+            or not isinstance(binding_document.get("bindings"), list)):
+        raise TransferError("Unsupported HyperFrames binding manifest")
+    if not binding_document["bindings"]:
+        return [], None
     files = []
     total = 0
     for directory, subdirs, filenames in os.walk(workspace, followlinks=False):
