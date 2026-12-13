@@ -5293,6 +5293,7 @@ mod tests {
                 track: 0,
                 id: "concat.cross-dissolve".into(),
                 duration: 1.0,
+                timing: Default::default(),
                 params: BTreeMap::new(),
             });
             let mut clips = vec![outgoing, incoming];
@@ -5467,12 +5468,9 @@ mod tests {
             id: "concat.cross-dissolve".into(), duration: 1.0, params: BTreeMap::new(), timing: Default::default(),
         };
         let span = TransitionSpan {
-            start: Rational::new(3, 2),
-            end: Rational::new(5, 2),
-            to_track: 1,
-            compound: true,
-            id: "concat.cross-dissolve".into(),
-            params: BTreeMap::new(),
+            start: Rational::new(3, 2), end: Rational::new(5, 2), to_track: 1,
+            compound: true, id: "concat.cross-dissolve".into(), params: BTreeMap::new(),
+            timing: Default::default(),
             parent_boundary: Some(boundary),
         };
         let plan = FramePlan {
