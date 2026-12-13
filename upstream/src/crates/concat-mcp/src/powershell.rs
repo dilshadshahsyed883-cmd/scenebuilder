@@ -7,14 +7,13 @@
 use concat_api::{ApiError, ErrorCode};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     env,
-    fs::{self, File},
-    io::{Read, Seek, SeekFrom},
+    io::Read,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex, OnceLock, atomic::{AtomicU64, Ordering}},
-    thread,
+    thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -34,15 +33,64 @@ struct JobState {
     cancelled: bool,
 }
 
+#[derive(Default)]
+struct OutputBuffer {
+    bytes: VecDeque<u8>,
+    total_bytes: u64,
+}
+
+impl OutputBuffer {
+    fn push(&mut self, bytes: &[u8]) {
+        self.total_bytes = self.total_bytes.saturating_add(bytes.len() as u64);
+        self.bytes.extend(bytes.iter().copied());
+        while self.bytes.len() > MAX_OUTPUT_BYTES {
+            self.bytes.pop_front();
+        }
+    }
+
+    fn snapshot(&self) -> (String, bool, u64) {
+        let bytes: Vec<u8> = self.bytes.iter().copied().collect();
+        (
+            String::from_utf8_lossy(&bytes).into_owned(),
+            self.total_bytes > MAX_OUTPUT_BYTES as u64,
+            self.total_bytes,
+        )
+    }
+}
+
+fn drain_output<R: Read + Send + 'static>(
+    mut reader: R,
+    buffer: Arc<Mutex<OutputBuffer>>,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => {
+                    if let Ok(mut output) = buffer.lock() {
+                        output.push(&chunk[..count]);
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+}
+
 struct Job {
     id: String,
     project: PathBuf,
     working_directory: PathBuf,
+    executable: PathBuf,
     started: Instant,
+    deadline: Instant,
     child: Mutex<Option<Child>>,
+    readers: Mutex<Vec<JoinHandle<()>>>,
+    stdout: Arc<Mutex<OutputBuffer>>,
+    stderr: Arc<Mutex<OutputBuffer>>,
     state: Mutex<JobState>,
-    stdout_path: PathBuf,
-    stderr_path: PathBuf,
 }
 
 fn jobs() -> &'static Mutex<HashMap<String, Arc<Job>>> {
@@ -163,14 +211,12 @@ fn job_id() -> String {
     format!("ps-{millis}-{}-{}", std::process::id(), NEXT_JOB.fetch_add(1, Ordering::Relaxed))
 }
 
-fn output_tail(path: &Path) -> (String, bool, u64) {
-    let Ok(mut file) = File::open(path) else { return (String::new(), false, 0); };
-    let size = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
-    let truncated = size > MAX_OUTPUT_BYTES as u64;
-    let _ = file.seek(SeekFrom::Start(size.saturating_sub(MAX_OUTPUT_BYTES as u64)));
-    let mut bytes = Vec::new();
-    let _ = file.take(MAX_OUTPUT_BYTES as u64).read_to_end(&mut bytes);
-    (String::from_utf8_lossy(&bytes).into_owned(), truncated, size)
+fn join_readers(job: &Job) {
+    if let Ok(mut readers) = job.readers.lock() {
+        for reader in readers.drain(..) {
+            let _ = reader.join();
+        }
+    }
 }
 
 fn refresh(job: &Job) -> Result<(), ApiError> {
@@ -185,6 +231,19 @@ fn refresh(job: &Job) -> Result<(), ApiError> {
                 state.phase = if status.success() { "completed" } else { "failed" }.into();
             }
             state.exit_code = code;
+            drop(state);
+            drop(child);
+            join_readers(job);
+        }
+        Ok(None) if Instant::now() >= job.deadline => {
+            stop_tree(process);
+            *child = None;
+            let mut state = job.state.lock().map_err(|_| failed("PowerShell job state unavailable"))?;
+            state.phase = "timed_out".into();
+            state.timed_out = true;
+            drop(state);
+            drop(child);
+            join_readers(job);
         }
         Ok(None) => {}
         Err(error) => {
@@ -199,12 +258,15 @@ fn refresh(job: &Job) -> Result<(), ApiError> {
 fn snapshot(job: &Job) -> Result<Value, ApiError> {
     refresh(job)?;
     let state = job.state.lock().map_err(|_| failed("PowerShell job state unavailable"))?;
-    let (stdout, stdout_truncated, stdout_bytes) = output_tail(&job.stdout_path);
-    let (stderr, stderr_truncated, stderr_bytes) = output_tail(&job.stderr_path);
+    let (stdout, stdout_truncated, stdout_bytes) = job.stdout.lock()
+        .map_err(|_| failed("PowerShell stdout buffer unavailable"))?.snapshot();
+    let (stderr, stderr_truncated, stderr_bytes) = job.stderr.lock()
+        .map_err(|_| failed("PowerShell stderr buffer unavailable"))?.snapshot();
     Ok(json!({
         "jobId":job.id,
         "phase":state.phase,
         "workingDirectory":job.working_directory.to_string_lossy(),
+        "executable":job.executable.to_string_lossy(),
         "elapsedSeconds":job.started.elapsed().as_secs_f64(),
         "exitCode":state.exit_code,
         "timedOut":state.timed_out,
@@ -255,6 +317,9 @@ fn stop_job(job: &Job, timed_out: bool) -> Result<(), ApiError> {
     state.phase = if timed_out { "timed_out" } else { "cancelled" }.into();
     state.timed_out = timed_out;
     state.cancelled = !timed_out;
+    drop(state);
+    drop(child);
+    join_readers(job);
     Ok(())
 }
 
@@ -268,10 +333,7 @@ fn prune_jobs() -> Result<(), ApiError> {
     completed.sort_by_key(|(started, _)| *started);
     for (_, id) in completed {
         if registry.len() < MAX_JOBS { break; }
-        if let Some(job) = registry.remove(&id) {
-            let _ = fs::remove_file(job.stdout_path);
-            let _ = fs::remove_file(job.stderr_path);
-        }
+        registry.remove(&id);
     }
     if registry.len() >= MAX_JOBS {
         return Err(refused("PowerShell job limit reached; stop or wait for an existing job"));
@@ -314,41 +376,37 @@ fn execute(args: Value) -> Result<Value, ApiError> {
     }
     prune_jobs()?;
     let executable = powershell_executable()?;
-    let directory = env::temp_dir().join("scene-builder-powershell-mcp");
-    fs::create_dir_all(&directory).map_err(|error| failed(format!("Could not create PowerShell job log folder: {error}")))?;
-    let id = job_id();
-    let stdout_path = directory.join(format!("{id}.out"));
-    let stderr_path = directory.join(format!("{id}.err"));
-    let stdout = File::create(&stdout_path).map_err(|error| failed(format!("Could not create PowerShell stdout log: {error}")))?;
-    let stderr = match File::create(&stderr_path) {
-        Ok(file) => file,
-        Err(error) => { let _ = fs::remove_file(&stdout_path); return Err(failed(format!("Could not create PowerShell stderr log: {error}"))); }
-    };
+    let stdout = Arc::new(Mutex::new(OutputBuffer::default()));
+    let stderr = Arc::new(Mutex::new(OutputBuffer::default()));
     let mut command = Command::new(&executable);
     command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command"])
         .arg(script)
         .current_dir(&working)
         .stdin(Stdio::null())
-        .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr));
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            let _ = fs::remove_file(&stdout_path);
-            let _ = fs::remove_file(&stderr_path);
-            return Err(refused(format!("Could not start PowerShell executable {}: {error}", executable.display())));
-        }
-    };
+    let mut child = command.spawn()
+        .map_err(|error| refused(format!("Could not start PowerShell executable {}: {error}", executable.display())))?;
+    let stdout_pipe = child.stdout.take().ok_or_else(|| failed("PowerShell stdout pipe unavailable"))?;
+    let stderr_pipe = child.stderr.take().ok_or_else(|| failed("PowerShell stderr pipe unavailable"))?;
+    let readers = vec![
+        drain_output(stdout_pipe, stdout.clone()),
+        drain_output(stderr_pipe, stderr.clone()),
+    ];
+    let id = job_id();
+    let started = Instant::now();
     let job = Arc::new(Job {
-        id:id.clone(), project, working_directory:working, started:Instant::now(),
+        id:id.clone(), project, working_directory:working, executable, started,
+        deadline:started + Duration::from_secs(timeout),
         child:Mutex::new(Some(child)),
+        readers:Mutex::new(readers),
+        stdout, stderr,
         state:Mutex::new(JobState { phase:"running".into(), exit_code:None, error:None, timed_out:false, cancelled:false }),
-        stdout_path, stderr_path
     });
     jobs().lock().map_err(|_| failed("PowerShell job registry unavailable"))?.insert(id.clone(), job.clone());
 
@@ -359,15 +417,10 @@ fn execute(args: Value) -> Result<Value, ApiError> {
         });
     }
 
-    let deadline = Instant::now() + Duration::from_secs(timeout);
     loop {
         refresh(&job)?;
         let phase = job.state.lock().map_err(|_| failed("PowerShell job state unavailable"))?.phase.clone();
         if phase != "running" { break; }
-        if Instant::now() >= deadline {
-            stop_job(&job, true)?;
-            break;
-        }
         thread::sleep(Duration::from_millis(50));
     }
     snapshot(&job).map(|mut result| {
@@ -385,7 +438,6 @@ pub fn shutdown() {
     for job in active {
         let running = job.state.lock().map(|state| state.phase == "running").unwrap_or(false);
         if running { let _ = stop_job(&job, false); }
-        let _ = fs::remove_file(job.stdout_path);
-        let _ = fs::remove_file(job.stderr_path);
+        join_readers(&job);
     }
 }
