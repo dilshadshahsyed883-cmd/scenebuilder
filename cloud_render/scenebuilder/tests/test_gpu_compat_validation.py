@@ -3,6 +3,7 @@ import http.client
 import importlib.util
 import json
 import tempfile
+import tomllib
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
@@ -12,6 +13,7 @@ from cloud_render.scenebuilder.gpu.worker import Handler, RenderWorker
 from cloud_render.scenebuilder.hybrid.captions import CaptionRenderer, _glyph_texture, _tile_region
 from cloud_render.scenebuilder.hybrid.contract import FrameRate
 from cloud_render.scenebuilder.hybrid.project import NativeColorEffect, load_project, validate_gpu_manifest
+from cloud_render.scenebuilder.hybrid.transitions import NATIVE_PRESET_IDS
 
 
 def minimal_project():
@@ -118,6 +120,37 @@ class GpuManifestValidationTests(unittest.TestCase):
                     self.assertEqual(project.frames, 60)
                     self.assertTrue(any(clip.transition for lane in project.lanes
                                         for clip in lane))
+
+    def test_remotion_inspired_transition_packages_are_admitted_by_cuda_preflight(self):
+        packages = Path(__file__).parents[3] / "upstream/src/crates/concat-effects/packages"
+        profile = json.loads((Path(__file__).parents[1] / "hybrid/gpu_ui_capabilities.json").read_text())
+        params_by_id = {
+            "concat.cube": {},
+            "concat.iris": {"softness": 15},
+            "concat.film-burn": {"heat": 70},
+            "concat.light-leak-transition": {"warmth": 70},
+            "concat.zoom-blur-transition": {"strength": 70},
+        }
+        self.assertEqual(set(params_by_id), set(NATIVE_PRESET_IDS))
+        for ident, params in params_by_id.items():
+            with self.subTest(transition=ident):
+                self.assertIn(ident, profile["transitions"])
+                manifest_path = packages / ident / "effect.toml"
+                manifest = tomllib.loads(manifest_path.read_text())
+                self.assertEqual(manifest["effect"]["kind"], "transition")
+                document = minimal_project()
+                document["timelines"][0]["clips"].append({
+                    "id": "photo2", "kind": "image", "trackId": "video",
+                    "mediaId": "photo", "start": 1.0, "duration": 1.0,
+                    "transitionIn": {"id": ident, "duration": 0.5, "params": params},
+                })
+                validate_gpu_manifest(document)
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    (root / "concat.json").write_text(json.dumps(document))
+                    (root / "photo.jpg").write_bytes(b"dummy jpeg")
+                    project = load_project(root, lambda _: None)
+                    self.assertEqual(project.frames, 60)
 
     def test_native_in_out_and_sfx_use_existing_worker_contract(self):
         document = minimal_project()

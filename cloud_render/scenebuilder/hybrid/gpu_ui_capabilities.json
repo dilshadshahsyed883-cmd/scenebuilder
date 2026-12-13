@@ -75,7 +75,12 @@
     "concat.dip-to-color",
     "concat.smooth-zoom",
     "concat.motion-blur-slide",
-    "concat.blur-dissolve"
+    "concat.blur-dissolve",
+    "concat.cube",
+    "concat.iris",
+    "concat.film-burn",
+    "concat.light-leak-transition",
+    "concat.zoom-blur-transition"
   ],
   "filters": [
     "concat.look.crystal-honey",

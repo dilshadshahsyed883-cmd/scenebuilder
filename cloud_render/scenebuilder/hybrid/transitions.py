@@ -15,6 +15,16 @@ _KINDS = {"dissolve": 0, "fade": 1, "wipe": 2, "slide": 3, "zoom": 4,
           "native-push": 205, "native-linear-wipe": 206}
 _KINDS.update({slug: index + 7 for slug, index in CAPCUT_KINDS.items()})
 _KINDS.update({slug: index + 100 for slug, index in CREATIVE_KINDS.items()})
+NATIVE_PRESET_KINDS = {
+    "cube": 207,
+    "iris": 208,
+    "film-burn": 209,
+    "light-leak-transition": 210,
+    "zoom-blur-transition": 211,
+}
+NATIVE_PRESET_IDS = {"concat." + slug: slug for slug in NATIVE_PRESET_KINDS}
+_KINDS.update(NATIVE_PRESET_KINDS)
+
 PROFESSIONAL_KINDS = {"cross-dissolve": 200, "dip-to-color": 201, "smooth-zoom": 202,
                       "motion-blur-slide": 203, "blur-dissolve": 204}
 PROFESSIONAL_IDS = {"concat." + slug: slug for slug in PROFESSIONAL_KINDS}
@@ -25,6 +35,15 @@ _PRO_BOUNDS = {"speed": (.25, 4.), "direction": (0., 3.), "softness": (.1, 4.),
 _PRO_ALLOWED = {"cross-dissolve": {"speed"}, "dip-to-color": {"speed", "dip_red", "dip_green", "dip_blue"},
                 "smooth-zoom": {"speed"}, "motion-blur-slide": {"speed", "direction", "softness"},
                 "blur-dissolve": {"speed", "softness", "strength"}}
+
+_NATIVE_PRESET_DEFAULTS = {**_PRO_DEFAULTS, "softness": 15., "strength": 70.}
+_NATIVE_PRESET_PARAMS = {
+    "cube": {},
+    "iris": {"softness": ("softness", 0., 100.)},
+    "film-burn": {"heat": ("strength", 0., 100.)},
+    "light-leak-transition": {"warmth": ("strength", 0., 100.)},
+    "zoom-blur-transition": {"strength": ("strength", 0., 100.)},
+}
 
 
 def professional_controls(kind, value):
@@ -39,11 +58,26 @@ def professional_controls(kind, value):
     return out
 
 
+def native_preset_controls(kind, value):
+    """Validate effect-package controls before dispatching the CUDA transition kernel."""
+    allowed = _NATIVE_PRESET_PARAMS.get(kind)
+    if allowed is None or not isinstance(value, dict) or set(value) - set(allowed):
+        raise ValueError("Unsupported native transition controls")
+    out = dict(_NATIVE_PRESET_DEFAULTS)
+    for key, raw in value.items():
+        target, lo, hi = allowed[key]
+        if type(raw) not in (int, float) or not isfinite(raw) or not lo <= raw <= hi:
+            raise ValueError("Invalid native transition " + key)
+        out[target] = float(raw)
+    return out
+
+
 _DIRECTIONS = {"left": 0, "right": 1, "up": 2, "down": 3}
 NATIVE_FADES = {"concat.fade-black": "native-fade-black",
                 "concat.fade-white": "native-fade-white"}
 NATIVE_TRANSITIONS = {**NATIVE_FADES, **CAPCUT_IDS, **CREATIVE_IDS, **PROFESSIONAL_IDS,
-                      "concat.push": "native-push", "concat.linear-wipe": "native-linear-wipe"}
+                      **NATIVE_PRESET_IDS, "concat.push": "native-push",
+                      "concat.linear-wipe": "native-linear-wipe"}
 
 
 @dataclass(frozen=True)
@@ -61,6 +95,8 @@ class Transition:
             raise ValueError("Unknown transition kind")
         if self.kind in PROFESSIONAL_KINDS:
             professional_controls(self.kind, dict(self.params))
+        elif self.kind in NATIVE_PRESET_KINDS:
+            native_preset_controls(self.kind, dict(self.params))
         elif self.kind in ("native-push", "native-linear-wipe"):
             params = dict(self.params)
             allowed = {"direction", "softness"} if self.kind == "native-linear-wipe" else {"direction"}
@@ -88,7 +124,9 @@ class Transition:
             raise ValueError("Frame index must be a nonnegative integer")
         if frame_index < self.span.start:
             return 0.0
-        if self.kind in NATIVE_FADES.values() or self.kind in ("native-push", "native-linear-wipe") or self.kind in CREATIVE_KINDS or self.kind in PROFESSIONAL_KINDS:
+        if (self.kind in NATIVE_FADES.values() or self.kind in ("native-push", "native-linear-wipe")
+                or self.kind in CREATIVE_KINDS or self.kind in PROFESSIONAL_KINDS
+                or self.kind in NATIVE_PRESET_KINDS):
             return min((frame_index - self.span.start) / (self.span.end - self.span.start), 1.0)
         last = self.span.end - 1
         if frame_index >= last:
@@ -122,6 +160,10 @@ __device__ __forceinline__ float4 sample_zoom(
 
 // Professional presets share the same CUDA transition pass and alpha-aware mixer.
 __device__ __forceinline__ float pro_sat(float x) {return fminf(1.f,fmaxf(0.f,x));}
+__device__ __forceinline__ float pro_smooth(float a,float b,float x) {
+    float t=pro_sat((x-a)/(b-a));
+    return t*t*(3.f-2.f*t);
+}
 __device__ __forceinline__ float4 sample_uv(const float4* src,float u,float v,int w,int h) {
     float x=fminf(w-1.f,fmaxf(0.f,u*w-.5f)),y=fminf(h-1.f,fmaxf(0.f,v*h-.5f));
     int x0=(int)floorf(x),y0=(int)floorf(y),x1=min(w-1,x0+1),y1=min(h-1,y0+1);
@@ -211,6 +253,89 @@ extern "C" __global__ void transition_rgba(
         float q=pro_sat((coord-(p-soft))/(2.f*soft));
         float m=q*q*(3.f-2.f*q);
         output[i]=blend_rgba(outgoing[i],incoming[i],1.f-m);
+    } else if (kind == 207) {
+        // Cube-face turn: the visible face narrows and darkens as it rotates.
+        // Both faces and the opaque gap are evaluated in this CUDA pass.
+        float p=pro_smooth(0.f,1.f,progress);
+        float u=(x+.5f)/width,v=(y+.5f)/height;
+        float t,squeeze,cx,shade;
+        const float4 gap=make_float4(linear_channel(.03f),linear_channel(.03f),
+                                     linear_channel(.03f),1.f);
+        const float4* face;
+        if(p<.5f) {
+            t=p*2.f;
+            squeeze=fmaxf(cosf(t*1.57079632679f),.001f);
+            cx=(u-.5f)/squeeze+.5f;
+            shade=powf(fmaxf(1.f-.65f*t,0.f),2.4f);
+            face=outgoing;
+        } else {
+            t=(p-.5f)*2.f;
+            squeeze=fmaxf(sinf(t*1.57079632679f),.001f);
+            cx=(u-.5f)/squeeze+.5f;
+            shade=powf(fmaxf(.35f+.65f*t,0.f),2.4f);
+            face=incoming;
+        }
+        if(cx<0.f||cx>1.f) output[i]=gap;
+        else {
+            float4 c=sample_uv(face,cx,v,width,height);
+            output[i]=make_float4(c.x*shade,c.y*shade,c.z*shade,c.w);
+        }
+    } else if (kind == 208) {
+        // Circular iris reveal uses pixel-space distance, preserving a true circle
+        // on both landscape and portrait timelines.
+        float p=pro_smooth(0.f,1.f,progress);
+        float u=(x+.5f)/width,v=(y+.5f)/height;
+        float dx=(u-.5f)*width,dy=(v-.5f)*height;
+        float diagonal=.5f*sqrtf((float)width*width+(float)height*height);
+        float distance=sqrtf(dx*dx+dy*dy)/diagonal;
+        float radius=p*1.15f;
+        float edge=fmaxf(softness*.01f,.02f);
+        float mask=pro_smooth(radius-edge,radius+edge,distance);
+        output[i]=blend_rgba(incoming[i],outgoing[i],mask);
+    } else if (kind == 209 || kind == 210) {
+        // Film burn and light leak add a warm flash in display space.
+        float p=pro_sat(progress);
+        float4 base=blend_rgba(outgoing[i],incoming[i],
+            kind==209 ? p : pro_smooth(0.f,1.f,p));
+        float flash_r=0.f,flash_g=0.f,flash_b=0.f;
+        float amount=strength*.01f;
+        if(kind==209) {
+            float burn=pro_smooth(0.f,.5f,p)*(1.f-pro_smooth(.5f,1.f,p))*4.f;
+            flash_r=burn*amount;
+            flash_g=burn*.85f*amount;
+            flash_b=burn*.60f*amount;
+        } else {
+            float u=(x+.5f)/width,v=(y+.5f)/height;
+            float sweep=u+v*.3f-(p*2.2f-.6f);
+            float core=expf(-sweep*sweep*22.f)*1.4f;
+            float halo=expf(-sweep*sweep*6.f)*.6f;
+            flash_r=(core*1.3f+halo)*amount;
+            flash_g=(core*1.3f*.95f+halo*.8f)*amount;
+            flash_b=(core*1.3f*.85f+halo*.5f)*amount;
+        }
+        float lr=display_channel(base.x),lg=display_channel(base.y),lb=display_channel(base.z);
+        output[i]=make_float4(
+            linear_channel(fminf(lr+flash_r,fmaxf(lr,1.f))),
+            linear_channel(fminf(lg+flash_g,fmaxf(lg,1.f))),
+            linear_channel(fminf(lb+flash_b,fmaxf(lb,1.f))),base.w);
+    } else if (kind == 211) {
+        // Five-tap radial zoom sampling stays entirely on the CUDA device.
+        float p=pro_sat(progress);
+        float k=sinf(p*3.14159265359f);
+        float zoom=1.f+k*.5f;
+        float blur=k*(strength*.0006f);
+        float u=(x+.5f)/width,v=(y+.5f)/height;
+        float4 sum=make_float4(0.f,0.f,0.f,0.f);
+        for(int sample=0;sample<5;sample++) {
+            float scale=1.f+(float)sample*blur;
+            float su=.5f+((u-.5f)/zoom)*scale;
+            float sv=.5f+((v-.5f)/zoom)*scale;
+            float4 a=sample_uv(outgoing,su,sv,width,height);
+            float4 b=sample_uv(incoming,su,sv,width,height);
+            float4 c=blend_rgba(a,b,p);
+            sum.x+=c.x;sum.y+=c.y;sum.z+=c.z;sum.w+=c.w;
+        }
+        output[i]=make_float4(sum.x*.2f,sum.y*.2f,sum.z*.2f,sum.w*.2f);
     } else if (kind == 205) {
         // Existing desktop concat.push: both surfaces move together with
         // a smoothstep clock; retain each selected surface's own alpha.
@@ -293,7 +418,10 @@ def render_transition(outgoing, incoming, transition: Transition, frame_index: i
                                         transition.intensity)
 
     professional = transition.kind in PROFESSIONAL_KINDS
-    cfg = professional_controls(transition.kind, dict(transition.params)) if professional else _PRO_DEFAULTS
+    native_preset = transition.kind in NATIVE_PRESET_KINDS
+    cfg = (professional_controls(transition.kind, dict(transition.params)) if professional else
+           native_preset_controls(transition.kind, dict(transition.params)) if native_preset else
+           _PRO_DEFAULTS)
     if transition.kind == "native-linear-wipe":
         cfg = {**cfg, "softness": dict(transition.params).get("softness", 20)}
     direction = (int(dict(transition.params).get("direction", 0))
