@@ -364,7 +364,7 @@ impl MonitorPane {
                                     cancel.store(false, Ordering::Release);
                                     crate::host::spawn_in_project(
                                         || (),
-                                        |studio, _, _| {
+                                        |studio, _, _, _| {
                                             studio.handle(Msg::Monitor(MonitorMsg::WorkspaceChanged));
                                         },
                                     );
