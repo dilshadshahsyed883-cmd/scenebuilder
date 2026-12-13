@@ -496,6 +496,10 @@ class HyperFramesCapture:
         self.binding_map = {binding["compositionId"]: binding for binding in self.bindings}
         self.log = log
         self.cache = OrderedDict()
+        self.uploaded_frames = 0
+        self.browser_renderer = ""
+        self.browser_vendor = ""
+        self.browser_features = {}
         self.request_id = 0
         self.process = None
         self.server = None
@@ -581,6 +585,7 @@ class HyperFramesCapture:
             [node, str(script)], cwd=self.workspace, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", bufsize=1,
+            start_new_session=True,
         )
         self.stderr_thread = threading.Thread(target=self._drain_stderr, daemon=True)
         self.stderr_thread.start()
@@ -596,6 +601,9 @@ class HyperFramesCapture:
             raise RuntimeError("Browser did not verify NVIDIA hardware compositing and WebGL: " + renderer[:300])
         if _normalized(self.device_name) not in _normalized(renderer):
             raise RuntimeError("Browser GPU does not match CUDA device: browser=" + renderer[:200] + ", CUDA=" + self.device_name)
+        self.browser_renderer = renderer
+        self.browser_vendor = vendor
+        self.browser_features = dict(features)
         self.cache_namespace = hashlib.sha256(json.dumps({
             "workspace": self.workspace_hash, "visible_gpu": self.visible_gpu,
             "node": _command_version([node, "--version"]), "hyperframes": _package_version(entrypoint),
@@ -701,6 +709,9 @@ class HyperFramesCapture:
             raise RuntimeError("Could not decode verified HyperFrames PNG: " + str(error)) from error
         device_u8 = self.cp.asarray(host_rgba)
         self.cp.cuda.get_current_stream().synchronize()
+        if device_u8.device.id != self.device_id or not device_u8.data.ptr:
+            raise RuntimeError("Captured RGBA frame was not transferred into the verified CUDA device")
+        self.uploaded_frames += 1
         del host_rgba
         pixels = device_u8.astype(self.cp.float32) / self.cp.float32(255.0)
         del device_u8
@@ -747,13 +758,21 @@ class HyperFramesCapture:
             "hyperframes_frames": sum(max(0, math.ceil((item["timelineStart"] + item["timelineDuration"]) * FPS)
                                                - math.ceil(item["timelineStart"] * FPS - 1e-9))
                                        for item in self.bindings),
-            "hyperframes_frame_transport": "browser-png-rgba-to-cupy-cuda",
-            "hyperframes_compositor": "cupy-cuda",
+            "hyperframes_frame_transport": "browser-gpu-png-host-staging-cuda-h2d",
+            "hyperframes_frame_transfer_verified": self.uploaded_frames > 0,
+            "hyperframes_zero_copy": False,
+            "hyperframes_frames_uploaded": self.uploaded_frames,
+            "hyperframes_compositor": "existing-cupy-cuda-rgba-source-over",
             "hyperframes_encoder": "nvenc-h264-final-only",
             "hyperframes_intermediate_video_encodes": 0,
             "hyperframes_final_video_encodes": 1,
             "hyperframes_browser_gpu": "nvidia-hardware-required",
+            "hyperframes_browser_gpu_renderer": self.browser_renderer,
+            "hyperframes_browser_gpu_vendor": self.browser_vendor,
+            "hyperframes_browser_gpu_features": self.browser_features,
+            "hyperframes_visible_nvidia_gpu": self.visible_gpu,
             "hyperframes_cuda_device": self.device_name,
+            "hyperframes_cuda_device_ordinal": self.device_id,
         }
 
     def close(self):
@@ -770,12 +789,7 @@ class HyperFramesCapture:
             try:
                 self.process.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                self.process.terminate()
-                try:
-                    self.process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    self.process.kill()
-                    self.process.wait(timeout=5)
+                _terminate(self.process)
             for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
                 if stream is not None:
                     try:
@@ -842,8 +856,11 @@ def render_and_composite(project: Path, candidate: Path, attempt_dir: Path, *, s
     if document.get("size") != candidate.stat().st_size or document.get("sha256") != digest.hexdigest():
         raise RuntimeError("Inline HyperFrames output receipt checksum mismatch")
     report = document.get("report")
-    if not isinstance(report, dict) or report.get("hyperframes_final_video_encodes") != 1:
-        raise RuntimeError("Inline HyperFrames receipt is missing the single-NVENC-encode contract")
+    if (not isinstance(report, dict)
+            or report.get("hyperframes_frame_transfer_verified") is not True
+            or report.get("hyperframes_intermediate_video_encodes") != 0
+            or report.get("hyperframes_final_video_encodes") != 1):
+        raise RuntimeError("Inline HyperFrames receipt is missing the verified CUDA-transfer/single-NVENC contract")
     _status(
         status,
         hyperframes_state="rendered",
@@ -851,6 +868,14 @@ def render_and_composite(project: Path, candidate: Path, attempt_dir: Path, *, s
         hyperframes_compositions_total=report.get("hyperframes_compositions", 0),
         hyperframes_intermediate_video_encodes=0,
         hyperframes_final_video_encodes=1,
+        hyperframes_frame_transfer_verified=True,
+        hyperframes_frame_transport=report.get("hyperframes_frame_transport"),
+        hyperframes_zero_copy=report.get("hyperframes_zero_copy"),
+        hyperframes_frames_uploaded=report.get("hyperframes_frames_uploaded"),
+        hyperframes_browser_gpu_renderer=report.get("hyperframes_browser_gpu_renderer"),
+        hyperframes_browser_gpu_vendor=report.get("hyperframes_browser_gpu_vendor"),
+        hyperframes_visible_nvidia_gpu=report.get("hyperframes_visible_nvidia_gpu"),
+        hyperframes_cuda_device=report.get("hyperframes_cuda_device"),
         hyperframes_message="HyperFrames overlays were composited in CUDA before the final NVENC encode; no second encode.",
     )
     return candidate, report

@@ -1002,7 +1002,6 @@ def render_project(project, output, log=lambda message: print(message, file=sys.
             if isinstance(binding_document, dict) and binding_document.get("bindings"):
                 from ..gpu.hyperframes_remote import HyperFramesCapture, write_inline_receipt
                 hyperframes_capture = HyperFramesCapture(Path(project), frame_count=plan.frames, log=log)
-                hyperframes_report = hyperframes_capture.report()
         try:
             with raw.open("wb") as handle:
                 for index, frame in enumerate(timeline_frames(plan, temporary, log, profiler, hyperframes_capture)):
@@ -1022,6 +1021,7 @@ def render_project(project, output, log=lambda message: print(message, file=sys.
                     written += 1
         finally:
             if hyperframes_capture is not None:
+                hyperframes_report = hyperframes_capture.report()
                 hyperframes_capture.close()
         if written != plan.frames:
             raise RuntimeError(f"NVENC returned {written} frames for a {plan.frames}-frame timeline")
