@@ -1351,7 +1351,6 @@ fn record_composition_binding(
     composition_duration: f64,
     default_start: f64,
     binding: Option<&Value>,
-    replace_existing: bool,
 ) -> Result<Value, ApiError> {
     let timeline_id = timeline.get("id").and_then(Value::as_str)
         .ok_or_else(|| failed("The active Scene Builder timeline has no stable ID"))?;
@@ -1425,9 +1424,6 @@ fn record_composition_binding(
     let existing = bindings.iter().position(|item| {
         item.get("compositionId").and_then(Value::as_str) == Some(composition_id)
     });
-    if existing.is_some() && !replace_existing {
-        return Err(refused(format!("A timeline binding already exists for composition {composition_id:?}")));
-    }
     if let Some(index) = existing { bindings.remove(index); }
     if bindings.len() >= 5000 {
         return Err(refused("HyperFrames binding manifest exceeds 5000 compositions"));
@@ -1503,7 +1499,7 @@ fn compose(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     mount_composition(&workspace,composition_id,&relative,start,duration,track_index,width,height,None)?;
     let binding = record_composition_binding(
         &workspace, timeline, composition_id, &relative, track_index,
-        duration, start, args.get("timelineBinding"), replace_existing
+        duration, start, args.get("timelineBinding")
     )?;
     Ok(json!({
         "ok":true,
