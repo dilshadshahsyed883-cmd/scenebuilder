@@ -1222,9 +1222,11 @@ fn prepare_sources(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiE
                 }
             }
         }
-        if !reuse_existing {
-            copy_new_file(&source,&target)?;
-        }
+        let storage_mode = if reuse_existing {
+            "reused"
+        } else {
+            link_or_copy_new_file(&source,&target)?
+        };
         let size = fs::metadata(&target).map(|meta| meta.len()).unwrap_or(0);
         copied.push(json!({
             "clipId":clip_id,
@@ -1233,6 +1235,7 @@ fn prepare_sources(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiE
             "name":name,
             "kind":kind,
             "relativePath":format!("assets/{}",target.file_name().and_then(|v|v.to_str()).unwrap_or("media")),
+            "storageMode":storage_mode,
             "sizeBytes":size,
             "timelineStart":clip.get("start"),
             "duration":clip.get("duration"),
@@ -1244,7 +1247,7 @@ fn prepare_sources(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiE
         "ok":true,
         "workspace":workspace.to_string_lossy(),
         "sources":copied,
-        "note":"Original Scene Builder media was copied, never moved or modified. Use each relativePath in the HyperFrames HTML."
+        "note":"Existing project media is hard-linked into HyperFrames/assets when the filesystem allows it; cross-volume or unsupported links use an automatic portable copy. Originals are never moved or modified. Use each relativePath in the HyperFrames HTML."
     }))
 }
 
@@ -2570,7 +2573,20 @@ fn file_fingerprint(path: &Path) -> Result<u64, ApiError> {
     Ok(hash)
 }
 
-fn copy_new_file(source: &Path, target: &Path) -> Result<(), ApiError> {
+fn link_or_copy_new_file(source: &Path, target: &Path) -> Result<&'static str, ApiError> {
+    // A hard link makes HyperFrames and the native project share the same
+    // media bytes on the common same-volume path. Cross-volume and filesystems
+    // without hard-link support fall back to an automatic portable copy.
+    match fs::hard_link(source, target) {
+        Ok(()) => return Ok("hardlink"),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(refused(format!(
+                "HyperFrames asset already exists; refusing to overwrite {}",
+                target.display()
+            )));
+        }
+        Err(_) => {}
+    }
     let mut input = File::open(source)
         .map_err(|error|failed(format!("Could not read source {}: {error}",source.display())))?;
     let mut output = OpenOptions::new().write(true).create_new(true).open(target)
@@ -2583,7 +2599,7 @@ fn copy_new_file(source: &Path, target: &Path) -> Result<(), ApiError> {
         let _ = fs::remove_file(target);
         return Err(failed(format!("Could not flush copied asset {}: {error}",target.display())));
     }
-    Ok(())
+    Ok("copy")
 }
 
 fn checked_input_file(input: &str, project_root: &Path, workspace: &Path) -> Result<PathBuf, ApiError> {
@@ -3396,7 +3412,7 @@ mod tests {
         fs::write(&source,b"new").unwrap();
         fs::write(&target,b"old").unwrap();
         assert!(!files_equal(&source,&target).unwrap());
-        assert!(copy_new_file(&source,&target).is_err());
+        assert!(link_or_copy_new_file(&source,&target).is_err());
         assert_eq!(fs::read(&target).unwrap(),b"old");
     }
 
