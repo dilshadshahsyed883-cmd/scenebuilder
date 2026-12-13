@@ -518,6 +518,20 @@ mod tests {
     }
 
     #[test]
+    fn short_caption_groups_still_respect_pause_boundaries() {
+        let words = vec![
+            CaptionWord { text:"A".into(), start:0.0, end:0.2 },
+            CaptionWord { text:"short".into(), start:0.21, end:0.4 },
+            CaptionWord { text:"pause".into(), start:1.0, end:1.2 },
+            CaptionWord { text:"starts".into(), start:1.21, end:1.4 },
+            CaptionWord { text:"a".into(), start:1.41, end:1.5 },
+            CaptionWord { text:"new".into(), start:1.51, end:1.7 },
+        ];
+        let groups = group_words(&words, 3, 6, 0.15).unwrap();
+        assert_eq!(groups.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 4]);
+    }
+
+    #[test]
     fn caption_html_is_transparent_animated_and_escapes_transcript_text() {
         let groups = vec![vec![
             CaptionWord { text:"A".into(), start:0.0, end:0.2 },
