@@ -4,9 +4,11 @@ import unittest
 from pathlib import Path
 
 from bridge import (
+    BridgeError,
     _captions_composition,
     _decorate_mount,
     _newspaper_composition,
+    _timestamp,
     group_words,
     inject_mount,
     validate_motion_ledger,
@@ -30,6 +32,22 @@ class CaptionGroupingTests(unittest.TestCase):
         groups = group_words(words, minimum=1, maximum=6, pause=0.15)
         self.assertEqual(len(groups), 2)
 
+    def test_sentence_boundary_handles_closing_quotes(self):
+        words = [
+            {"text": 'First."', "start": 0.0, "end": 0.3},
+            {"text": "Second", "start": 0.31, "end": 0.6},
+        ]
+        self.assertEqual(len(group_words(words, minimum=1, maximum=6)), 2)
+
+    def test_vtt_timestamps_without_hours_are_supported(self):
+        self.assertAlmostEqual(_timestamp("01:02.500"), 62.5)
+        self.assertAlmostEqual(_timestamp("00:01:02,500"), 62.5)
+
+    def test_caption_pause_must_be_finite_and_non_negative(self):
+        words = [{"text": "word", "start": 0.0, "end": 0.2}]
+        with self.assertRaises(BridgeError):
+            group_words(words, pause=-0.1)
+
 
 class CompositionTests(unittest.TestCase):
     def test_newspaper_escapes_untrusted_source_text(self):
@@ -51,6 +69,7 @@ class CompositionTests(unittest.TestCase):
         source, duration = _captions_composition("sb-captions-test", 1920, 1080, group, 50, 80, "highlight")
         self.assertIn("background: transparent", source)
         self.assertIn("gsap.timeline({ paused: true })", source)
+        self.assertAlmostEqual(duration, 0.82)
         self.assertGreater(duration, 0.6)
 
 
@@ -106,6 +125,20 @@ class MotionLedgerTests(unittest.TestCase):
             errors, warnings = validate_motion_ledger(path)
         self.assertEqual(errors, [])
         self.assertEqual(warnings, [])
+
+    def test_non_finite_speed_fails(self):
+        ledger = {
+            "version": 1,
+            "scenes": [
+                {"id": "a", "exit": {"axis": "x", "direction": "left", "phase": "mid-motion", "speed": float("nan")}},
+                {"id": "b", "entry": {"axis": "x", "direction": "left", "phase": "mid-motion", "speed": 1}},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "ledger.json"
+            path.write_text(json.dumps(ledger), encoding="utf-8")
+            errors, _ = validate_motion_ledger(path)
+        self.assertTrue(any("finite" in error for error in errors))
 
     def test_mirrored_direction_fails(self):
         ledger = {
