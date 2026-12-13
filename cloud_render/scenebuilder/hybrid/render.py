@@ -436,7 +436,8 @@ def timeline_frames(plan, temporary, log, profiler=None, hyperframes=None):
                      selected_captions=None, selected_boundaries=None,
                      effect_endpoint=None, budget=None,
                      excluded_ids=frozenset(), excluded_cuts=frozenset(),
-                     parent_surface_overrides=None, temporal_enabled=True, hyperframes=None):
+                     parent_surface_overrides=None, temporal_enabled=True, hyperframes=None,
+                     overlay_rank_min=None, overlay_rank_limit=None):
         # Bound recursive per-frame variant work without retiming cuts.
         if budget is None:
             budget = [4096]
@@ -446,6 +447,11 @@ def timeline_frames(plan, temporary, log, profiler=None, hyperframes=None):
         background = (0,0,0,0) if scope else (0,0,0,1)
         captions_by_rank = (captions_by_scope.get(scope, {}) if selected_captions is None
                             else selected_captions)
+        overlay_ranks_for_scope = tuple(
+            rank for rank in (hyperframes.target_track_ranks if hyperframes is not None and not scope else ())
+            if (overlay_rank_min is None or rank >= overlay_rank_min)
+            and (overlay_rank_limit is None or rank <= overlay_rank_limit)
+        )
         overrides = {} if overrides is None else overrides
         parent_surface_overrides = ({} if parent_surface_overrides is None
                                     else parent_surface_overrides)
@@ -480,14 +486,15 @@ def timeline_frames(plan, temporary, log, profiler=None, hyperframes=None):
             entries = [row for row in entries if row[0] > high]
             # The prefix includes captions and treatments below the cut.
             low = min([cut.rank, *(row[0] for row in rows),
-                       *(rank for rank in captions_by_rank if rank <= high)])
+                       *(rank for rank in captions_by_rank if rank <= high),
+                       *(rank for rank in overlay_ranks_for_scope if rank <= high)])
             segments[id(cut)] = (high,rows,remaining)
             entries.insert(0,(low,cut.incoming.span.start,cut,None))
         with profiler.stage("scene_build", index):
             layers = list(initial_layers)
             caption_ranks = iter(sorted(captions_by_rank))
             caption_rank = next(caption_ranks, None)
-            overlay_ranks = iter(hyperframes.target_track_ranks if hyperframes is not None and not scope else ())
+            overlay_ranks = iter(overlay_ranks_for_scope)
             overlay_rank = next(overlay_ranks, None)
 
             def flush_rank_layers(current_layers, limit_rank, *, inclusive):
@@ -523,6 +530,8 @@ def timeline_frames(plan, temporary, log, profiler=None, hyperframes=None):
                     # This segment includes all captions through its top lane.
                     while caption_rank is not None and caption_rank <= high:
                         caption_rank = next(caption_ranks, None)
+                    while overlay_rank is not None and overlay_rank <= high:
+                        overlay_rank = next(overlay_ranks, None)
                     def variant(endpoint, outgoing):
                         # Keep predecessor cuts on the outgoing side and
                         # successor cuts on the incoming side through nesting.
@@ -562,7 +571,10 @@ def timeline_frames(plan, temporary, log, profiler=None, hyperframes=None):
                                             excluded_ids=frozenset(removed),
                                             excluded_cuts=frozenset(consumed),
                                             parent_surface_overrides=surface_overrides,
-                                            temporal_enabled=temporal_enabled)
+                                            temporal_enabled=temporal_enabled,
+                                            hyperframes=hyperframes,
+                                            overlay_rank_min=low,
+                                            overlay_rank_limit=high)
                     outgoing_stack = variant(cut.outgoing,True)
                     incoming_stack = variant(cut.incoming,False)
                     layers = [Layer(render_transition(outgoing_stack,incoming_stack,cut.transition,index))]
