@@ -303,7 +303,11 @@ fn prune_metadata() {
     }
 }
 
-fn reap_stale_jobs(backend: &mut dyn Backend) -> Result<(), ApiError> {
+fn reap_stale_jobs(
+    current_path: &str,
+    current_root: &Path,
+    backend: &mut dyn Backend,
+) -> Result<(), ApiError> {
     let candidates = {
         let jobs = registry()
             .lock()
@@ -337,7 +341,19 @@ fn reap_stale_jobs(backend: &mut dyn Backend) -> Result<(), ApiError> {
         };
         let output_stale = phase == "ready"
             && validate_job_output(&meta.project, &job_id, &status).is_err();
-        if (expired || workspace_stale || output_stale) && active_phase(&phase) {
+        let timeline_stale = if meta.project.as_path() == current_root {
+            match backend.call(Request::ProjectGet {
+                path: current_path.to_owned(),
+            }) {
+                Ok(view) => super::revision(&view["project"]) != meta.expected_revision,
+                Err(_) => true,
+            }
+        } else {
+            false
+        };
+        if (expired || workspace_stale || output_stale || timeline_stale)
+            && active_phase(&phase)
+        {
             let stopped = cancel_and_wait(&path, &job_id, backend)?;
             remember_phase(&job_id, stopped["phase"].as_str().unwrap_or("cancelled"));
         }
@@ -354,7 +370,7 @@ fn start(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     fingerprint_args["path"] = json!(root.to_string_lossy().to_string());
     let request_fingerprint = render_request_fingerprint(&fingerprint_args)?;
 
-    reap_stale_jobs(backend)?;
+    reap_stale_jobs(path, &root, backend)?;
     let existing = {
         let jobs = registry()
             .lock()
