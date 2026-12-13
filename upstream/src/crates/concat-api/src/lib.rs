@@ -1403,6 +1403,24 @@ pub fn live_session_picture_with_external_layers<F>(
 where
     F: FnMut(&mut concat_export::PreviewSources) -> Result<(), String>,
 {
+    live_session_picture_with_external_clips(
+        session, titles, monitor, time, size, session.flattened_clips(), populate_external_layers,
+    )
+}
+
+/// The Live GUI preview variant with caller-expanded native clips.
+pub fn live_session_picture_with_external_clips<F>(
+    session: &Session,
+    titles: &Titles,
+    monitor: &Monitor,
+    time: f64,
+    size: Option<(u32, u32)>,
+    mut clips: Vec<concat_export::ExportClip>,
+    populate_external_layers: F,
+) -> Result<Picture, ApiError>
+where
+    F: FnMut(&mut concat_export::PreviewSources) -> Result<(), String>,
+{
     if !time.is_finite() || time < 0.0 {
         return Err(ApiError::invalid("Invalid preview time"));
     }
@@ -1417,7 +1435,6 @@ where
     if width == 0 || height == 0 || width > 1280 || height > 1280 {
         return Err(ApiError::invalid("Live preview is limited to 1280 pixels per side"));
     }
-    let mut clips = session.flattened_clips();
     clips.extend(
         titles.clips_in_range(session.project(), width, height, time, time, &|| false)
             .into_iter()

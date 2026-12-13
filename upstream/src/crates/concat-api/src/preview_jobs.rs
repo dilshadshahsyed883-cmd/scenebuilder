@@ -343,7 +343,7 @@ impl PreviewJobs {
         monitor: &Monitor,
         spec: PreviewFramesSpec,
     ) -> Result<Value, ApiError> {
-        self.start_inner(session, titles, monitor, spec, None)
+        self.start_inner(session, titles, monitor, spec, None, None)
     }
 
     /// Starts a batch whose HyperFrames sources are populated by a caller-owned browser provider.
@@ -353,9 +353,10 @@ impl PreviewJobs {
         titles: &Titles,
         monitor: &Monitor,
         spec: PreviewFramesSpec,
+        base_clips: Vec<concat_export::ExportClip>,
         provider: ExternalLayerProvider,
     ) -> Result<Value, ApiError> {
-        self.start_inner(session, titles, monitor, spec, Some(provider))
+        self.start_inner(session, titles, monitor, spec, Some(base_clips), Some(provider))
     }
 
     fn start_inner(
@@ -364,9 +365,10 @@ impl PreviewJobs {
         titles: &Titles,
         monitor: &Monitor,
         spec: PreviewFramesSpec,
+        base_clips: Option<Vec<concat_export::ExportClip>>,
         external_layer_provider: Option<ExternalLayerProvider>,
     ) -> Result<Value, ApiError> {
-        let prepared = prepare(session, titles, spec)?;
+        let prepared = prepare(session, titles, spec, base_clips)?;
         let end = prepared
             .start_index
             .saturating_add(prepared.batch_limit)
@@ -714,7 +716,7 @@ impl PreviewJobs {
         mode: &str,
         concurrency: Option<usize>,
     ) -> Result<Value, ApiError> {
-        self.resume_inner(session, titles, monitor, job, mode, concurrency, None, None)
+        self.resume_inner(session, titles, monitor, job, mode, concurrency, None, None, None)
     }
 
     /// Resumes a Live batch only if the workspace revision still matches its source job.
@@ -727,11 +729,12 @@ impl PreviewJobs {
         mode: &str,
         concurrency: Option<usize>,
         external_revision: Option<String>,
+        base_clips: Vec<concat_export::ExportClip>,
         provider: ExternalLayerProvider,
     ) -> Result<Value, ApiError> {
         self.resume_inner(
             session, titles, monitor, job, mode, concurrency,
-            external_revision, Some(provider),
+            external_revision, Some(base_clips), Some(provider),
         )
     }
 
@@ -744,6 +747,7 @@ impl PreviewJobs {
         mode: &str,
         concurrency: Option<usize>,
         external_revision: Option<String>,
+        base_clips: Option<Vec<concat_export::ExportClip>>,
         external_layer_provider: Option<ExternalLayerProvider>,
     ) -> Result<Value, ApiError> {
         self.reap();
@@ -780,7 +784,7 @@ impl PreviewJobs {
             concurrency: concurrency.or(Some(old.concurrency)),
             external_revision: external_revision.clone(),
         };
-        let prepared = prepare(session, titles, spec)?;
+        let prepared = prepare(session, titles, spec, base_clips)?;
         if prepared.revision != old.revision
             || prepared.asset_fingerprint != old.asset_fingerprint
             || prepared.width != old.width
@@ -1037,6 +1041,7 @@ fn prepare(
     session: &Session,
     titles: &Titles,
     spec: PreviewFramesSpec,
+    base_clips: Option<Vec<concat_export::ExportClip>>,
 ) -> Result<Prepared, ApiError> {
     if spec.path != session.path() {
         return Err(ApiError::new(
@@ -1115,7 +1120,7 @@ fn prepare(
     let height = (f64::from(settings.height) * scale).round().max(1.0) as u32;
 
     let flatten_started = Instant::now();
-    let mut clips = session.flattened_clips();
+    let mut clips = base_clips.unwrap_or_else(|| session.flattened_clips());
     let flatten_ms = flatten_started.elapsed().as_millis() as u64;
     let title_started = Instant::now();
     let first = *spec.times.first().unwrap_or(&0.0);
