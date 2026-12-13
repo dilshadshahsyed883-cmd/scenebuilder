@@ -37,6 +37,9 @@ from cloud_render.scenebuilder.hybrid.naming import read_project_names, content_
 from cloud_render.scenebuilder.gpu.resumable import ResumableUpload, UploadError
 from cloud_render.scenebuilder.gpu.caption_jobs import (CaptionEngine, CaptionCancelled,
     FasterWhisperCuda, GpuSpeechUnavailable, read_document, atomic_json, resolve_request)
+from cloud_render.scenebuilder.gpu.hyperframes_remote import (
+    HyperFramesCancelled, render_and_composite,
+)
 
 IDS = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 DIGESTS = re.compile(r"^[a-f0-9]{64}$")
@@ -345,7 +348,12 @@ class RenderWorker:
 
     def ready(self) -> bool:
         # Actual NVIDIA hardware capability is verified during the render.
-        return bool(shutil.which("ffmpeg") and shutil.which("ffprobe") and self.state.is_dir())
+        # The worker image also pins the HyperFrames CLI for bound overlays.
+        return bool(
+            shutil.which("ffmpeg") and shutil.which("ffprobe")
+            and shutil.which("hyperframes") and shutil.which("node")
+            and self.state.is_dir()
+        )
 
     def accept(self, job: str, stream, length: int, checksum: str,
                render_mode: str = "cuda-stage1") -> dict:
@@ -484,6 +492,7 @@ class RenderWorker:
         try:
             self._change(job, state="running", output_size=0, output_sha256="")
             extracted = directory / "project"
+            restore_report = {"hyperframes_files": 0, "hyperframes_bindings": 0}
             cancel = self.cancellations.setdefault(job, threading.Event())
             if cancel.is_set():
                 raise CaptionCancelled("Job cancelled before processing; source bundle retained")
@@ -502,16 +511,25 @@ class RenderWorker:
                         raise ValueError("Restored project must not be a symlink")
                     shutil.rmtree(extracted)
                 restore_report = restore(archive, extracted)
-                if restore_report.get("hyperframes_files", 0):
-                    self._change(
-                        job,
-                        hyperframes_state="source_packaged",
-                        hyperframes_files=restore_report["hyperframes_files"],
-                        hyperframes_bindings=restore_report.get("hyperframes_bindings", 0),
-                    )
+            else:
+                bindings_file = extracted / "HyperFrames" / "scene-builder-bindings.json"
+                if bindings_file.is_file() and not bindings_file.is_symlink():
+                    try:
+                        binding_doc = json.loads(bindings_file.read_text(encoding="utf-8"))
+                        restore_report["hyperframes_bindings"] = len(binding_doc.get("bindings", []))
+                        restore_report["hyperframes_files"] = 1 if restore_report["hyperframes_bindings"] else 0
+                    except (OSError, ValueError, TypeError):
+                        raise ValueError("Retained HyperFrames binding manifest is invalid") from None
+            if restore_report.get("hyperframes_files", 0):
+                self._change(
+                    job,
+                    hyperframes_state="source_packaged",
+                    hyperframes_files=restore_report["hyperframes_files"],
+                    hyperframes_bindings=restore_report.get("hyperframes_bindings", 0),
+                )
+                if mode != HYBRID_MODE:
                     raise RuntimeError(
-                        "This worker image can restore editable HyperFrames sources and timeline bindings but does not yet render and composite them. "
-                        "Refusing to export a video that would silently omit the HyperFrames graphics; source bundle retained."
+                        "Bound HyperFrames overlays require cuda-hybrid-v1; refusing to silently omit graphics from a Stage 1 export."
                     )
             # Friendly names are metadata only; retained ZIP/output paths remain job-ID based.
             self._change(job, **read_project_names(extracted, fallback=job))
@@ -544,6 +562,27 @@ class RenderWorker:
                 report = self._hybrid_render(job, extracted, candidate)
             else:
                 report = self._cuda_render(extracted, candidate)
+            hyperframes_report = {}
+            if restore_report.get("hyperframes_files", 0):
+                try:
+                    composite, hyperframes_report = render_and_composite(
+                        extracted, candidate, attempt_dir,
+                        status=lambda **fields: self._change(job, **fields),
+                        cancel=cancel,
+                    )
+                except HyperFramesCancelled as exc:
+                    raise CaptionCancelled(str(exc)) from None
+                os.replace(composite, candidate)
+                self._change(
+                    job,
+                    hyperframes_state="composited",
+                    hyperframes_compositions=hyperframes_report.get("hyperframes_compositions", 0),
+                    hyperframes_composite=hyperframes_report.get("hyperframes_composite"),
+                    hyperframes_alpha_codec=hyperframes_report.get("hyperframes_alpha_codec"),
+                )
+                if not isinstance(report, dict):
+                    report = {}
+                report.update(hyperframes_report)
             elapsed = time.perf_counter() - render_started
             if cancel.is_set():
                 raise CaptionCancelled("Job cancelled during rendering; source bundle retained")
