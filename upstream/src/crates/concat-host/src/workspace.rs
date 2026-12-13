@@ -443,7 +443,10 @@ mod tests {
             "scenebuilder-workspace-{label}-{}-{stamp}", std::process::id()
         ));
         fs::create_dir_all(&root).unwrap();
-        normalize(&root).unwrap()
+        // Resolve the runner's temp-directory junction before pinning it;
+        // pin_parent canonicalizes the parent and enforces the same root.
+        let canonical = fs::canonicalize(&root).unwrap();
+        normalize(&canonical).unwrap()
     }
 
     #[test]
