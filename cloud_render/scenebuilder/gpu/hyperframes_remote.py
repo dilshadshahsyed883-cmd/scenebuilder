@@ -57,8 +57,8 @@ def _project_timeline(project: Path):
     return document, timeline
 
 
-def _number(binding, key, low, high):
-    value = binding.get(key)
+def _number(binding, key, low, high, *, default=None):
+    value = binding.get(key, default)
     if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
         raise RuntimeError(f"Unsupported HyperFrames binding value: {key}")
     return float(value)
@@ -130,6 +130,8 @@ def _load_bindings(project: Path):
         speed = _number(binding, "speed", 0.1, 4)
         opacity = _number(binding, "opacity", 0, 1)
         scale = _number(binding, "scale", 0.01, 10)
+        stretch_x = _number(binding, "stretchX", 0.01, 10, default=1)
+        stretch_y = _number(binding, "stretchY", 0.01, 10, default=1)
         offset_x = _number(binding, "offsetX", -2, 2)
         offset_y = _number(binding, "offsetY", -2, 2)
         rotation = _number(binding, "rotation", -360, 360)
@@ -171,6 +173,8 @@ def _load_bindings(project: Path):
             "opacity": opacity,
             "blend": blend,
             "scale": scale,
+            "stretchX": stretch_x,
+            "stretchY": stretch_y,
             "offsetX": offset_x,
             "offsetY": offset_y,
             "rotation": rotation,
@@ -793,7 +797,9 @@ class HyperFramesCapture:
 
     def _capture_texture(self, binding, source_time, source_frame):
         transform = {
-            "scale": binding["scale"], "offsetX": binding["offsetX"], "offsetY": binding["offsetY"],
+            "scale": binding["scale"],
+            "stretchX": binding["stretchX"], "stretchY": binding["stretchY"],
+            "offsetX": binding["offsetX"], "offsetY": binding["offsetY"],
             "rotation": binding["rotation"], "opacity": binding["opacity"],
             "flipH": binding["flipH"], "flipV": binding["flipV"],
         }
