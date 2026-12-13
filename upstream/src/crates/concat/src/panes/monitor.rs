@@ -413,11 +413,14 @@ impl MonitorPane {
                                     .ok_or_else(|| "Invalid HyperFrames workspace reference".to_owned())?;
                                 let project_root = Path::new(workspace).parent()
                                     .ok_or_else(|| "HyperFrames workspace has no project root".to_owned())?;
+                                // The persistent browser capture runs at its fixed
+                                // full-HD viewport; resize its straight-alpha RGBA PNG
+                                // below to the monitor's selected quality tier.
                                 let png = concat_mcp::hyperframes_preview_frame(
                                     &project_root.to_string_lossy(),
                                     external.source_time,
-                                    width,
-                                    height,
+                                    1920,
+                                    1080,
                                     serde_json::Value::Null,
                                 ).map_err(|error| error.to_string())?;
                                 let mut overlay = image::load_from_memory(&png)
