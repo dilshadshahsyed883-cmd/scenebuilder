@@ -3,9 +3,10 @@
 use super::*;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, ChildStdout};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, atomic::AtomicBool};
+use sha2::{Digest, Sha256};
 
 struct State {
     phase: String,
@@ -263,10 +264,18 @@ fn previews() -> &'static Mutex<HashMap<String, PreviewSession>> {
 const PREVIEW_WRAPPER_HTML: &str = include_str!("../../../../../tools/hyperframes/scene-builder-preview.html");
 const PREVIEW_CAPTURE_SCRIPT: &str = include_str!("../../../../../tools/hyperframes/preview_capture.mjs");
 
+struct CaptureResponse {
+    header: Value,
+    png: Option<Vec<u8>>,
+}
+
+const FRAME_TRANSFER_PROTOCOL_VERSION: u64 = 2;
+const MAX_PREVIEW_PNG_BYTES: usize = 64 * 1024 * 1024;
+
 struct CaptureSession {
     child: Child,
     stdin: ChildStdin,
-    responses: mpsc::Receiver<String>,
+    responses: mpsc::Receiver<CaptureResponse>,
     next_id: u64,
     last_frame: Option<Vec<u8>>,
     last_time: f64,
@@ -543,19 +552,31 @@ fn ensure_capture_session(
             return Err(failed("Preview capture stdout was not available"));
         }
     };
-    let (sender, responses) = mpsc::channel::<String>();
+    let (sender, responses) = mpsc::channel::<CaptureResponse>();
     thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         loop {
             let mut line = String::new();
             match reader.read_line(&mut line) {
                 Ok(0) | Err(_) => break,
-                Ok(_) => if sender.send(line).is_err() { break; },
+                Ok(_) => {}
             }
+            let Ok(header) = serde_json::from_str::<Value>(&line) else { break; };
+            let png = if let Some(length) = header.get("pngBytes").and_then(Value::as_u64) {
+                if length < 33 || length > MAX_PREVIEW_PNG_BYTES as u64 { break; }
+                let mut png = vec![0u8; length as usize];
+                if reader.read_exact(&mut png).is_err() { break; }
+                let mut terminator = [0u8; 1];
+                if reader.read_exact(&mut terminator).is_err() || terminator[0] != b'\n' { break; }
+                Some(png)
+            } else {
+                None
+            };
+            if sender.send(CaptureResponse { header, png }).is_err() { break; }
         }
     });
-    let ready_line = match responses.recv_timeout(Duration::from_secs(45)) {
-        Ok(line) => line,
+    let ready = match responses.recv_timeout(Duration::from_secs(45)) {
+        Ok(response) => response,
         Err(_) => {
             let _ = child.kill();
             let _ = child.wait();
@@ -563,20 +584,17 @@ fn ensure_capture_session(
             return Err(failed("HyperFrames monitor browser did not become ready within 45 seconds"));
         }
     };
-    let ready: Value = match serde_json::from_str(&ready_line) {
-        Ok(ready) => ready,
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = fs::remove_dir_all(&helper_dir);
-            return Err(failed(format!("Invalid HyperFrames capture startup response: {error}")));
-        }
-    };
-    if ready.get("ready").and_then(Value::as_bool) != Some(true) {
+    let ready = ready.header;
+    if ready.get("ready").and_then(Value::as_bool) != Some(true)
+        || ready.get("protocolVersion").and_then(Value::as_u64) != Some(FRAME_TRANSFER_PROTOCOL_VERSION)
+    {
         let _ = child.kill();
         let _ = child.wait();
         let _ = fs::remove_dir_all(&helper_dir);
-        return Err(failed(format!("HyperFrames monitor browser failed to start: {}", tail(&ready.to_string(), 1800))));
+        return Err(failed(format!(
+            "HyperFrames monitor browser did not negotiate frame protocol v{FRAME_TRANSFER_PROTOCOL_VERSION}: {}",
+            tail(&ready.to_string(), 1800)
+        )));
     }
     let session = Arc::new(Mutex::new(CaptureSession {
         child, stdin, responses, next_id: 1, last_frame: None,
@@ -595,7 +613,6 @@ fn capture_frame(
     height: u32,
     transform: &Value,
 ) -> Result<Vec<u8>, ApiError> {
-    use base64::Engine;
     if width != 1920 || height != 1080 {
         return Err(invalid("HyperFrames monitor capture requires the fixed 1920x1080 browser viewport"));
     }
@@ -627,54 +644,56 @@ fn capture_frame(
     });
     writeln!(capture.stdin, "{request}").map_err(|error| failed(format!("Could not send preview seek: {error}")))?;
     capture.stdin.flush().map_err(|error| failed(format!("Could not flush preview seek: {error}")))?;
-    let deadline = Instant::now() + Duration::from_millis(1200);
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(failed(
-                "HyperFrames monitor frame capture timed out; the previous monitor frame was retained",
-            ));
-        }
-        let line = match capture.responses.recv_timeout(remaining) {
-            Ok(line) => line,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                return Err(failed(
-                    "HyperFrames monitor frame capture timed out; the previous monitor frame was retained",
-                ));
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(failed("HyperFrames monitor browser disconnected")),
-        };
-        let response: Value = serde_json::from_str(&line)
-            .map_err(|error| failed(format!("Invalid HyperFrames frame response: {error}")))?;
-        if response.get("id").and_then(Value::as_u64) != Some(id) { continue; }
-        if response.get("ok").and_then(Value::as_bool) != Some(true) {
-            return Err(failed(response.get("error").and_then(Value::as_str).unwrap_or("HyperFrames frame capture failed")));
-        }
-        if response.get("compositionId").and_then(Value::as_str) != Some("root")
-            || response.get("frameIndex").and_then(Value::as_u64) != Some(frame_index)
-            || response.get("frameRate").and_then(Value::as_u64) != Some(30)
-            || response.get("timeSeconds").and_then(Value::as_f64) != Some(capture_time)
-            || response.get("width").and_then(Value::as_u64) != Some(1920)
-            || response.get("height").and_then(Value::as_u64) != Some(1080)
-            || response.get("format").and_then(Value::as_str) != Some("png")
-            || response.get("bitDepth").and_then(Value::as_u64) != Some(8)
-            || response.get("colorType").and_then(Value::as_u64) != Some(6)
-            || response.get("alphaMode").and_then(Value::as_str) != Some("straight")
-            || response.get("colorSpace").and_then(Value::as_str) != Some("srgb")
-            || response.get("transferMode").and_then(Value::as_str) != Some("png-host-staging")
-        {
-            return Err(failed("HyperFrames monitor frame metadata violates the RGBA8 alpha/color-space contract"));
-        }
-        let encoded = response.get("png").and_then(Value::as_str)
-            .ok_or_else(|| failed("HyperFrames frame capture returned no PNG data"))?;
-        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded)
-            .map_err(|error| failed(format!("Invalid HyperFrames PNG data: {error}")))?;
-        capture.last_frame = Some(bytes.clone());
-        capture.last_time = capture_time;
-        capture.last_size = (width, height);
-        capture.last_transform = transform.clone();
-        return Ok(bytes);
+    let response = capture.responses.recv_timeout(Duration::from_millis(1200))
+        .map_err(|error| failed(match error {
+            mpsc::RecvTimeoutError::Timeout =>
+                "HyperFrames monitor frame capture timed out; the previous monitor frame was retained".to_owned(),
+            mpsc::RecvTimeoutError::Disconnected =>
+                "HyperFrames monitor browser disconnected".to_owned(),
+        }))?;
+    let header = response.header;
+    if header.get("id").and_then(Value::as_u64) != Some(id) {
+        return Err(failed("HyperFrames browser returned a stale frame response"));
     }
+    if header.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(failed(header.get("error").and_then(Value::as_str)
+            .unwrap_or("HyperFrames frame capture failed")));
+    }
+    if header.get("protocolVersion").and_then(Value::as_u64) != Some(FRAME_TRANSFER_PROTOCOL_VERSION)
+        || header.get("compositionId").and_then(Value::as_str) != Some("root")
+        || header.get("frameIndex").and_then(Value::as_u64) != Some(frame_index)
+        || header.get("frameRate").and_then(Value::as_u64) != Some(30)
+        || header.get("timeSeconds").and_then(Value::as_f64) != Some(capture_time)
+        || header.get("width").and_then(Value::as_u64) != Some(1920)
+        || header.get("height").and_then(Value::as_u64) != Some(1080)
+        || header.get("format").and_then(Value::as_str) != Some("png")
+        || header.get("bitDepth").and_then(Value::as_u64) != Some(8)
+        || header.get("colorType").and_then(Value::as_u64) != Some(6)
+        || header.get("alphaMode").and_then(Value::as_str) != Some("straight")
+        || header.get("colorSpace").and_then(Value::as_str) != Some("srgb")
+        || header.get("transferMode").and_then(Value::as_str) != Some("png-host-staging")
+    {
+        return Err(failed("HyperFrames monitor frame metadata violates the v2 RGBA8 alpha/color-space contract"));
+    }
+    let bytes = response.png.ok_or_else(|| failed("HyperFrames binary frame response contained no PNG payload"))?;
+    if header.get("pngBytes").and_then(Value::as_u64) != Some(bytes.len() as u64)
+        || header.get("pngSha256").and_then(Value::as_str) != Some(format!("{:x}", Sha256::digest(&bytes)).as_str())
+        || bytes.len() < 33
+        || bytes.len() > MAX_PREVIEW_PNG_BYTES
+        || bytes.get(0..8) != Some(b"\\x89PNG\\r\\n\\x1a\\n")
+        || bytes.get(12..16) != Some(b"IHDR")
+        || u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]) != 1920
+        || u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]) != 1080
+        || bytes[24] != 8
+        || bytes[25] != 6
+    {
+        return Err(failed("HyperFrames binary PNG failed its bounded length, SHA-256 or RGBA8 header validation"));
+    }
+    capture.last_frame = Some(bytes.clone());
+    capture.last_time = capture_time;
+    capture.last_size = (width, height);
+    capture.last_transform = transform.clone();
+    Ok(bytes)
 }
 
 fn stop_capture(root: &Path) {
