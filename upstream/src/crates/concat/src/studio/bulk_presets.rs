@@ -31,6 +31,47 @@ fn legacy_bulk_transition(
     }
 }
 
+/// Build the clip edit used by both explicit bulk apply and random assignment.
+/// Keeping the authored/random ownership projection in one place makes the
+/// two routes share the same legacy timing contract.
+fn bulk_clip_transition_command(
+    clip_id: impl Into<String>,
+    transition: Transition,
+    random_generated: bool,
+) -> Command {
+    let random_transition_signature = if random_generated {
+        Some(Some(transition.clone()))
+    } else {
+        Some(None)
+    };
+    Command::UpdateClip {
+        clip_id: clip_id.into(),
+        patch: ClipPatch {
+            transition_in: Some(Some(transition)),
+            random_transition_signature,
+            ..ClipPatch::default()
+        },
+    }
+}
+
+/// Build a parent-boundary transition edit through the same legacy constructor
+/// used by clip-level bulk transitions.
+fn bulk_parent_transition_command(
+    scope_id: Option<String>,
+    outgoing_id: String,
+    incoming_id: String,
+    transition: Transition,
+    locked_tracks: Vec<String>,
+) -> Command {
+    Command::SetParentTransition {
+        scope_id,
+        outgoing_id,
+        incoming_id,
+        transition: Some(transition),
+        locked_tracks,
+    }
+}
+
 pub(super) const COLOR_GRADE_CATALOGUE: &[(&str, &str, &str, &str)] = &[
     ("cinematic", "Cinematic", "Rich contrast, controlled highlights, deep blacks and cinematic tones.", "concat.lut-teal-orange"),
     ("sports-vibrant", "Sports Vibrant", "Stronger colors, clearer details and energetic sports visuals.", "concat.lut-arctic-blue"),
@@ -837,10 +878,13 @@ impl Studio {
                 let transition = legacy_bulk_transition(id, duration, intensity, params.clone());
                 let locked_tracks=self.timeline().tracks.iter().filter(|track|!track.visible||self.locked(&track.id))
                     .map(|track|track.id.clone()).collect();
-                let command=Command::SetParentTransition{
-                    scope_id:boundary.scope_id.clone(),outgoing_id:boundary.outgoing_id.clone(),
-                    incoming_id:boundary.incoming_id.clone(),transition:Some(transition),locked_tracks,
-                };
+                let command = bulk_parent_transition_command(
+                    boundary.scope_id.clone(),
+                    boundary.outgoing_id.clone(),
+                    boundary.incoming_id.clone(),
+                    transition,
+                    locked_tracks,
+                );
                 self.flush_commit();
                 let previous_selection=std::mem::take(&mut self.selection);
                 let previous_transition=self.transition_selected.clone();
@@ -902,14 +946,11 @@ impl Studio {
                     continue;
                 }
             }
-            commands.push(Command::UpdateClip {
-                clip_id: incoming.id.clone(),
-                patch: ClipPatch {
-                    transition_in: Some(Some(transition)),
-                    random_transition_signature: Some(None),
-                    ..ClipPatch::default()
-                },
-            });
+            commands.push(bulk_clip_transition_command(
+                incoming.id.clone(),
+                transition,
+                false,
+            ));
             pending.push((incoming.id.clone(), span, native));
         }
         if !selected_only {
@@ -927,13 +968,13 @@ impl Studio {
                 }
                 let locked_tracks=self.timeline().tracks.iter().filter(|track|!track.visible||self.locked(&track.id))
                     .map(|track|track.id.clone()).collect();
-                commands.push(Command::SetParentTransition{
-                    scope_id:boundary.scope_id,
-                    outgoing_id:boundary.outgoing_id,
-                    incoming_id:boundary.incoming_id,
-                    transition:Some(transition),
+                commands.push(bulk_parent_transition_command(
+                    boundary.scope_id,
+                    boundary.outgoing_id,
+                    boundary.incoming_id,
+                    transition,
                     locked_tracks,
-                });
+                ));
             }
         }
         let count = commands.len();
@@ -1141,14 +1182,11 @@ impl Studio {
                     presets[chosen], duration, self.transition_draft_intensity, Default::default(),
                 );
                 generated.push(((timeline_id.clone(), clip.id.clone()), transition.clone()));
-                Some(Command::UpdateClip {
-                    clip_id: clip.id.clone(),
-                    patch: ClipPatch {
-                        transition_in: Some(Some(transition.clone())),
-                        random_transition_signature: Some(Some(transition)),
-                        ..ClipPatch::default()
-                    },
-                })
+                Some(bulk_clip_transition_command(
+                    clip.id.clone(),
+                    transition,
+                    true,
+                ))
             })
             .collect();
         if commands.is_empty() {
@@ -1634,6 +1672,79 @@ mod tests {
             concat_project::model::TransitionTiming::Linear,
         );
         assert!(transition.params.is_empty());
+    }
+
+    #[test]
+    fn explicit_bulk_transition_path_uses_linear_timing_and_clears_random_ownership() {
+        let expected = legacy_bulk_transition(
+            "concat.cube", 0.6, Some(0.8), Default::default(),
+        );
+        let command = bulk_clip_transition_command("incoming", expected.clone(), false);
+        match command {
+            Command::UpdateClip { clip_id, patch } => {
+                assert_eq!(clip_id, "incoming");
+                let applied = patch.transition_in.expect("explicit apply sets transition")
+                    .expect("explicit apply sets a concrete transition");
+                assert_eq!(applied, expected);
+                assert_eq!(applied.timing, concat_project::model::TransitionTiming::Linear);
+                assert_eq!(patch.random_transition_signature, Some(None));
+            }
+            other => panic!("expected clip transition update, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn random_bulk_transition_path_keeps_linear_timing_in_saved_signature() {
+        let expected = legacy_bulk_transition(
+            "concat.ripple", 0.7, Some(0.65), Default::default(),
+        );
+        let command = bulk_clip_transition_command("incoming", expected.clone(), true);
+        match command {
+            Command::UpdateClip { clip_id, patch } => {
+                assert_eq!(clip_id, "incoming");
+                let applied = patch.transition_in.expect("random apply sets transition")
+                    .expect("random apply sets a concrete transition");
+                let signature = patch.random_transition_signature
+                    .expect("random apply stores ownership signature")
+                    .expect("random apply stores a concrete signature");
+                assert_eq!(applied, expected);
+                assert_eq!(signature, expected);
+                assert_eq!(applied.timing, concat_project::model::TransitionTiming::Linear);
+                assert_eq!(signature.timing, concat_project::model::TransitionTiming::Linear);
+            }
+            other => panic!("expected random clip transition update, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parent_bulk_transition_path_keeps_linear_timing_and_boundary_metadata() {
+        let expected = legacy_bulk_transition(
+            "concat.cross-dissolve", 0.5, Some(0.7), Default::default(),
+        );
+        let command = bulk_parent_transition_command(
+            Some("parent-scope".into()),
+            "outgoing".into(),
+            "incoming".into(),
+            expected.clone(),
+            vec!["locked-track".into()],
+        );
+        match command {
+            Command::SetParentTransition {
+                scope_id,
+                outgoing_id,
+                incoming_id,
+                transition: Some(applied),
+                locked_tracks,
+            } => {
+                assert_eq!(scope_id.as_deref(), Some("parent-scope"));
+                assert_eq!(outgoing_id, "outgoing");
+                assert_eq!(incoming_id, "incoming");
+                assert_eq!(applied, expected);
+                assert_eq!(applied.timing, concat_project::model::TransitionTiming::Linear);
+                assert_eq!(locked_tracks, vec!["locked-track"]);
+            }
+            other => panic!("expected parent transition command, got {other:?}"),
+        }
     }
 
     #[test]
