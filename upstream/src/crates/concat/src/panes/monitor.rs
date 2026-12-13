@@ -18,7 +18,9 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use concat_core::animate::{Animation, Ease, Key, Track};
 use concat_core::timeline::Transform;
@@ -40,6 +42,8 @@ pub enum MonitorMsg {
     QualityChanged(i32),
     /// A project opened: the monitor starts clean and may complain again.
     Opened,
+    /// A project-local HyperFrames source changed while the monitor was paused.
+    WorkspaceChanged,
     /// The project closed: nothing to show.
     Closed,
 }
@@ -59,6 +63,7 @@ impl std::fmt::Debug for MonitorMsg {
             ),
             Self::QualityChanged(index) => write!(f, "QualityChanged({index})"),
             Self::Opened => write!(f, "Opened"),
+            Self::WorkspaceChanged => write!(f, "WorkspaceChanged"),
             Self::Closed => write!(f, "Closed"),
         }
     }
@@ -75,10 +80,16 @@ pub enum Picture {
 }
 
 /// The monitor's state.
+struct HyperFramesWatch {
+    roots: Vec<String>,
+    cancel: Arc<AtomicBool>,
+}
+
 #[derive(Default)]
 pub struct MonitorPane {
     /// The last frame drawn.
     pub image: slint::Image,
+    hyperframes_watch: Option<HyperFramesWatch>,
     busy: bool,
     wanted: bool,
     /// Said once per project: a monitor that cannot decode says so, and
@@ -142,6 +153,46 @@ impl Cadence {
 }
 
 impl MonitorPane {
+    fn stop_hyperframes_watch(&mut self) {
+        if let Some(watch) = self.hyperframes_watch.take() {
+            watch.cancel.store(false, Ordering::Release);
+        }
+    }
+
+    /// Keeps a single project-local watcher alive while a HyperFrames source
+    /// is on the timeline. Its baseline is taken on the frame worker before
+    /// capture, so edits made while paused request a fresh monitor frame.
+    fn prepare_hyperframes_watch(
+        &mut self,
+        clips: &[concat_export::ExportClip],
+    ) -> Option<(Vec<String>, Arc<AtomicBool>)> {
+        let mut roots = clips
+            .iter()
+            .filter_map(|clip| {
+                let workspace = clip.path.strip_prefix("hyperframes://")?;
+                Path::new(workspace).parent().map(|root| root.to_string_lossy().into_owned())
+            })
+            .collect::<Vec<_>>();
+        roots.sort();
+        roots.dedup();
+        if roots.is_empty() {
+            self.stop_hyperframes_watch();
+            return None;
+        }
+        if self.hyperframes_watch.as_ref().is_some_and(|watch| {
+            watch.roots == roots && watch.cancel.load(Ordering::Acquire)
+        }) {
+            return None;
+        }
+        self.stop_hyperframes_watch();
+        let cancel = Arc::new(AtomicBool::new(true));
+        self.hyperframes_watch = Some(HyperFramesWatch {
+            roots: roots.clone(),
+            cancel: Arc::clone(&cancel),
+        });
+        Some((roots, cancel))
+    }
+
     /// Applies one message. The studio is the rest of the window; while
     /// this runs the studio's copy of the pane is a blank it must not read.
     pub fn update(&mut self, msg: MonitorMsg, studio: &mut Studio) {
@@ -198,8 +249,18 @@ impl MonitorPane {
                 self.quality.insert(id, (index.max(0) as usize).min(2));
                 self.request(studio);
             }
-            MonitorMsg::Opened => self.failed = false,
-            MonitorMsg::Closed => self.image = slint::Image::default(),
+            MonitorMsg::Opened => {
+                self.stop_hyperframes_watch();
+                self.failed = false;
+            }
+            MonitorMsg::WorkspaceChanged => {
+                self.stop_hyperframes_watch();
+                self.request(studio);
+            }
+            MonitorMsg::Closed => {
+                self.stop_hyperframes_watch();
+                self.image = slint::Image::default();
+            }
         }
     }
 
@@ -261,6 +322,7 @@ impl MonitorPane {
             .filter(|clip| clip.path.starts_with("hyperframes://"))
             .cloned()
             .collect::<Vec<_>>();
+        let hyperframes_watch = self.prepare_hyperframes_watch(&hyperframes_clips);
         let base_clips = if hyperframes_clips.is_empty() {
             Arc::clone(&clips)
         } else {
@@ -275,6 +337,43 @@ impl MonitorPane {
         self.asked = Some(std::time::Instant::now());
         spawn_frame(
             move || {
+                if let Some((roots, cancel)) = hyperframes_watch {
+                    let baseline = roots
+                        .iter()
+                        .filter_map(|root| {
+                            concat_mcp::hyperframes_preview_revision(root)
+                                .ok()
+                                .map(|revision| (root.clone(), revision))
+                        })
+                        .collect::<HashMap<_, _>>();
+                    if baseline.is_empty() {
+                        cancel.store(false, Ordering::Release);
+                    } else {
+                        std::thread::spawn(move || {
+                            while cancel.load(Ordering::Acquire) {
+                                std::thread::sleep(Duration::from_millis(500));
+                                if !cancel.load(Ordering::Acquire) {
+                                    break;
+                                }
+                                let changed = baseline.iter().any(|(root, previous)| {
+                                    concat_mcp::hyperframes_preview_revision(root)
+                                        .map(|current| current != *previous)
+                                        .unwrap_or(true)
+                                });
+                                if changed {
+                                    cancel.store(false, Ordering::Release);
+                                    crate::host::spawn_in_project(
+                                        || (),
+                                        |studio, _, _| {
+                                            studio.handle(Msg::Monitor(MonitorMsg::WorkspaceChanged));
+                                        },
+                                    );
+                                    break;
+                                }
+                            }
+                        });
+                    }
+                }
                 // On the window's device the frame stays a texture; without
                 // one it comes back as pixels and is uploaded here.
                 let frame = if !hyperframes_clips.is_empty() {
