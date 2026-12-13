@@ -15,6 +15,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -262,9 +263,107 @@ class RenderWorker:
                 continue
 
     def shutdown(self):
-        # Finish producers before closing the delivery executor.
+        # Ask active and queued render jobs to stop before joining producers.
+        # SIGINT lets renderer finally blocks close the job-owned browser.
+        with self.lock:
+            for cancel in self.cancellations.values():
+                cancel.set()
         self.pool.shutdown(wait=True)
         self.delivery_pool.shutdown(wait=True)
+
+    @staticmethod
+    def _stop_renderer_process(process):
+        """Stop one renderer process group, allowing graceful cleanup first."""
+        if process.poll() is not None:
+            return
+        if os.name == "nt":
+            try:
+                process.send_signal(getattr(signal, "CTRL_BREAK_EVENT", signal.SIGTERM))
+            except OSError:
+                try:
+                    process.terminate()
+                except OSError:
+                    pass
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+            return
+
+        # Renderers run in their own session. SIGINT gives Python a chance to
+        # execute finally blocks (including HyperFramesCapture.close); only
+        # escalate when the process does not cooperate.
+        for signum, grace in ((signal.SIGINT, 5), (signal.SIGTERM, 2), (signal.SIGKILL, 5)):
+            try:
+                os.killpg(process.pid, signum)
+            except ProcessLookupError:
+                break
+            try:
+                process.wait(timeout=grace)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        if process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=5)
+        else:
+            # Remove surviving descendants that inherited the renderer group.
+            try:
+                os.killpg(process.pid, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+    def _run_cancellable(self, call, *, cancel=None, timeout, stdout=None,
+                         stderr=None, env=None, capture_output=False):
+        """Run a renderer with bounded timeout and prompt process-tree cancellation."""
+        if cancel is not None and cancel.is_set():
+            raise CaptionCancelled("GPU render cancelled before renderer startup; source bundle retained")
+        kwargs = {"env": env}
+        if os.name != "nt":
+            kwargs["start_new_session"] = True
+        else:
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        if capture_output:
+            kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        else:
+            kwargs.update(stdout=stdout, stderr=stderr)
+        process = subprocess.Popen(call, **kwargs)
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                if cancel is not None and cancel.is_set():
+                    self._stop_renderer_process(process)
+                    if capture_output:
+                        process.communicate()
+                    raise CaptionCancelled("GPU render cancelled; source bundle retained")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._stop_renderer_process(process)
+                    captured = process.communicate() if capture_output else (None, None)
+                    raise subprocess.TimeoutExpired(
+                        call, timeout, output=captured[0], stderr=captured[1]
+                    )
+                try:
+                    if capture_output:
+                        out, err = process.communicate(timeout=min(0.25, remaining))
+                        return subprocess.CompletedProcess(call, process.returncode, out, err)
+                    returncode = process.wait(timeout=min(0.25, remaining))
+                    return subprocess.CompletedProcess(call, returncode)
+                except subprocess.TimeoutExpired:
+                    continue
+        except BaseException:
+            if process.poll() is None:
+                self._stop_renderer_process(process)
+            raise
 
     @staticmethod
     def hardware_metrics() -> dict:
@@ -557,9 +656,9 @@ class RenderWorker:
             if self.renderer is not None:
                 report = self.renderer(extracted, candidate)
             elif mode == HYBRID_MODE:
-                report = self._hybrid_render(job, extracted, candidate)
+                report = self._hybrid_render(job, extracted, candidate, cancel=cancel)
             else:
-                report = self._cuda_render(extracted, candidate)
+                report = self._cuda_render(extracted, candidate, cancel=cancel)
             if cancel.is_set():
                 raise CaptionCancelled("Job cancelled during rendering; source bundle retained")
             if restore_report.get("hyperframes_bindings", 0):
@@ -625,7 +724,7 @@ class RenderWorker:
             if attempt_dir is not None:
                 shutil.rmtree(attempt_dir, ignore_errors=True)
 
-    def _hybrid_render(self, job: str, project: Path, output: Path):
+    def _hybrid_render(self, job: str, project: Path, output: Path, *, cancel=None):
         job_id = check_id(job)
         error_file = self.state / f"{job_id}.render.error"
         error_file.unlink(missing_ok=True)
@@ -634,8 +733,10 @@ class RenderWorker:
         # Keep progress on container stderr and the JSON report on stdout.
         log_file = self.state / f"{job_id}.render.log"
         with log_file.open("w", encoding="utf-8") as log:
-            outcome = subprocess.run(call, stdout=log, stderr=None,
-                                     timeout=int(os.getenv("CONCAT_RENDER_TIMEOUT", "7200")))
+            outcome = self._run_cancellable(
+                call, cancel=cancel, timeout=int(os.getenv("CONCAT_RENDER_TIMEOUT", "7200")),
+                stdout=log, stderr=None,
+            )
         if outcome.returncode:
             try:
                 detail = error_file.read_text(encoding="utf-8").strip()
@@ -655,7 +756,7 @@ class RenderWorker:
                 return None
         return None
 
-    def _cuda_render(self, project: Path, output: Path):
+    def _cuda_render(self, project: Path, output: Path, *, cancel=None):
         plan = concat_stage1_plan(project)
         # The native Concat FFmpeg shared libraries are intentionally incompatible
         # with system FFmpeg CUDA. Clear ONLY in this subprocess, not globally.
@@ -663,8 +764,10 @@ class RenderWorker:
         env.pop("LD_LIBRARY_PATH", None)
         call = ["python3", "-m", "cloud_render.scenebuilder.gpu.simple_timeline_v1",
                 str(project), str(plan), str(output)]
-        outcome = subprocess.run(call, capture_output=True, text=True,
-                                 env=env, timeout=int(os.getenv("CONCAT_RENDER_TIMEOUT", "7200")))
+        outcome = self._run_cancellable(
+            call, cancel=cancel, timeout=int(os.getenv("CONCAT_RENDER_TIMEOUT", "7200")),
+            env=env, capture_output=True,
+        )
         if outcome.returncode:
             raise RuntimeError("CUDA Stage 1 failed: " + outcome.stderr[-700:])
         try:
