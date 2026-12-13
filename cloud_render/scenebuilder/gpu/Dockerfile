@@ -48,12 +48,16 @@ RUN set -eu; \
     HOME=/worker PUPPETEER_CACHE_DIR=/worker/.cache/puppeteer PLAYWRIGHT_BROWSERS_PATH=/worker/.cache/ms-playwright HYPERFRAMES_NO_TELEMETRY=1 DO_NOT_TRACK=1 \
       /opt/node/bin/npm install --global --prefix /opt/node --no-audit --no-fund "hyperframes@${HYPERFRAMES_VERSION}"; \
     /opt/node/bin/node -e "const p=require('/opt/node/lib/node_modules/hyperframes/package.json'); if(p.version !== '${HYPERFRAMES_VERSION}') process.exit(1)"; \
-    chmod 700 /worker /worker/.cache /worker/.cache/puppeteer /worker/.cache/ms-playwright; \
-    HOME=/worker PUPPETEER_CACHE_DIR=/worker/.cache/puppeteer PLAYWRIGHT_BROWSERS_PATH=/worker/.cache/ms-playwright HYPERFRAMES_NO_TELEMETRY=1 DO_NOT_TRACK=1 \
-      /opt/node/bin/hyperframes browser ensure; \
-    test -n "$(find /worker/.cache/puppeteer -type f -name chrome-headless-shell -perm -111 -print -quit)"; \
     rm -f "node-v${NODE_VERSION}-linux-x64.tar.xz" "SHASUMS256.txt"; \
     chown -R 10001:10001 /worker/.cache
+# HyperFrames checks that its cache is private to the invoking user. Install the
+# pinned headless shell as the same unprivileged account that runs the worker.
+USER 10001:10001
+RUN set -eu; \
+    PATH="/opt/node/bin:$PATH" HOME=/worker PUPPETEER_CACHE_DIR=/worker/.cache/puppeteer PLAYWRIGHT_BROWSERS_PATH=/worker/.cache/ms-playwright HYPERFRAMES_NO_TELEMETRY=1 DO_NOT_TRACK=1 \
+      /opt/node/bin/hyperframes browser ensure; \
+    test -n "$(find /worker/.cache/puppeteer -type f -name chrome-headless-shell -perm -111 -print -quit)"
+USER root
 COPY cloud_render/scenebuilder/hybrid/ /opt/app/cloud_render/scenebuilder/hybrid/
 COPY upstream/src/crates/concat-effects/cinematic-luts/ /opt/app/cloud_render/scenebuilder/hybrid/cinematic_luts/
 COPY upstream/src/crates/concat-text/fonts/HankenGrotesk-SemiBold.ttf /opt/app/cloud_render/scenebuilder/hybrid/HankenGrotesk-SemiBold.ttf
