@@ -560,7 +560,6 @@ fn ensure_capture_session(
     server_url: &str,
 ) -> Result<Arc<Mutex<CaptureSession>>, ApiError> {
     let key = root.to_string_lossy().into_owned();
-    let source_revision = workspace_revision(workspace)?;
     if let Some(existing) = captures().lock()
         .map_err(|_| failed("HyperFrames capture registry unavailable"))?
         .get(&key).cloned()
@@ -575,6 +574,7 @@ fn ensure_capture_session(
         let _ = fs::remove_dir_all(helper_dir);
     }
 
+    let source_revision = workspace_revision(workspace)?;
     let cli = resolve_cli()?;
     let entrypoint = hyperframes_entrypoint()?;
     let browser = preview_browser_path()?;
@@ -854,7 +854,10 @@ pub(super) fn preview_frame(
     let preview = ensure_preview_server(&root, &workspace)?;
     let server_url = preview.server_url.unwrap_or_else(|| format!("http://127.0.0.1:{}", preview.port));
     let capture = ensure_capture_session(&root, &workspace, &server_url)?;
-    reload_capture_if_changed(&root, &workspace)?;
+    if let Err(error) = reload_capture_if_changed(&root, &workspace) {
+        stop_capture(&root);
+        return Err(error);
+    }
     capture_frame(&capture, time, width, height, &transform)
 }
 
