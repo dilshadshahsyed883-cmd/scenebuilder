@@ -354,11 +354,61 @@ pub(super) fn preview_revision(project_root: &str) -> Result<u64, ApiError> {
     workspace_revision(&workspace)
 }
 
-/// Stops the project-owned browser when its sources change. The next
-/// monitor request starts a fresh isolated page against the new workspace.
+/// Reloads the already-isolated browser page when project-local sources change.
+/// A failed reload drops the capture session; the next preview starts cleanly.
 pub(super) fn preview_invalidate(project_root: &str) {
     let Ok(root) = canonical_project(project_root) else { return; };
-    stop_capture(&root);
+    if reload_capture(&root).is_err() {
+        stop_capture(&root);
+    }
+}
+
+fn reload_capture(root: &Path) -> Result<(), ApiError> {
+    let key = root.to_string_lossy().into_owned();
+    let Some(session) = captures().lock()
+        .map_err(|_| failed("HyperFrames capture registry unavailable"))?
+        .get(&key).cloned()
+    else {
+        return Ok(());
+    };
+    let mut capture = session.lock()
+        .map_err(|_| failed("HyperFrames capture session unavailable"))?;
+    if capture.child.try_wait()
+        .map_err(|error| failed(format!("Could not inspect HyperFrames browser: {error}")))?
+        .is_some()
+    {
+        return Err(failed("HyperFrames preview browser has exited"));
+    }
+    let id = capture.next_id;
+    capture.next_id = capture.next_id.saturating_add(1);
+    writeln!(capture.stdin, "{}", json!({"cmd":"reload","id":id}))
+        .map_err(|error| failed(format!("Could not request HyperFrames preview reload: {error}")))?;
+    capture.stdin.flush()
+        .map_err(|error| failed(format!("Could not flush HyperFrames preview reload: {error}")))?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(failed("HyperFrames preview browser did not reload edited sources within 15 seconds"));
+        }
+        let response = capture.responses.recv_timeout(remaining)
+            .map_err(|error| failed(format!("Could not complete HyperFrames preview reload: {error}")))?;
+        let header = response.header;
+        if header.get("id").and_then(Value::as_u64) != Some(id) {
+            continue;
+        }
+        if header.get("ok").and_then(Value::as_bool) != Some(true)
+            || header.get("reloaded").and_then(Value::as_bool) != Some(true)
+        {
+            return Err(failed(header.get("error").and_then(Value::as_str)
+                .unwrap_or("HyperFrames preview browser rejected source reload")));
+        }
+        capture.last_frame = None;
+        capture.last_time = f64::NAN;
+        capture.last_size = (0, 0);
+        capture.last_transform = Value::Null;
+        return Ok(());
+    }
 }
 
 fn captures() -> &'static Mutex<HashMap<String, Arc<Mutex<CaptureSession>>>> {

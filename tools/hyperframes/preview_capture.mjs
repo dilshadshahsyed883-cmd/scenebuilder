@@ -36,6 +36,18 @@ const closePages = async () => {
   for (const page of pages.values()) await page.close().catch(() => {});
   pages.clear();
 };
+const reloadPages = async () => {
+  for (const [compositionId, page] of pages) {
+    await page.reload({ waitUntil: "domcontentloaded", timeout: 45000 });
+    await waitForComposition(page);
+    const renderer = await pageRenderer(page);
+    if (!renderer.renderer || softwareRenderer.test(renderer.renderer)
+        || !/nvidia/i.test(renderer.renderer + renderer.vendor)) {
+      throw new Error("Reloaded composition is not using NVIDIA hardware WebGL: " + (renderer.renderer || "unknown"));
+    }
+    page.__sceneBuilderGpu = renderer;
+  }
+};
 const waitForComposition = async page => page.waitForFunction(() => {
   const frame = document.getElementById("scene-builder-hyperframes-frame");
   return !!(frame && frame.contentWindow && frame.contentDocument && frame.contentDocument.readyState === "complete");
@@ -148,6 +160,17 @@ try {
     let request;
     try { request = JSON.parse(line); } catch { continue; }
     if (request.cmd === "stop") break;
+    if (request.cmd === "reload") {
+      try {
+        await reloadPages();
+        process.stdout.write(JSON.stringify({ id: request.id, ok: true, reloaded: true }) + "\\n");
+      } catch (error) {
+        process.stdout.write(JSON.stringify({
+          id: request.id, ok: false, error: String(error?.message || error).slice(0, 1500)
+        }) + "\\n");
+      }
+      continue;
+    }
     if (request.cmd !== "frame") continue;
     try {
       const compositionId = String(request.compositionId || "");
