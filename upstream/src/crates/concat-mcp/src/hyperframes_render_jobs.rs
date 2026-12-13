@@ -2,7 +2,9 @@
 //! Background capture/encoding only. Import remains on the calling MCP backend.
 use super::*;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, atomic::AtomicBool};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, atomic::AtomicBool};
 
 struct State {
     phase: String,
@@ -257,6 +259,324 @@ fn previews() -> &'static Mutex<HashMap<String, PreviewSession>> {
     PREVIEWS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+const PREVIEW_WRAPPER_HTML: &str = include_str!("../../../../../tools/hyperframes/scene-builder-preview.html");
+const PREVIEW_CAPTURE_SCRIPT: &str = include_str!("../../../../../tools/hyperframes/preview_capture.mjs");
+
+struct CaptureSession {
+    child: Child,
+    stdin: ChildStdin,
+    responses: mpsc::Receiver<String>,
+    next_id: u64,
+    last_frame: Option<Vec<u8>>,
+    last_time: f64,
+    last_size: (u32, u32),
+}
+
+fn captures() -> &'static Mutex<HashMap<String, Arc<Mutex<CaptureSession>>>> {
+    static CAPTURES: OnceLock<Mutex<HashMap<String, Arc<Mutex<CaptureSession>>>>> = OnceLock::new();
+    CAPTURES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn preview_browser_path() -> Result<PathBuf, ApiError> {
+    for key in ["SCENEBUILDER_BROWSER", "CHROME_PATH", "EDGE_PATH"] {
+        if let Some(value) = env::var_os(key) {
+            let path = PathBuf::from(value);
+            if path.is_file() { return Ok(path); }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        for key in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
+            if let Some(root) = env::var_os(key) {
+                let root = PathBuf::from(root);
+                for candidate in [
+                    root.join("Google/Chrome/Application/chrome.exe"),
+                    root.join("Microsoft/Edge/Application/msedge.exe"),
+                    root.join("BraveSoftware/Brave-Browser/Application/brave.exe"),
+                ] {
+                    if candidate.is_file() { return Ok(candidate); }
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for candidate in [
+            PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            PathBuf::from("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+        ] {
+            if candidate.is_file() { return Ok(candidate); }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(path) = env::var_os("PATH") {
+            for directory in env::split_paths(&path) {
+                for name in ["google-chrome", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"] {
+                    let candidate = directory.join(name);
+                    if candidate.is_file() { return Ok(candidate); }
+                }
+            }
+        }
+    }
+    Err(failed("Chrome or Edge is required for the live HyperFrames monitor. Set SCENEBUILDER_BROWSER to its executable path."))
+}
+
+fn hyperframes_entrypoint() -> Result<PathBuf, ApiError> {
+    if let Some(value) = env::var_os("SCENEBUILDER_HYPERFRAMES_ENTRYPOINT") {
+        let path = PathBuf::from(value);
+        if path.is_file() { return Ok(path); }
+    }
+    let cli = resolve_cli()?;
+    if let Some(path) = cli.prefix.iter().map(PathBuf::from).find(|path| {
+        path.is_file() && matches!(
+            path.extension().and_then(|value| value.to_str()).unwrap_or("").to_ascii_lowercase().as_str(),
+            "mjs" | "js" | "cjs"
+        )
+    }) {
+        return Ok(path);
+    }
+    Err(failed("Could not locate the HyperFrames CLI JavaScript entrypoint needed to load its puppeteer-core dependency."))
+}
+
+fn ensure_preview_server(root: &Path, workspace: &Path) -> Result<PreviewSession, ApiError> {
+    if let Some(existing) = previews().lock()
+        .map_err(|_| failed("HyperFrames preview registry unavailable"))?
+        .values()
+        .find(|session| session.path == root && session.phase == "running")
+        .cloned()
+    {
+        return Ok(existing);
+    }
+    let index = checked_workspace_file("index.html", workspace)?;
+    if !index.is_file() { return Err(refused("HyperFrames index.html is unavailable for live preview")); }
+    let id = format!("hfp-{}", unique_token());
+    let requested_port = 3002_u16;
+    let session = PreviewSession {
+        id: id.clone(), path: root.to_path_buf(), workspace: workspace.to_path_buf(),
+        port: requested_port, started: Instant::now(), phase: "starting".into(),
+        owned_by_mcp: false, studio_url: None, server_url: None, cli_result: None
+    };
+    {
+        let mut registry = previews().lock()
+            .map_err(|_| failed("HyperFrames preview registry unavailable"))?;
+        if registry.len() >= 16 { registry.retain(|_, item| item.phase == "running"); }
+        if registry.len() >= 16 { return Err(refused("HyperFrames preview session limit reached")); }
+        registry.insert(id.clone(), session);
+    }
+    let command = cli_args(&["preview", "--background", "--port", "3002", "--json", "--no-open"]);
+    let output = match run_cli_report(&command, workspace, 120) {
+        Ok(output) if output.success => output,
+        Ok(output) => {
+            if let Ok(mut registry) = previews().lock() { registry.remove(&id); }
+            return Err(failed(format!("HyperFrames preview could not start: {}", tail(if output.stderr.trim().is_empty() { &output.stdout } else { &output.stderr }, 2400))));
+        }
+        Err(error) => {
+            if let Ok(mut registry) = previews().lock() { registry.remove(&id); }
+            return Err(error);
+        }
+    };
+    let cli = match parse_json_output(&output.stdout, "preview start") {
+        Ok(value) => value,
+        Err(error) => {
+            if let Ok(mut registry) = previews().lock() { registry.remove(&id); }
+            return Err(error);
+        }
+    };
+    if cli.get("ok").and_then(Value::as_bool) == Some(false) {
+        if let Ok(mut registry) = previews().lock() { registry.remove(&id); }
+        return Err(failed(format!("HyperFrames preview start was refused: {}", tail(&cli.to_string(), 2000))));
+    }
+    let result = cli.get("result").unwrap_or(&cli);
+    let state = result.get("state").and_then(Value::as_str).unwrap_or("");
+    let actual_port = result.get("port").and_then(Value::as_u64)
+        .filter(|port| (1..=65535).contains(port)).unwrap_or(requested_port as u64) as u16;
+    let (studio_url, server_url) = preview_urls(&cli);
+    let owned_by_mcp = state.eq_ignore_ascii_case("started");
+    let mut registry = previews().lock().map_err(|_| failed("HyperFrames preview registry unavailable"))?;
+    let current = registry.get_mut(&id).ok_or_else(|| failed("HyperFrames preview session disappeared while starting"))?;
+    current.port = actual_port;
+    current.phase = "running".into();
+    current.owned_by_mcp = owned_by_mcp;
+    current.studio_url = studio_url;
+    current.server_url = server_url;
+    current.cli_result = Some(cli);
+    Ok(current.clone())
+}
+
+fn ensure_capture_session(
+    root: &Path,
+    workspace: &Path,
+    server_url: &str,
+) -> Result<Arc<Mutex<CaptureSession>>, ApiError> {
+    let key = root.to_string_lossy().into_owned();
+    if let Some(existing) = captures().lock()
+        .map_err(|_| failed("HyperFrames capture registry unavailable"))?
+        .get(&key).cloned()
+    {
+        let mut capture = existing.lock().map_err(|_| failed("HyperFrames capture session unavailable"))?;
+        if capture.child.try_wait().map_err(|error| failed(error.to_string()))?.is_none() {
+            return Ok(existing.clone());
+        }
+        drop(capture);
+        if let Ok(mut registry) = captures().lock() { registry.remove(&key); }
+    }
+
+    let cli = resolve_cli()?;
+    let entrypoint = hyperframes_entrypoint()?;
+    let browser = preview_browser_path()?;
+    let node = node_executable()?;
+    let helper_dir = env::temp_dir().join("SceneBuilderHyperFramesPreview").join(unique_token());
+    fs::create_dir_all(&helper_dir).map_err(|error| failed(format!("Could not create preview helper folder: {error}")))?;
+    let helper = helper_dir.join("preview_capture.mjs");
+    fs::write(&helper, PREVIEW_CAPTURE_SCRIPT)
+        .map_err(|error| failed(format!("Could not write preview capture helper: {error}")))?;
+    let wrapper = workspace.join("scene-builder-preview.html");
+    if !wrapper.exists() || fs::read_to_string(&wrapper).ok().as_deref() != Some(PREVIEW_WRAPPER_HTML) {
+        write_atomic(&wrapper, PREVIEW_WRAPPER_HTML)?;
+    }
+    let preview_url = format!("{}/scene-builder-preview.html", server_url.trim_end_matches('/'));
+    let mut command = Command::new(node);
+    command.arg(&helper)
+        .env("HYPERFRAMES_ENTRYPOINT", entrypoint)
+        .env("HYPERFRAMES_BROWSER_PATH", browser)
+        .env("HYPERFRAMES_PREVIEW_URL", preview_url)
+        .env("PRODUCER_BROWSER_GPU_MODE", "hardware")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = command.spawn()
+        .map_err(|error| failed(format!("Could not start HyperFrames monitor browser: {error}")))?;
+    let stdin = child.stdin.take().ok_or_else(|| failed("Preview capture stdin was not available"))?;
+    let stdout = child.stdout.take().ok_or_else(|| failed("Preview capture stdout was not available"))?;
+    let (sender, responses) = mpsc::channel::<String>();
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => if sender.send(line).is_err() { break; },
+            }
+        }
+    });
+    let ready_line = responses.recv_timeout(Duration::from_secs(45))
+        .map_err(|_| failed("HyperFrames monitor browser did not become ready within 45 seconds"))?;
+    let ready: Value = serde_json::from_str(&ready_line)
+        .map_err(|error| failed(format!("Invalid HyperFrames capture startup response: {error}")))?;
+    if ready.get("ready").and_then(Value::as_bool) != Some(true) {
+        let _ = child.kill();
+        return Err(failed(format!("HyperFrames monitor browser failed to start: {}", tail(&ready.to_string(), 1800))));
+    }
+    let session = Arc::new(Mutex::new(CaptureSession {
+        child, stdin, responses, next_id: 1, last_frame: None,
+        last_time: f64::NAN, last_size: (0, 0),
+    }));
+    captures().lock().map_err(|_| failed("HyperFrames capture registry unavailable"))?
+        .insert(key, session.clone());
+    Ok(session)
+}
+
+fn capture_frame(
+    session: &Arc<Mutex<CaptureSession>>,
+    time: f64,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, ApiError> {
+    use base64::Engine;
+    let mut capture = session.lock().map_err(|_| failed("HyperFrames capture session unavailable"))?;
+    if capture.last_size == (width, height) && (capture.last_time - time).abs() < 0.0005 {
+        if let Some(frame) = capture.last_frame.as_ref() { return Ok(frame.clone()); }
+    }
+    let id = capture.next_id;
+    capture.next_id = capture.next_id.saturating_add(1);
+    let request = json!({"cmd":"frame","id":id,"time":time,"width":width,"height":height});
+    writeln!(capture.stdin, "{request}").map_err(|error| failed(format!("Could not send preview seek: {error}")))?;
+    capture.stdin.flush().map_err(|error| failed(format!("Could not flush preview seek: {error}")))?;
+    let deadline = Instant::now() + Duration::from_millis(1200);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            if let Some(frame) = capture.last_frame.as_ref() { return Ok(frame.clone()); }
+            return Err(failed("HyperFrames monitor frame capture timed out"));
+        }
+        let line = match capture.responses.recv_timeout(remaining) {
+            Ok(line) => line,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Some(frame) = capture.last_frame.as_ref() { return Ok(frame.clone()); }
+                return Err(failed("HyperFrames monitor frame capture timed out"));
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(failed("HyperFrames monitor browser disconnected")),
+        };
+        let response: Value = serde_json::from_str(&line)
+            .map_err(|error| failed(format!("Invalid HyperFrames frame response: {error}")))?;
+        if response.get("id").and_then(Value::as_u64) != Some(id) { continue; }
+        if response.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Err(failed(response.get("error").and_then(Value::as_str).unwrap_or("HyperFrames frame capture failed")));
+        }
+        let encoded = response.get("png").and_then(Value::as_str)
+            .ok_or_else(|| failed("HyperFrames frame capture returned no PNG data"))?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded)
+            .map_err(|error| failed(format!("Invalid HyperFrames PNG data: {error}")))?;
+        capture.last_frame = Some(bytes.clone());
+        capture.last_time = time;
+        capture.last_size = (width, height);
+        return Ok(bytes);
+    }
+}
+
+fn stop_capture(root: &Path) {
+    let key = root.to_string_lossy().into_owned();
+    let capture = captures().lock().ok().and_then(|mut registry| registry.remove(&key));
+    if let Some(capture) = capture {
+        if let Ok(mut capture) = capture.lock() {
+            let _ = writeln!(capture.stdin, "{{\"cmd\":\"stop\"}}");
+            let _ = capture.stdin.flush();
+            let _ = capture.responses.recv_timeout(Duration::from_secs(3));
+            let _ = capture.child.kill();
+        }
+    }
+}
+
+fn capture_running(root: &Path) -> bool {
+    let key = root.to_string_lossy().into_owned();
+    let capture = captures().lock().ok().and_then(|registry| registry.get(&key).cloned());
+    capture.and_then(|capture| {
+        let mut capture = capture.lock().ok()?;
+        capture.child.try_wait().ok().flatten().is_none().then_some(())
+    }).is_some()
+}
+
+pub(super) fn preview_frame(
+    project_root: &str,
+    time: f64,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, ApiError> {
+    if !time.is_finite() || time < 0.0 || !(2..=4096).contains(&width) || !(2..=4096).contains(&height)
+        || u64::from(width) * u64::from(height) > 16_777_216
+    {
+        return Err(invalid("Invalid HyperFrames preview time or frame dimensions"));
+    }
+    let root = canonical_project(project_root)?;
+    let workspace = root.join(WORKSPACE_NAME);
+    let meta = fs::symlink_metadata(&workspace)
+        .map_err(|_| refused("HyperFrames workspace is unavailable for live preview"))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(refused("HyperFrames workspace must be a regular directory"));
+    }
+    let index = checked_workspace_file("index.html", &workspace)?;
+    if !index.is_file() { return Err(refused("HyperFrames index.html is unavailable for live preview")); }
+    let wrapper = workspace.join("scene-builder-preview.html");
+    if !wrapper.exists() || fs::read_to_string(&wrapper).ok().as_deref() != Some(PREVIEW_WRAPPER_HTML) {
+        write_atomic(&wrapper, PREVIEW_WRAPPER_HTML)?;
+    }
+    let preview = ensure_preview_server(&root, &workspace)?;
+    let server_url = preview.server_url.unwrap_or_else(|| format!("http://127.0.0.1:{}", preview.port));
+    let capture = ensure_capture_session(&root, &workspace, &server_url)?;
+    capture_frame(&capture, time, width, height)
+}
+
 fn preview_session(args: &Value) -> Result<PreviewSession, ApiError> {
     let id = string_arg(args, "sessionId")?;
     let path = canonical_project(string_arg(args, "path")?)?;
@@ -430,6 +750,7 @@ pub(super) fn preview_status(args: Value) -> Result<Value, ApiError> {
         "studioUrl":studio_url.or(session.studio_url),
         "serverUrl":server_url.or(session.server_url),
         "ownedByMcp":session.owned_by_mcp,
+        "captureReady":capture_running(&session.path),
         "elapsedSeconds":session.started.elapsed().as_secs_f64(),
         "cli":cli
     }))
@@ -437,6 +758,7 @@ pub(super) fn preview_status(args: Value) -> Result<Value, ApiError> {
 
 pub(super) fn preview_stop(args: Value) -> Result<Value, ApiError> {
     let session = preview_session(&args)?;
+    stop_capture(&session.path);
     let command = cli_args(&["preview", "--stop", "--json"]);
     let output = run_cli_report(&command, &session.workspace, 30)?;
     let cli_result = if output.stdout.trim().is_empty() {
@@ -459,6 +781,10 @@ pub(super) fn preview_stop(args: Value) -> Result<Value, ApiError> {
 /// Only previews created by this MCP process are stopped automatically.
 /// A session merely attached to an existing CLI preview remains user-owned.
 pub(super) fn preview_shutdown() {
+    let capture_roots = captures().lock().map(|registry| {
+        registry.keys().map(PathBuf::from).collect::<Vec<_>>()
+    }).unwrap_or_default();
+    for root in capture_roots { stop_capture(&root); }
     let sessions = match previews().lock() {
         Ok(registry) => registry.values().filter(|session| session.owned_by_mcp && session.phase == "running")
             .cloned().collect::<Vec<_>>(),
