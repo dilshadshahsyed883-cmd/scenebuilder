@@ -12,6 +12,8 @@ RUN cargo build --locked --release -p concat-text --bin concat-title-raster
 FROM ubuntu:24.04
 ARG DEBIAN_FRONTEND=noninteractive
 ARG SOURCE_SHA=unknown
+ARG NODE_VERSION=22.19.0
+ARG HYPERFRAMES_VERSION=0.10.40
 ENV CONCAT_SOURCE_SHA=$SOURCE_SHA
 LABEL org.opencontainers.image.revision=$SOURCE_SHA
 # Native Concat project schema pin; Rust/Slint is compiled ONLY for Windows editor.
@@ -20,13 +22,32 @@ LABEL org.opencontainers.image.concat-project-schema="1,2"
 LABEL org.opencontainers.image.concat-renderer="cuda-hybrid-v1"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates python3 python3-venv ffmpeg \
+    ca-certificates curl xz-utils python3 python3-venv ffmpeg \
+    libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libx11-xcb1 libxcomposite1 \
+    libxdamage1 libxrandr2 libgbm1 libasound2t64 libxshmfence1 libxkbcommon0 \
+    libgtk-3-0t64 libdrm2 libatspi2.0-0t64 libpango-1.0-0 libcairo2 \
+    libxfixes3 libxext6 libxrender1 libxss1 libcups2t64 \
+    fonts-liberation fonts-noto-core fonts-noto-color-emoji \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /worker/jobs /worker/outputs /worker/state /worker/.config /worker/.local/share \
+       /worker/.cache/puppeteer /worker/.cache/ms-playwright \
     && chown -R 10001:10001 /worker
 
 COPY --from=motion-generator /src/target/release/concat-motion-expand /usr/local/bin/concat-motion-expand
 COPY --from=motion-generator /src/target/release/concat-title-raster /usr/local/bin/concat-title-raster
+# Pin Node and HyperFrames to the local integration's supported runtime. Verify
+# the Node archive against the upstream published checksum manifest.
+RUN set -eu; \
+    curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
+    curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt"; \
+    grep " node-v${NODE_VERSION}-linux-x64.tar.xz$" "SHASUMS256.txt" | sha256sum -c -; \
+    mkdir -p /opt/node; \
+    tar -xJf "node-v${NODE_VERSION}-linux-x64.tar.xz" --strip-components=1 -C /opt/node; \
+    HOME=/worker PUPPETEER_CACHE_DIR=/worker/.cache/puppeteer PLAYWRIGHT_BROWSERS_PATH=/worker/.cache/ms-playwright \
+      /opt/node/bin/npm install --global --prefix /opt/node --no-audit --no-fund "hyperframes@${HYPERFRAMES_VERSION}"; \
+    /opt/node/bin/node -e "const p=require('/opt/node/lib/node_modules/hyperframes/package.json'); if(p.version !== process.env.HYPERFRAMES_VERSION) process.exit(1)"; \
+    rm -f "node-v${NODE_VERSION}-linux-x64.tar.xz" "SHASUMS256.txt"; \
+    chown -R 10001:10001 /worker/.cache
 COPY cloud_render/scenebuilder/hybrid/ /opt/app/cloud_render/scenebuilder/hybrid/
 COPY upstream/src/crates/concat-effects/cinematic-luts/ /opt/app/cloud_render/scenebuilder/hybrid/cinematic_luts/
 COPY upstream/src/crates/concat-text/fonts/HankenGrotesk-SemiBold.ttf /opt/app/cloud_render/scenebuilder/hybrid/HankenGrotesk-SemiBold.ttf
@@ -54,7 +75,12 @@ RUN set -eu; \
 RUN /opt/venv/bin/python -c "from faster_whisper import download_model; download_model('small', cache_dir='/worker/asr-models')" \
     && chown -R 10001:10001 /worker/asr-models
 ENV CONCAT_ASR_MODEL_CACHE=/worker/asr-models
-ENV PATH=/opt/venv/bin:$PATH
+ENV PATH=/opt/node/bin:/opt/venv/bin:$PATH
+ENV HYPERFRAMES_NO_TELEMETRY=1
+ENV DO_NOT_TRACK=1
+ENV NO_COLOR=1
+ENV PUPPETEER_CACHE_DIR=/worker/.cache/puppeteer
+ENV PLAYWRIGHT_BROWSERS_PATH=/worker/.cache/ms-playwright
 ENV LD_LIBRARY_PATH=/opt/venv/lib/python3.12/site-packages/nvidia/cublas/lib:/opt/venv/lib/python3.12/site-packages/nvidia/cudnn/lib:/opt/venv/lib/python3.12/site-packages/nvidia/cuda_runtime/lib:/opt/venv/lib/python3.12/site-packages/nvidia/cuda_nvrtc/lib:/usr/local/nvidia/lib64
 COPY cloud_render/scenebuilder/project_bundle.py /opt/app/cloud_render/scenebuilder/project_bundle.py
 # Reuse the verified complete-worker packaging fix, including acceptance CLI.
@@ -68,6 +94,8 @@ RUN ffmpeg -hide_banner -decoders 2>/dev/null | grep -q mjpeg_cuvid \
     && ffmpeg -hide_banner -filters 2>/dev/null | grep -q scale_cuda \
     && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q h264_nvenc \
     && command -v ffprobe \
+    && command -v node \
+    && command -v hyperframes \
     && printf '%s' '{"version":2,"timelines":[]}' | concat-motion-expand > /dev/null
 
 ENV PYTHONPATH=/opt/app
