@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
+import { createHash } from "node:crypto";
 
 const entrypoint = process.env.HYPERFRAMES_ENTRYPOINT;
 if (!entrypoint) throw new Error("HYPERFRAMES_ENTRYPOINT is required");
@@ -15,6 +16,20 @@ const enabled = value => typeof value === "string" && value.startsWith("enabled"
 let browser;
 const pages = new Map();
 const origin = new URL(previewUrl).origin;
+
+const writeChunk = chunk => new Promise((resolve, reject) => {
+  process.stdout.write(chunk, error => error ? reject(error) : resolve());
+});
+const writeFrame = async (metadata, png) => {
+  const header = Buffer.from(JSON.stringify({
+    ...metadata,
+    pngBytes: png.length,
+    pngSha256: createHash("sha256").update(png).digest("hex")
+  }) + "\n");
+  await writeChunk(header);
+  await writeChunk(png);
+  await writeChunk(Buffer.from("\n"));
+};
 
 const closePages = async () => {
   for (const page of pages.values()) await page.close().catch(() => {});
@@ -99,11 +114,28 @@ try {
   const features = gpu.featureStatus || {};
   const gpuCompositing = enabled(features.gpu_compositing);
   const webglEnabled = enabled(features.webgl) || enabled(features.webgl2);
+  const activeDevices = (gpu.devices || []).filter(device => device && device.active === true);
   if (!gpuRenderer || softwareRenderer.test(gpuRenderer) || !gpuCompositing || !webglEnabled
-      || !/nvidia/i.test(gpuRenderer + gpuVendor)) {
-    throw new Error("NVIDIA hardware GPU compositing/WebGL was not verified: " + gpuRenderer);
+      || !/nvidia/i.test(gpuRenderer + gpuVendor) || activeDevices.length !== 1) {
+    throw new Error("NVIDIA hardware GPU compositing/WebGL and one active physical GPU were not verified: " + gpuRenderer);
   }
-  process.stdout.write(JSON.stringify({ ready: true, gpuRenderer, gpuVendor, gpuFeatures: { gpuCompositing, webglEnabled } }) + "\n");
+  const activeDevice = activeDevices[0];
+  const gpuDevice = {
+    vendorId: Number(activeDevice.vendorId),
+    deviceId: Number(activeDevice.deviceId),
+    deviceString: String(activeDevice.deviceString || ""),
+    vendorString: String(activeDevice.vendorString || ""),
+    driverVendor: String(activeDevice.driverVendor || ""),
+    driverVersion: String(activeDevice.driverVersion || "")
+  };
+  if (gpuDevice.vendorId !== 0x10de || !Number.isInteger(gpuDevice.deviceId) || gpuDevice.deviceId <= 0) {
+    throw new Error("Chrome did not expose a valid NVIDIA PCI vendor/device identity");
+  }
+  process.stdout.write(JSON.stringify({
+    ready: true, gpuRenderer, gpuVendor,
+    gpuFeatures: { gpuCompositing, webglEnabled },
+    gpuDevice, activeGpuDeviceCount: activeDevices.length
+  }) + "\n");
 
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of input) {
@@ -144,13 +176,13 @@ try {
         throw new Error("Browser screenshot must be 1920x1080 RGBA8 with alpha");
       }
       const renderer = page.__sceneBuilderGpu || {};
-      process.stdout.write(JSON.stringify({
+      await writeFrame({
         id: request.id, ok: true, compositionId, frameIndex, frameRate, timeSeconds,
         width, height, format: "png", bitDepth, colorType, alphaMode: "straight",
         colorSpace: "srgb", transferMode: "png-host-staging",
         gpuRenderer, gpuVendor, webglRenderer: renderer.renderer || "",
-        webglVendor: renderer.vendor || "", png: png.toString("base64")
-      }) + "\n");
+        webglVendor: renderer.vendor || ""
+      }, png);
     } catch (error) {
       process.stdout.write(JSON.stringify({ id: request.id, ok: false, error: String(error?.message || error).slice(0, 1500) }) + "\n");
     }

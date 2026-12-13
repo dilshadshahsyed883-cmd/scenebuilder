@@ -5,7 +5,6 @@ blend/alpha/track placements fail closed rather than silently losing graphics.
 """
 from __future__ import annotations
 
-import base64
 import hashlib
 import io
 import json
@@ -314,7 +313,7 @@ def _run(command, cwd: Path, timeout: int, cancel, status, stage: str, compositi
 
 
 MAX_FRAME_BYTES = 64 * 1024 * 1024
-MAX_CAPTURE_LINE = 96 * 1024 * 1024
+MAX_CAPTURE_LINE = 64 * 1024
 MAX_CACHED_FRAMES = 4
 MAX_BROWSER_PAGES = 4
 MAX_WORKSPACE_FILES = 10000
@@ -407,10 +406,10 @@ def _workspace_fingerprint(workspace: Path) -> str:
     return digest.hexdigest()
 
 
-def _visible_nvidia_device(device_name: str) -> str:
+def _visible_nvidia_device(device_name: str, cuda_properties: dict) -> dict:
     try:
         result = subprocess.run(
-            ["nvidia-smi", "--query-gpu=uuid,name", "--format=csv,noheader"],
+            ["nvidia-smi", "--query-gpu=uuid,name,pci.bus_id,pci.device_id", "--format=csv,noheader"],
             capture_output=True, text=True, timeout=10, check=False,
         )
     except (OSError, subprocess.SubprocessError) as error:
@@ -420,10 +419,40 @@ def _visible_nvidia_device(device_name: str) -> str:
     devices = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     if len(devices) != 1:
         raise RuntimeError("HyperFrames GPU capture requires exactly one NVIDIA GPU visible to the worker")
-    fields = [field.strip() for field in devices[0].split(",", 1)]
-    if len(fields) != 2 or _normalized(fields[1]) != _normalized(device_name):
+    fields = [field.strip() for field in devices[0].split(",", 3)]
+    if len(fields) != 4 or not fields[0] or _normalized(fields[1]) != _normalized(device_name):
         raise RuntimeError("nvidia-smi device does not match the active CUDA device: " + devices[0])
-    return devices[0]
+    try:
+        pci_match = re.fullmatch(r"([0-9a-fA-F]{4,8}):([0-9a-fA-F]{2}):([0-9a-fA-F]{2})\.([0-7])", fields[2])
+        encoded_device_id = int(fields[3], 0)
+        if not pci_match or encoded_device_id <= 0:
+            raise ValueError("invalid PCI identity")
+        domain, bus, slot, function = (int(value, 16) for value in pci_match.groups())
+        cuda_domain = int(cuda_properties["pciDomainID"])
+        cuda_bus = int(cuda_properties["pciBusID"])
+        cuda_slot = int(cuda_properties["pciDeviceID"])
+        pci_vendor_id = encoded_device_id & 0xFFFF
+        pci_device_id = (encoded_device_id >> 16) & 0xFFFF
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise RuntimeError("Could not establish the NVIDIA PCI identity across nvidia-smi and CUDA") from None
+    if (pci_vendor_id != 0x10DE or pci_device_id <= 0
+            or (domain, bus, slot) != (cuda_domain, cuda_bus, cuda_slot)):
+        raise RuntimeError(
+            "nvidia-smi and CUDA do not identify the same NVIDIA PCI device: "
+            f"nvidia-smi={fields[2]} {fields[3]}, CUDA={cuda_domain:04x}:{cuda_bus:02x}:{cuda_slot:02x}"
+        )
+    return {
+        "uuid": fields[0],
+        "name": fields[1],
+        "pciBusId": fields[2],
+        "pciDeviceIdRaw": fields[3],
+        "pciVendorId": pci_vendor_id,
+        "pciDeviceId": pci_device_id,
+        "pciDomainId": domain,
+        "pciBus": bus,
+        "pciSlot": slot,
+        "pciFunction": function,
+    }
 
 
 def _find_browser() -> Path:
@@ -480,6 +509,29 @@ def _command_version(command) -> str:
         return "unknown"
 
 
+@cache
+def _rgba8_srgb_to_bt709_kernel():
+    source = r"""
+    extern "C" __global__ void rgba8_srgb_to_bt709(
+        const unsigned char* source, float* destination, long long count
+    ) {
+        const long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= count) return;
+        for (int c = 0; c < 3; ++c) {
+            const float value = ((float)source[i * 4 + c]) * (1.0f / 255.0f);
+            const float linear = value <= 0.04045f
+                ? value * (1.0f / 12.92f)
+                : powf((value + 0.055f) * (1.0f / 1.055f), 2.4f);
+            destination[i * 4 + c] = linear < 0.018f
+                ? 4.5f * linear
+                : 1.099f * powf(linear, 0.45f) - 0.099f;
+        }
+        destination[i * 4 + 3] = ((float)source[i * 4 + 3]) * (1.0f / 255.0f);
+    }
+    """
+    return cuda().RawKernel(source, "rgba8_srgb_to_bt709")
+
+
 class HyperFramesCapture:
     """One job-scoped NVIDIA browser session feeding bounded CUDA RGBA surfaces."""
 
@@ -496,6 +548,7 @@ class HyperFramesCapture:
         self.binding_map = {binding["compositionId"]: binding for binding in self.bindings}
         self.log = log
         self.cache = OrderedDict()
+        self.stdout_buffer = bytearray()
         self.uploaded_frames = 0
         self.browser_renderer = ""
         self.browser_vendor = ""
@@ -511,6 +564,7 @@ class HyperFramesCapture:
         self.cp = cuda()
         self.device_id = self.cp.cuda.Device().id
         properties = self.cp.cuda.runtime.getDeviceProperties(self.device_id)
+        self.cuda_properties = properties
         name = properties.get("name", "")
         if isinstance(name, bytes):
             name = name.decode("utf-8", errors="replace")
@@ -520,7 +574,7 @@ class HyperFramesCapture:
         self.logged_compositions = set()
         try:
             self.workspace_hash = _workspace_fingerprint(self.workspace)
-            self.visible_gpu = _visible_nvidia_device(self.device_name)
+            self.visible_gpu = _visible_nvidia_device(self.device_name, self.cuda_properties)
             self._start_server()
             self._start_browser()
         except Exception:
@@ -584,7 +638,7 @@ class HyperFramesCapture:
         self.process = subprocess.Popen(
             [node, str(script)], cwd=self.workspace, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding="utf-8", errors="replace", bufsize=1,
+            bufsize=0,
             start_new_session=True,
         )
         self.stderr_thread = threading.Thread(target=self._drain_stderr, daemon=True)
@@ -595,15 +649,30 @@ class HyperFramesCapture:
         renderer = str(ready.get("gpuRenderer", ""))
         vendor = str(ready.get("gpuVendor", ""))
         features = ready.get("gpuFeatures")
+        browser_device = ready.get("gpuDevice")
         if (not isinstance(features, dict) or features.get("gpuCompositing") is not True
                 or features.get("webglEnabled") is not True or "nvidia" not in vendor.lower()
                 or re.search(r"swiftshader|llvmpipe|softpipe|software rasterizer", renderer, re.I)):
             raise RuntimeError("Browser did not verify NVIDIA hardware compositing and WebGL: " + renderer[:300])
-        if _normalized(self.device_name) not in _normalized(renderer):
-            raise RuntimeError("Browser GPU does not match CUDA device: browser=" + renderer[:200] + ", CUDA=" + self.device_name)
+        if not isinstance(browser_device, dict) or ready.get("activeGpuDeviceCount") != 1:
+            raise RuntimeError("Browser did not report exactly one active physical GPU with PCI identity")
+        try:
+            browser_vendor_id = int(browser_device["vendorId"])
+            browser_device_id = int(browser_device["deviceId"])
+        except (KeyError, TypeError, ValueError):
+            raise RuntimeError("Browser active GPU PCI identity is invalid") from None
+        if (browser_vendor_id != self.visible_gpu["pciVendorId"]
+                or browser_device_id != self.visible_gpu["pciDeviceId"]
+                or _normalized(self.device_name) not in _normalized(renderer)):
+            raise RuntimeError(
+                "Browser, nvidia-smi and CUDA do not identify the same NVIDIA PCI device: "
+                f"browser={browser_vendor_id:04x}:{browser_device_id:04x}, "
+                f"worker={self.visible_gpu['pciVendorId']:04x}:{self.visible_gpu['pciDeviceId']:04x}"
+            )
         self.browser_renderer = renderer
         self.browser_vendor = vendor
         self.browser_features = dict(features)
+        self.browser_gpu_device = dict(browser_device)
         self.cache_namespace = hashlib.sha256(json.dumps({
             "workspace": self.workspace_hash, "visible_gpu": self.visible_gpu,
             "node": _command_version([node, "--version"]), "hyperframes": _package_version(entrypoint),
@@ -619,6 +688,8 @@ class HyperFramesCapture:
     def _drain_stderr(self):
         try:
             for line in self.process.stderr:
+                if isinstance(line, bytes):
+                    line = line.decode("utf-8", errors="replace")
                 self.stderr_tail.append(line.rstrip()[-1000:])
                 if len(self.stderr_tail) > 20:
                     del self.stderr_tail[:-20]
@@ -628,19 +699,66 @@ class HyperFramesCapture:
     def _stderr(self):
         return "\n".join(self.stderr_tail)[-4000:]
 
+    def _read_stdout(self, count, deadline):
+        if count < 0 or count > MAX_FRAME_BYTES:
+            raise RuntimeError("HyperFrames browser response exceeded the bounded frame contract")
+        while len(self.stdout_buffer) < count:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("Timed out receiving HyperFrames browser frame data: " + self._stderr())
+            ready, _, _ = select.select([self.process.stdout], [], [], min(0.25, remaining))
+            if not ready:
+                if self.process.poll() is not None:
+                    raise RuntimeError("HyperFrames browser exited during binary frame transfer: " + self._stderr())
+                continue
+            chunk = os.read(self.process.stdout.fileno(), min(65536, max(1, count - len(self.stdout_buffer))))
+            if not chunk:
+                raise RuntimeError("HyperFrames browser closed its binary frame stream: " + self._stderr())
+            self.stdout_buffer.extend(chunk)
+        result = bytes(self.stdout_buffer[:count])
+        del self.stdout_buffer[:count]
+        return result
+
+    def _read_stdout_line(self, deadline):
+        while True:
+            newline = self.stdout_buffer.find(b"\n")
+            if newline >= 0:
+                if newline > MAX_CAPTURE_LINE:
+                    raise RuntimeError("HyperFrames browser response header exceeded its limit")
+                line = bytes(self.stdout_buffer[:newline])
+                del self.stdout_buffer[:newline + 1]
+                return line
+            if len(self.stdout_buffer) > MAX_CAPTURE_LINE:
+                raise RuntimeError("HyperFrames browser response header exceeded its limit")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("Timed out waiting for HyperFrames browser response: " + self._stderr())
+            ready, _, _ = select.select([self.process.stdout], [], [], min(0.25, remaining))
+            if not ready:
+                if self.process.poll() is not None:
+                    raise RuntimeError("HyperFrames browser exited before completing a response: " + self._stderr())
+                continue
+            chunk = os.read(self.process.stdout.fileno(), 65536)
+            if not chunk:
+                raise RuntimeError("HyperFrames browser closed its response stream: " + self._stderr())
+            self.stdout_buffer.extend(chunk)
+
     def _read_message(self, timeout):
-        ready, _, _ = select.select([self.process.stdout], [], [], timeout)
-        if not ready:
-            raise RuntimeError("Timed out waiting for HyperFrames browser response: " + self._stderr())
-        line = self.process.stdout.readline(MAX_CAPTURE_LINE)
-        if not line or not line.endswith("\n"):
-            raise RuntimeError("HyperFrames browser exited or exceeded its response limit: " + self._stderr())
+        deadline = time.monotonic() + timeout
+        line = self._read_stdout_line(deadline)
         try:
-            reply = json.loads(line)
-        except (ValueError, TypeError):
+            reply = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, TypeError):
             raise RuntimeError("HyperFrames browser returned invalid JSON") from None
         if not isinstance(reply, dict):
             raise RuntimeError("HyperFrames browser returned an invalid message shape")
+        frame_bytes = reply.get("pngBytes")
+        if frame_bytes is not None:
+            if type(frame_bytes) is not int or not 33 <= frame_bytes <= MAX_FRAME_BYTES:
+                raise RuntimeError("HyperFrames browser PNG payload exceeds the bounded frame contract")
+            reply["_png"] = self._read_stdout(frame_bytes, deadline)
+            if self._read_stdout(1, deadline) != b"\n":
+                raise RuntimeError("HyperFrames browser binary frame terminator is invalid")
         return reply
 
     def _request(self, payload):
@@ -649,7 +767,7 @@ class HyperFramesCapture:
         self.request_id += 1
         payload = dict(payload, id=self.request_id)
         try:
-            self.process.stdin.write(json.dumps(payload, separators=(",", ":"), allow_nan=False) + "\n")
+            self.process.stdin.write(json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n")
             self.process.stdin.flush()
         except (BrokenPipeError, OSError, ValueError):
             raise RuntimeError("Could not send a frame request to HyperFrames browser: " + self._stderr()) from None
@@ -687,13 +805,11 @@ class HyperFramesCapture:
         if ("nvidia" not in str(reply.get("webglVendor", "")).lower()
                 or _normalized(self.device_name) not in _normalized(renderer)):
             raise RuntimeError("Captured frame renderer no longer matches the CUDA device")
-        encoded = reply.get("png")
-        if not isinstance(encoded, str) or len(encoded) > (MAX_FRAME_BYTES * 4 // 3 + 16):
-            raise RuntimeError("HyperFrames PNG exceeds the bounded transfer size")
-        try:
-            png = base64.b64decode(encoded, validate=True)
-        except (ValueError, TypeError):
-            raise RuntimeError("HyperFrames browser returned invalid base64 PNG") from None
+        png = reply.pop("_png", None)
+        if (not isinstance(png, bytes) or reply.get("pngBytes") != len(png)
+                or not isinstance(reply.get("pngSha256"), str)
+                or hashlib.sha256(png).hexdigest() != reply.get("pngSha256")):
+            raise RuntimeError("HyperFrames binary PNG payload failed its length or SHA-256 contract")
         if len(png) > MAX_FRAME_BYTES or len(png) < 26 or png[:8] != b"\x89PNG\r\n\x1a\n" or png[12:16] != b"IHDR":
             raise RuntimeError("HyperFrames frame is not a valid bounded PNG")
         if (int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big"), png[24], png[25]) != (WIDTH, HEIGHT, 8, 6):
@@ -704,29 +820,30 @@ class HyperFramesCapture:
             with Image.open(io.BytesIO(png)) as image:
                 if image.format != "PNG" or image.mode != "RGBA" or image.size != (WIDTH, HEIGHT):
                     raise RuntimeError("Decoded frame lost its RGBA8 alpha contract")
-                host_rgba = np.array(image, dtype=np.uint8, copy=True)
+                host_rgba = np.asarray(image, dtype=np.uint8)
+                if not host_rgba.flags.c_contiguous:
+                    host_rgba = np.ascontiguousarray(host_rgba)
         except (OSError, ValueError) as error:
             raise RuntimeError("Could not decode verified HyperFrames PNG: " + str(error)) from error
+        if self.cp.cuda.Device().id != self.device_id:
+            raise RuntimeError("CUDA current device changed during HyperFrames frame transfer")
         device_u8 = self.cp.asarray(host_rgba)
-        self.cp.cuda.get_current_stream().synchronize()
         if device_u8.device.id != self.device_id or not device_u8.data.ptr:
             raise RuntimeError("Captured RGBA frame was not transferred into the verified CUDA device")
+        texture = self.cp.empty((HEIGHT, WIDTH, 4), dtype=self.cp.float32)
+        pixel_count = WIDTH * HEIGHT
+        block_size = 256
+        _rgba8_srgb_to_bt709_kernel()(
+            ((pixel_count + block_size - 1) // block_size,),
+            (block_size,),
+            (device_u8, texture, self.cp.int64(pixel_count)),
+        )
+        self.cp.cuda.get_current_stream().synchronize()
+        if texture.device.id != self.device_id or not texture.data.ptr:
+            raise RuntimeError("CUDA color conversion did not produce a device-resident RGBA surface")
         self.uploaded_frames += 1
-        del host_rgba
-        pixels = device_u8.astype(self.cp.float32) / self.cp.float32(255.0)
-        del device_u8
-        srgb = pixels[..., :3]
-        linear = self.cp.where(
-            srgb <= self.cp.float32(0.04045),
-            srgb / self.cp.float32(12.92),
-            self.cp.power((srgb + self.cp.float32(0.055)) / self.cp.float32(1.055), self.cp.float32(2.4)),
-        )
-        pixels[..., :3] = self.cp.where(
-            linear < self.cp.float32(0.018),
-            linear * self.cp.float32(4.5),
-            self.cp.float32(1.099) * self.cp.power(linear, self.cp.float32(0.45)) - self.cp.float32(0.099),
-        )
-        texture = rgba(pixels)
+        del device_u8, host_rgba
+        texture = rgba(texture)
         self.cache[key] = texture
         while len(self.cache) > MAX_CACHED_FRAMES:
             self.cache.popitem(last=False)
@@ -770,6 +887,7 @@ class HyperFramesCapture:
             "hyperframes_browser_gpu_renderer": self.browser_renderer,
             "hyperframes_browser_gpu_vendor": self.browser_vendor,
             "hyperframes_browser_gpu_features": self.browser_features,
+            "hyperframes_browser_gpu_device": self.browser_gpu_device,
             "hyperframes_visible_nvidia_gpu": self.visible_gpu,
             "hyperframes_cuda_device": self.device_name,
             "hyperframes_cuda_device_ordinal": self.device_id,
@@ -782,7 +900,7 @@ class HyperFramesCapture:
         if self.process is not None:
             if self.process.poll() is None:
                 try:
-                    self.process.stdin.write('{"cmd":"stop"}\n')
+                    self.process.stdin.write(b'{"cmd":"stop"}\n')
                     self.process.stdin.flush()
                 except (BrokenPipeError, OSError, ValueError):
                     pass
