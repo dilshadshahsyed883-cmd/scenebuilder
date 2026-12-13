@@ -47,7 +47,13 @@ pub struct PreviewFramesSpec {
     pub start_index: Option<usize>,
     pub batch_limit: Option<usize>,
     pub concurrency: Option<usize>,
+    /// Revision of project-local HyperFrames workspaces used by this batch.
+    pub external_revision: Option<String>,
 }
+
+/// A caller-owned provider for the browser-backed sources in a preview plan.
+pub type ExternalLayerProvider =
+    Arc<dyn Fn(&mut concat_export::PreviewSources) -> Result<(), String> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct PreviewJobs {
@@ -75,6 +81,7 @@ struct JobData {
     path: String,
     request_id: String,
     revision: String,
+    external_revision: Option<String>,
     asset_fingerprint: u64,
     max_side: u32,
     width: u32,
@@ -131,6 +138,7 @@ struct Prepared {
     path: String,
     request_id: Option<String>,
     revision: String,
+    external_revision: Option<String>,
     asset_fingerprint: u64,
     max_side: u32,
     width: u32,
@@ -335,6 +343,29 @@ impl PreviewJobs {
         monitor: &Monitor,
         spec: PreviewFramesSpec,
     ) -> Result<Value, ApiError> {
+        self.start_inner(session, titles, monitor, spec, None)
+    }
+
+    /// Starts a batch whose HyperFrames sources are populated by a caller-owned browser provider.
+    pub fn start_with_external_layers(
+        &self,
+        session: &Session,
+        titles: &Titles,
+        monitor: &Monitor,
+        spec: PreviewFramesSpec,
+        provider: ExternalLayerProvider,
+    ) -> Result<Value, ApiError> {
+        self.start_inner(session, titles, monitor, spec, Some(provider))
+    }
+
+    fn start_inner(
+        &self,
+        session: &Session,
+        titles: &Titles,
+        monitor: &Monitor,
+        spec: PreviewFramesSpec,
+        external_layer_provider: Option<ExternalLayerProvider>,
+    ) -> Result<Value, ApiError> {
         let prepared = prepare(session, titles, spec)?;
         let end = prepared
             .start_index
@@ -363,7 +394,7 @@ impl PreviewJobs {
                 elapsed_ms: None,
             })
             .collect();
-        self.launch(prepared, monitor.clone(), frames, selected, None)
+        self.launch(prepared, monitor.clone(), frames, selected, None, external_layer_provider)
     }
 
     /// Returns ordered status and optionally the retained PNGs. A changed
@@ -374,6 +405,18 @@ impl PreviewJobs {
         job: &str,
         after_index: Option<usize>,
         include_frames: Option<bool>,
+    ) -> Result<Value, ApiError> {
+        self.status_with_external_revision(session, job, after_index, include_frames, None)
+    }
+
+    /// Returns status while also checking the current project-local HyperFrames revision.
+    pub fn status_with_external_revision(
+        &self,
+        session: &Session,
+        job: &str,
+        after_index: Option<usize>,
+        include_frames: Option<bool>,
+        external_revision: Option<&str>,
     ) -> Result<Value, ApiError> {
         self.reap();
         let cell = self.lookup(session.path(), job)?;
@@ -389,7 +432,9 @@ impl PreviewJobs {
             .jobs
             .len();
         let mut state = cell.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.revision != current_revision {
+        if state.revision != current_revision
+            || state.external_revision.as_deref() != external_revision
+        {
             state.stale = true;
             state.status = "stale".to_owned();
             cell.cancel.store(true, Ordering::Release);
@@ -669,6 +714,38 @@ impl PreviewJobs {
         mode: &str,
         concurrency: Option<usize>,
     ) -> Result<Value, ApiError> {
+        self.resume_inner(session, titles, monitor, job, mode, concurrency, None, None)
+    }
+
+    /// Resumes a Live batch only if the workspace revision still matches its source job.
+    pub fn resume_with_external_layers(
+        &self,
+        session: &Session,
+        titles: &Titles,
+        monitor: &Monitor,
+        job: &str,
+        mode: &str,
+        concurrency: Option<usize>,
+        external_revision: Option<String>,
+        provider: ExternalLayerProvider,
+    ) -> Result<Value, ApiError> {
+        self.resume_inner(
+            session, titles, monitor, job, mode, concurrency,
+            external_revision, Some(provider),
+        )
+    }
+
+    fn resume_inner(
+        &self,
+        session: &Session,
+        titles: &Titles,
+        monitor: &Monitor,
+        job: &str,
+        mode: &str,
+        concurrency: Option<usize>,
+        external_revision: Option<String>,
+        external_layer_provider: Option<ExternalLayerProvider>,
+    ) -> Result<Value, ApiError> {
         self.reap();
         let old_cell = self.lookup(session.path(), job)?;
         let old = old_cell
@@ -682,7 +759,10 @@ impl PreviewJobs {
                 "Wait for the preview job to finish cancelling before resuming it",
             ));
         }
-        if old.stale || old.revision != project_revision(session.project())? {
+        if old.stale
+            || old.revision != project_revision(session.project())?
+            || old.external_revision != external_revision
+        {
             return Err(ApiError::new(
                 ErrorCode::Refused,
                 "The project revision changed; start a new preview batch instead of resuming stale frames",
@@ -698,6 +778,7 @@ impl PreviewJobs {
             start_index: Some(0),
             batch_limit: Some(old.times.len()),
             concurrency: concurrency.or(Some(old.concurrency)),
+            external_revision: external_revision.clone(),
         };
         let prepared = prepare(session, titles, spec)?;
         if prepared.revision != old.revision
@@ -733,6 +814,7 @@ impl PreviewJobs {
             frames,
             selected,
             Some(job.to_owned()),
+            external_layer_provider,
         )
     }
 
@@ -790,6 +872,7 @@ impl PreviewJobs {
         mut frames: Vec<FrameResult>,
         selected: Vec<usize>,
         source_job: Option<String>,
+        external_layer_provider: Option<ExternalLayerProvider>,
     ) -> Result<Value, ApiError> {
         self.reap();
         self.cache
@@ -831,6 +914,7 @@ impl PreviewJobs {
                 path: prepared.path.clone(),
                 request_id,
                 revision: prepared.revision.clone(),
+                external_revision: prepared.external_revision.clone(),
                 asset_fingerprint: prepared.asset_fingerprint,
                 max_side: prepared.max_side,
                 width: prepared.width,
@@ -896,6 +980,7 @@ impl PreviewJobs {
                     cache,
                     limiter,
                     batch_gate,
+                    external_layer_provider,
                 )
             }) {
             Ok(worker) => worker,
@@ -1042,11 +1127,12 @@ fn prepare(
             .map(|title| title.clip),
     );
     let title_preparation_ms = title_started.elapsed().as_millis() as u64;
-    let asset_fingerprint = asset_fingerprint(&clips);
+    let asset_fingerprint = asset_fingerprint(&clips, spec.external_revision.as_deref());
     Ok(Prepared {
         path: spec.path,
         request_id: spec.request_id,
         revision,
+        external_revision: spec.external_revision,
         asset_fingerprint,
         max_side,
         width,
@@ -1072,6 +1158,7 @@ fn run_job(
     cache: Arc<Mutex<FrameCache>>,
     limiter: Arc<WorkerLimiter>,
     batch_gate: Arc<Mutex<()>>,
+    external_layer_provider: Option<ExternalLayerProvider>,
 ) {
     let _batch = batch_gate.lock().unwrap_or_else(|e| e.into_inner());
     let renderer_startup_before = concat_export::preview_renderer_startup_ms();
@@ -1120,6 +1207,7 @@ fn run_job(
         let times = prepared.times.clone();
         let frame_ids = prepared.frame_ids.clone();
         let renderer_startup_before = renderer_startup_before;
+        let external_layer_provider = external_layer_provider.clone();
         handles.push(thread::spawn(move || loop {
             if cancel.load(Ordering::Acquire) { break; }
             let position = next.fetch_add(1, Ordering::AcqRel);
@@ -1146,9 +1234,17 @@ fn run_job(
                     state.metrics.cache_misses += 1;
                 }
                 let render_started = Instant::now();
-                let rendered = monitor.frame_with_metrics(Arc::clone(&prepared_clips), &settings, FrameSpec {
+                let frame_spec = FrameSpec {
                     time, width, height, moving: false, proxy: false, color_space,
-                });
+                };
+                let rendered = if let Some(provider) = external_layer_provider.as_ref() {
+                    monitor.frame_with_metrics_and_external_layers(
+                        Arc::clone(&prepared_clips), &settings, frame_spec,
+                        |sources| provider(sources),
+                    )
+                } else {
+                    monitor.frame_with_metrics(Arc::clone(&prepared_clips), &settings, frame_spec)
+                };
                 let (pixels, frame_metrics) = match rendered {
                     Ok(value) => value,
                     Err(error) => {
@@ -1316,7 +1412,7 @@ fn project_revision(project: &concat_project::Project) -> Result<String, ApiErro
     Ok(format!("{:016x}", hasher.finish()))
 }
 
-fn asset_fingerprint(clips: &[ExportClip]) -> u64 {
+fn asset_fingerprint(clips: &[ExportClip], external_revision: Option<&str>) -> u64 {
     let mut paths = BTreeSet::new();
     for clip in clips {
         if !clip.path.is_empty() {
@@ -1324,6 +1420,7 @@ fn asset_fingerprint(clips: &[ExportClip]) -> u64 {
         }
     }
     let mut hasher = DefaultHasher::new();
+    external_revision.hash(&mut hasher);
     for path in paths {
         path.hash(&mut hasher);
         match fs::metadata(&path) {

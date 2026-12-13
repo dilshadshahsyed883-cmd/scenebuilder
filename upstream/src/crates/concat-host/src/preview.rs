@@ -334,6 +334,30 @@ impl Monitor {
         self.frame_with_metrics(clips, settings, spec).map(|(pixels, _)| pixels)
     }
 
+    /// Renders a frame with browser-backed sources and separates plan,
+    /// source-loading and compositor timings.
+    pub fn frame_with_metrics_and_external_layers<F>(
+        &self,
+        clips: Arc<Vec<ExportClip>>,
+        settings: &DocumentSettings,
+        spec: FrameSpec,
+        populate_external_layers: F,
+    ) -> Result<(Vec<u8>, FrameMetrics), String>
+    where
+        F: FnMut(&mut concat_export::PreviewSources) -> Result<(), String>,
+    {
+        let (plan, plan_cache_hit, plan_ms) = self.plan_for_timed(clips, settings, spec);
+        let source_started = Instant::now();
+        let sources = concat_export::preview_sources_of_with_external_layers(
+            &self.pool, &plan, spec.time, spec.proxy, populate_external_layers,
+        )?;
+        let source_ms = source_started.elapsed().as_millis() as u64;
+        let composite_started = Instant::now();
+        let pixels = sources.pixels()?;
+        let composite_ms = composite_started.elapsed().as_millis() as u64;
+        Ok((pixels, FrameMetrics { plan_ms, plan_cache_hit, source_ms, composite_ms }))
+    }
+
     /// Renders a frame and separates plan, source-loading and compositor timings.
     pub fn frame_with_metrics(
         &self,

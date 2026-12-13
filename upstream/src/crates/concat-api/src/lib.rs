@@ -63,7 +63,7 @@ pub use message::{
     API_VERSION, ApiError, Dirs, Done, ErrorCode, Event, ExportSpec, Fill, JobState, JobStatus,
     PackageInfo, ParamInfo, Picture, Reply, Request, Response, Started, VersionInfo, Written,
 };
-pub use preview_jobs::{PreviewFramesSpec, PreviewJobs};
+pub use preview_jobs::{ExternalLayerProvider, PreviewFramesSpec, PreviewJobs};
 
 /// The export sheet's middle quality, and what an export gets when the
 /// caller says nothing.
@@ -606,6 +606,7 @@ impl Api {
                 let session = self.session(&path)?;
                 let result = self.preview_jobs.start(session, &self.titles, &self.monitor, PreviewFramesSpec {
                     path, times, request_id, frame_ids, max_side, start_index, batch_limit, concurrency,
+                    external_revision: None,
                 })?;
                 Ok(Reply::Document(result))
             }

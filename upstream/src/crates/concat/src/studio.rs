@@ -2457,6 +2457,53 @@ fn label_of(id: &str) -> String {
         .join(" ")
 }
 
+
+fn live_hyperframes_revision(session: &Session) -> Result<Option<String>, concat_api::ApiError> {
+    let mut roots = BTreeSet::new();
+    for clip in session.flattened_clips() {
+        let Some(workspace) = clip.path.strip_prefix("hyperframes://") else { continue; };
+        let root = Path::new(workspace).parent()
+            .ok_or_else(|| concat_api::ApiError::failed("HyperFrames workspace has no project root"))?;
+        roots.insert(root.to_path_buf());
+    }
+    if roots.is_empty() { return Ok(None); }
+    let mut revisions = Vec::with_capacity(roots.len());
+    for root in roots {
+        let revision = concat_mcp::hyperframes_preview_revision(&root.to_string_lossy())
+            .map_err(|error| concat_api::ApiError::failed(error.to_string()))?;
+        revisions.push(format!("{}:{revision}", root.display()));
+    }
+    Ok(Some(revisions.join("\n")))
+}
+
+fn hyperframes_preview_provider() -> concat_api::ExternalLayerProvider {
+    Arc::new(|sources| {
+        let (width, height) = sources.dimensions();
+        for external in sources.external_layers() {
+            let workspace = external.path.strip_prefix("hyperframes://")
+                .ok_or_else(|| "Invalid HyperFrames workspace reference".to_owned())?;
+            let project_root = Path::new(workspace).parent()
+                .ok_or_else(|| "HyperFrames workspace has no project root".to_owned())?;
+            let png = concat_mcp::hyperframes_preview_frame(
+                &project_root.to_string_lossy(), external.source_time, 1920, 1080,
+                serde_json::Value::Null,
+            ).map_err(|error| error.to_string())?;
+            let mut overlay = image::load_from_memory(&png)
+                .map_err(|error| format!("HyperFrames PNG decode: {error}"))?
+                .to_rgba8();
+            if overlay.dimensions() != (width, height) {
+                overlay = image::imageops::resize(
+                    &overlay, width, height, image::imageops::FilterType::Lanczos3
+                );
+            }
+            let frame = concat_core::frame::Frame::from_srgb_rgba(width, height, overlay.into_raw())
+                .ok_or_else(|| "HyperFrames PNG did not match the live preview dimensions".to_owned())?;
+            sources.set_external_layer_frame(&external.handle, Arc::new(frame), external.opacity_multiplier())?;
+        }
+        Ok(())
+    })
+}
+
 impl Studio {
     /// A window with nothing open: the launch screen, with the recents list
     /// read off disk.
@@ -3374,16 +3421,23 @@ impl Studio {
         }
         match &request {
             Request::PreviewFramesStart { times, request_id, frame_ids, max_side, start_index, batch_limit, concurrency, .. } => {
-                let result = self.host.preview_jobs.start(session, &self.host.titles, &self.host.monitor,
+                let external_revision = live_hyperframes_revision(session)?;
+                let result = self.host.preview_jobs.start_with_external_layers(
+                    session, &self.host.titles, &self.host.monitor,
                     concat_api::PreviewFramesSpec {
                         path: path.to_owned(), times: times.clone(), request_id: request_id.clone(),
                         frame_ids: frame_ids.clone(), max_side: *max_side, start_index: *start_index,
-                        batch_limit: *batch_limit, concurrency: *concurrency,
-                    })?;
+                        batch_limit: *batch_limit, concurrency: *concurrency, external_revision,
+                    },
+                    hyperframes_preview_provider(),
+                )?;
                 return Ok(Reply::Document(result));
             }
             Request::PreviewFramesStatus { job, after_index, include_frames, .. } => {
-                let result = self.host.preview_jobs.status(session, job, *after_index, *include_frames)?;
+                let external_revision = live_hyperframes_revision(session)?;
+                let result = self.host.preview_jobs.status_with_external_revision(
+                    session, job, *after_index, *include_frames, external_revision.as_deref(),
+                )?;
                 return Ok(Reply::Document(result));
             }
             Request::PreviewFramesCancel { job, .. } => {
@@ -3391,8 +3445,11 @@ impl Studio {
                 return Ok(Reply::Done(concat_api::Done {}));
             }
             Request::PreviewFramesResume { job, mode, concurrency, .. } => {
-                let result = self.host.preview_jobs.resume(session, &self.host.titles, &self.host.monitor,
-                    job, mode, *concurrency)?;
+                let external_revision = live_hyperframes_revision(session)?;
+                let result = self.host.preview_jobs.resume_with_external_layers(
+                    session, &self.host.titles, &self.host.monitor, job, mode, *concurrency,
+                    external_revision, hyperframes_preview_provider(),
+                )?;
                 return Ok(Reply::Document(result));
             }
             _ => {}
