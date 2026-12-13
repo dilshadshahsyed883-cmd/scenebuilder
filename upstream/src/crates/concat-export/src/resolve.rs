@@ -142,6 +142,14 @@ impl StabilizeJob {
     }
 }
 
+/// A browser-backed source that occupies a native timeline layer.
+#[derive(Clone, Debug)]
+pub(crate) struct ExternalSourceSpec {
+    pub(crate) clip_id: String,
+    pub(crate) path: String,
+    pub(crate) hold: bool,
+}
+
 /// An engine timeline plus the per-clip facts the decoders need that the
 /// engine's model has no field for.
 pub(crate) struct BuiltTimeline {
@@ -154,6 +162,8 @@ pub(crate) struct BuiltTimeline {
     pub(crate) tracks: HashMap<ClipId, usize>,
     /// Stable document identities for original clips and render-only edge holds.
     pub(crate) surface_ids: HashMap<ClipId, String>,
+    /// Virtual browser-backed sources keyed by their exact engine clip ID.
+    pub(crate) external_sources: HashMap<ClipId, ExternalSourceSpec>,
     pub(crate) compound_paths: HashMap<ClipId, Vec<concat_project::compound::CompoundRenderSpec>>,
     /// The crop and flips the frame plan draws. See [`planned_geometry`].
     pub(crate) geometry: HashMap<ClipId, PlannedGeometry>,
@@ -279,6 +289,7 @@ pub(crate) fn build_timeline(
     let mut decode_sizes: HashMap<ClipId, (u32, u32)> = HashMap::new();
     let mut tracks_of: HashMap<ClipId, usize> = HashMap::new();
     let mut surface_ids: HashMap<ClipId, String> = HashMap::new();
+    let mut external_sources: HashMap<ClipId, ExternalSourceSpec> = HashMap::new();
     let mut compound_paths=HashMap::new();
     let mut treatments: Vec<Treatment> = Vec::new();
     let mut geometry: HashMap<ClipId, PlannedGeometry> = HashMap::new();
@@ -365,6 +376,13 @@ pub(crate) fn build_timeline(
         if let Some(id) = timeline.add_clip(tracks[clip.track], engine_clip) {
             tracks_of.insert(id, clip.track);
             if !clip.id.is_empty() { surface_ids.insert(id, clip.id.clone()); }
+            if clip.path.starts_with("hyperframes://") {
+                external_sources.insert(id, ExternalSourceSpec {
+                    clip_id: clip.id.clone(),
+                    path: clip.path.clone(),
+                    hold: clip.hold,
+                });
+            }
             if !clip.compound_path.is_empty(){compound_paths.insert(id,clip.compound_path.clone());}
             if clip.kind == ClipKind::Image {
                 stills.insert(id);
@@ -428,6 +446,7 @@ pub(crate) fn build_timeline(
         decode_sizes,
         tracks: tracks_of,
         surface_ids,
+        external_sources,
         compound_paths,
         treatments,
         transitions,

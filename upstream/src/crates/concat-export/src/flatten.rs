@@ -139,6 +139,21 @@ pub fn flatten_timeline_in(
                     stretch_x: clip.stretch_x,
                     stretch_y: clip.stretch_y,
                     opacity: export_base(clip, KeyProperty::Opacity),
+                    transition: clip
+                        .transition_in
+                        .as_ref()
+                        .map(|transition| TransitionSpec {
+                            kind: transition.id.clone(),
+                            duration: transition.duration,
+                            timing: transition.timing,
+                            params: {
+                                let mut params = transition.params.clone();
+                                if let Some(amount) = transition.intensity {
+                                    params.insert("intensity".into(), amount * 100.0);
+                                }
+                                params
+                            },
+                        }),
                     has_audio: Some(false),
                     ..ExportClip::blank(ClipKind::Layer, clip.start, clip.duration, index)
                 });

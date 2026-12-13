@@ -208,6 +208,29 @@ impl Monitor {
         concat_export::preview_sources_of(&self.pool, &plan, spec.time, spec.proxy)
     }
 
+    /// The native monitor path for browser-backed timeline layers. The
+    /// provider fills each active HyperFrames source before that instant is
+    /// composited, including every temporal-shutter sample.
+    pub fn frame_sources_with_external_layers<F>(
+        &self,
+        clips: Arc<Vec<ExportClip>>,
+        settings: &DocumentSettings,
+        spec: FrameSpec,
+        populate_external_layers: F,
+    ) -> Result<concat_export::PreviewSources, String>
+    where
+        F: FnMut(&mut concat_export::PreviewSources) -> Result<(), String>,
+    {
+        let plan = self.plan_for(clips, settings, spec);
+        concat_export::preview_sources_of_with_external_layers(
+            &self.pool,
+            &plan,
+            spec.time,
+            spec.proxy,
+            populate_external_layers,
+        )
+    }
+
     /// Draws [`Monitor::frame_sources`] into a texture on the device this
     /// monitor was given: `Rgba8Unorm`, `spec.width` by `spec.height`,
     /// bindable and renderable. Errs without a device, or once the device

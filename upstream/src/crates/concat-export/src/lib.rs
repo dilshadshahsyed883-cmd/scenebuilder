@@ -3590,6 +3590,25 @@ pub fn preview_frame(
     sources.pixels()
 }
 
+/// A HyperFrames source that is active at one sampled preview instant.
+/// Its handle identifies the exact planned layer, including render-only
+/// transition holds that share the same document clip ID.
+#[derive(Clone)]
+pub struct ExternalPreviewLayer {
+    /// Identity of this specific planned timeline layer.
+    pub handle: ClipId,
+    /// Stable document clip identity.
+    pub clip_id: String,
+    /// The project-local HyperFrames workspace reference.
+    pub path: String,
+    /// Source clock resolved by the native timeline engine.
+    pub source_time: f64,
+    /// Timeline instant represented by this sample.
+    pub timeline_time: f64,
+    /// Whether this is a transition hold of the last source frame.
+    pub hold: bool,
+}
+
 /// The paused monitor's frame, described but not yet drawn: the plan
 /// with every picture decoded and placed, so a caller with a GPU can draw
 /// it where it is shown.
@@ -3599,6 +3618,7 @@ pub struct PreviewSources {
     treatments: Vec<Treatment>,
     transitions: Vec<TransitionSpan>,
     surface_ids: HashMap<ClipId, String>,
+    external_sources: HashMap<ClipId, resolve::ExternalSourceSpec>,
     frame_duration: Rational,
     /// A temporally accumulated preview, prepared off the window's device.
     temporal_frame: Option<Arc<Frame>>,
@@ -3613,21 +3633,46 @@ impl PreviewSources {
         &self.plan
     }
 
-    /// Adds a browser-captured picture as an ordinary timeline layer.
-    ///
-    /// The caller supplies its resolved track, geometry and opacity. Sorting
-    /// by track keeps it in the same bottom-to-top order as native footage.
-    /// Temporal shutter accumulation is already a finished frame, so it
-    /// cannot accept another layer without re-rendering its samples.
-    pub fn add_external_layer(&mut self, layer: PlannedLayer) -> Result<(), String> {
-        if self.temporal_frame.is_some() {
-            return Err(
-                "HyperFrames live preview cannot be combined with temporal shutter accumulation"
-                    .to_owned(),
-            );
+    /// The HyperFrames layers active in this exact sampled timeline frame.
+    /// Their source times and transforms come from the same native plan as
+    /// ordinary footage, not a parallel monitor-side timing calculation.
+    pub fn external_layers(&self) -> Vec<ExternalPreviewLayer> {
+        self.plan.layers.iter().filter_map(|layer| {
+            let source = self.external_sources.get(&layer.clip)?;
+            Some(ExternalPreviewLayer {
+                handle: layer.clip.clone(),
+                clip_id: source.clip_id.clone(),
+                path: source.path.clone(),
+                source_time: layer.source_time.as_f64(),
+                timeline_time: self.plan.time.as_f64(),
+                hold: source.hold,
+            })
+        }).collect()
+    }
+
+    /// Replaces the transparent placeholder with a browser-captured frame.
+    /// The native planned layer keeps its track, alpha, transforms, effects,
+    /// animation easing and transition state.
+    pub fn set_external_layer_frame(
+        &mut self,
+        handle: &ClipId,
+        frame: Arc<Frame>,
+        opacity_multiplier: f32,
+    ) -> Result<(), String> {
+        if !self.external_sources.contains_key(handle) {
+            return Err("the HyperFrames preview layer is no longer in this frame plan".to_owned());
         }
-        self.plan.layers.push(layer);
-        self.plan.layers.sort_by_key(|layer| layer.track);
+        if frame.width() != self.plan.width || frame.height() != self.plan.height {
+            return Err("HyperFrames frame dimensions do not match the native preview plan".to_owned());
+        }
+        if !opacity_multiplier.is_finite() {
+            return Err("HyperFrames preview opacity must be finite".to_owned());
+        }
+        let layer = self.plan.layers.iter_mut()
+            .find(|layer| &layer.clip == handle)
+            .ok_or_else(|| "the active HyperFrames layer is missing from the native preview plan".to_owned())?;
+        layer.source = Some(frame);
+        layer.opacity *= opacity_multiplier.clamp(0.0, 1.0);
         Ok(())
     }
 
@@ -3783,10 +3828,37 @@ pub fn preview_sources_of(
     seconds: f64,
     proxy: bool,
 ) -> Result<PreviewSources, String> {
+    preview_sources_of_with_external_layers(pool, plan, seconds, proxy, |sources| {
+        let external = sources.external_layers();
+        if let Some(layer) = external.first() {
+            Err(format!(
+                "HyperFrames layer {} requires the native live-preview frame provider",
+                layer.clip_id
+            ))
+        } else {
+            Ok(())
+        }
+    })
+}
+
+/// [`preview_sources_of`] with a provider that fills virtual HyperFrames
+/// layers before each native composite. The provider runs for the playhead
+/// frame and every temporal-shutter sample, so animated HTML and native
+/// footage are accumulated together at the same source instants.
+pub fn preview_sources_of_with_external_layers<F>(
+    pool: &concat_media::ReaderPool,
+    plan: &PreviewPlan,
+    seconds: f64,
+    proxy: bool,
+    mut populate_external_layers: F,
+) -> Result<PreviewSources, String>
+where
+    F: FnMut(&mut PreviewSources) -> Result<(), String>,
+{
     let mut sources = preview_sources_of_single(pool, plan, seconds, proxy)?;
-    let Some((shutter_angle, shutter_samples)) =
-        active_temporal_shutter(&sources.transitions, sources.plan.time)?
-    else {
+    let shutter = active_temporal_shutter(&sources.transitions, sources.plan.time)?;
+    populate_external_layers(&mut sources)?;
+    let Some((shutter_angle, shutter_samples)) = shutter else {
         return Ok(sources);
     };
     let frame_count = plan.built.timeline.frame_count();
@@ -3800,19 +3872,35 @@ pub fn preview_sources_of(
         return Ok(sources);
     }
 
-    // The monitor's decode worker owns a separate headless WGPU compositor.
-    // Prepare the shuttered frame there so the window thread only uploads one
-    // finished image to its own device; never submit to the window's queue here.
+    // Capture/decode each neighbouring source before taking the shared
+    // headless compositor lock. Only compositing and shutter blending happen
+    // inside it; the window's own device is never submitted from this worker.
+    let mut sampled_sources = Vec::with_capacity(weights.len());
+    for (sample_frame, _) in &weights {
+        if *sample_frame == frame_index {
+            sampled_sources.push(None);
+            continue;
+        }
+        let sample_time = plan.rate.frame_duration() * Rational::from_int(*sample_frame);
+        let mut sample = match preview_sources_of_single(pool, plan, sample_time.as_f64(), proxy) {
+            Ok(sample) => sample,
+            Err(error) => {
+                log::warn!("Temporal transition preview unavailable: {error}");
+                return Ok(sources);
+            }
+        };
+        // A capture error is not a partially valid sample: let the monitor
+        // retain its last good frame rather than blend stale or missing art.
+        populate_external_layers(&mut sample)?;
+        sampled_sources.push(Some(sample));
+    }
+
     match headless(|gpu| -> Result<Frame, String> {
         let mut rendered = Vec::with_capacity(weights.len());
-        for (sample_frame, weight) in weights {
-            let sample = if sample_frame == frame_index {
-                sources.try_composite(gpu)?
-            } else {
-                let sample_time =
-                    plan.rate.frame_duration() * Rational::from_int(sample_frame);
-                preview_sources_of_single(pool, plan, sample_time.as_f64(), proxy)?
-                    .try_composite(gpu)?
+        for ((_, weight), sample_sources) in weights.into_iter().zip(sampled_sources) {
+            let sample = match sample_sources {
+                Some(sample_sources) => sample_sources.try_composite(gpu)?,
+                None => sources.try_composite(gpu)?,
             };
             rendered.push((sample, weight));
         }
@@ -3820,8 +3908,8 @@ pub fn preview_sources_of(
     }) {
         Ok(Ok(frame)) => sources.temporal_frame = Some(Arc::new(frame)),
         Ok(Err(error)) | Err(error) => {
-            // A preview must remain drawable if a temporal sample cannot be
-            // composed. The CUDA export path reports its own render failures.
+            // A native compositor failure falls back to the fully populated
+            // playhead frame. Capture failures above remain hard errors.
             log::warn!("Temporal transition preview unavailable: {error}");
         }
     }
@@ -3960,6 +4048,7 @@ fn preview_sources_of_single(
         backdrops,
         compound_paths,
         surface_ids,
+        external_sources,
     } = &plan.built;
     let highlight = *highlight;
     let time = quantise(seconds, rate);
@@ -3968,6 +4057,22 @@ fn preview_sources_of_single(
     let mut layers: Vec<PlannedLayer> = Vec::with_capacity(plan_at.layers.len());
     let mut failures: Vec<String> = Vec::new();
     for layer in &plan_at.layers {
+        if external_sources.contains_key(&layer.clip) {
+            // The live monitor fills this placeholder from the persistent
+            // HyperFrames browser session before native composition.
+            let placeholder = Frame::from_rgba(1, 1, vec![0, 0, 0, 0])
+                .ok_or_else(|| "could not create a transparent HyperFrames preview placeholder".to_owned())?;
+            layers.push(filled(
+                layer,
+                Arc::new(placeholder),
+                tracks.get(&layer.clip).copied().unwrap_or(0),
+                passes_at(chains, reveal_maps, timeline, layer.clip, time),
+                geometry.get(&layer.clip),
+                shapes_at(shapes, layer, time, rate),
+                stabilized.get(&layer.clip),
+            ));
+            continue;
+        }
         let (decode_width, decode_height) = decode_sizes
             .get(&layer.clip)
             .copied()
@@ -4052,6 +4157,7 @@ fn preview_sources_of_single(
         treatments: treatments.clone(),
         transitions: transitions.clone(),
         surface_ids: surface_ids.clone(),
+        external_sources: external_sources.clone(),
         frame_duration: plan.rate.frame_duration(),
         temporal_frame: None,
     })
@@ -4086,6 +4192,14 @@ pub fn preview_plan(
     // none; the document opens with a sane rate (VideoSettings::or) anyway.
     let rate = FrameRate::checked(rate_num, rate_den).unwrap_or(FrameRate::THIRTY);
     let mut resolved = clips.to_vec();
+    // A HyperFrames-backed document layer is a real picture in the live
+    // preview. Promote only this virtual source to the native video lane;
+    // ordinary effect layers remain treatments over the stack beneath them.
+    for clip in &mut resolved {
+        if clip.kind == ClipKind::Layer && clip.path.starts_with("hyperframes://") {
+            clip.kind = ClipKind::Video;
+        }
+    }
     let transitions = resolve_transitions(&mut resolved, rate);
     let visible: Vec<&ExportClip> = resolved
         .iter()
@@ -4182,6 +4296,7 @@ pub fn preview_moments(
         timeline,
         stills,
         decode_sizes,
+        external_sources,
         ..
     } = &plan.built;
     let fps = rate.fps().as_f64();
@@ -4194,6 +4309,7 @@ pub fn preview_moments(
                 frames: plan_at
                     .layers
                     .iter()
+                    .filter(|layer| !external_sources.contains_key(&layer.clip))
                     .map(|layer| {
                         let size = decode_sizes
                             .get(&layer.clip)

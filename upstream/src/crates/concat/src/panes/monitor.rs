@@ -22,8 +22,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use concat_core::animate::{Animation, Ease, Key, Track};
-use concat_core::timeline::Transform;
 use concat_host::preview::FrameSpec;
 use concat_project::model::Project;
 
@@ -37,7 +35,7 @@ pub enum MonitorMsg {
     /// The frame at the playhead is wanted.
     Request,
     /// The worker is done: a frame, or why not.
-    Frame(Result<Picture, String>, FrameSpec),
+    Frame(Result<Picture, String>, FrameSpec, u64),
     /// The quality picker: 0 full, 1 half, 2 quarter.
     QualityChanged(i32),
     /// A project opened: the monitor starts clean and may complain again.
@@ -52,9 +50,9 @@ impl std::fmt::Debug for MonitorMsg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Request => write!(f, "Request"),
-            Self::Frame(result, spec) => write!(
+            Self::Frame(result, spec, generation) => write!(
                 f,
-                "Frame({}, {spec:?})",
+                "Frame({}, {spec:?}, generation={generation})",
                 match result {
                     Ok(Picture::Sources(_)) => "sources".to_owned(),
                     Ok(Picture::Pixels(_, w, h)) => format!("{w}x{h} pixels"),
@@ -92,6 +90,8 @@ pub struct MonitorPane {
     hyperframes_watch: Option<HyperFramesWatch>,
     busy: bool,
     wanted: bool,
+    /// Invalidates frames requested for a previous playhead or project.
+    generation: u64,
     /// Said once per project: a monitor that cannot decode says so, and
     /// then stops repeating itself.
     failed: bool,
@@ -198,10 +198,24 @@ impl MonitorPane {
     pub fn update(&mut self, msg: MonitorMsg, studio: &mut Studio) {
         match msg {
             MonitorMsg::Request => self.request(studio),
-            MonitorMsg::Frame(result, spec) => {
+            MonitorMsg::Frame(result, spec, generation) => {
                 self.busy = false;
-                let fps = studio.project().active().video.rate();
                 let wait = self.asked.take().map(|at| at.elapsed()).unwrap_or_default();
+                if generation != self.generation {
+                    if self.wanted {
+                        self.request(studio);
+                    }
+                    return;
+                }
+                if studio.session.is_none() {
+                    self.wanted = false;
+                    return;
+                }
+                if !spec.moving && (spec.time - f64::from(studio.preview_time())).abs() > 1e-6 {
+                    self.request(studio);
+                    return;
+                }
+                let fps = studio.project().active().video.rate();
                 if spec.moving && result.is_ok() {
                     self.cadence
                         .count((spec.time * fps + 1e-6).floor() as i64, wait);
@@ -250,14 +264,19 @@ impl MonitorPane {
                 self.request(studio);
             }
             MonitorMsg::Opened => {
+                self.generation = self.generation.wrapping_add(1);
+                self.wanted = false;
                 self.stop_hyperframes_watch();
                 self.failed = false;
             }
             MonitorMsg::WorkspaceChanged => {
+                self.generation = self.generation.wrapping_add(1);
                 self.stop_hyperframes_watch();
                 self.request(studio);
             }
             MonitorMsg::Closed => {
+                self.generation = self.generation.wrapping_add(1);
+                self.wanted = false;
                 self.stop_hyperframes_watch();
                 self.image = slint::Image::default();
             }
@@ -291,6 +310,7 @@ impl MonitorPane {
         if studio.on_start || studio.session.is_none() {
             return;
         }
+        self.generation = self.generation.wrapping_add(1);
         if self.busy {
             self.wanted = true;
             return;
@@ -319,19 +339,12 @@ impl MonitorPane {
             self.cadence.report(studio.project().active().video.rate());
         }
         let hyperframes_clips = clips.iter()
-            .filter(|clip| clip.path.starts_with("hyperframes://"))
+            .filter(|clip| !clip.hidden && clip.path.starts_with("hyperframes://"))
             .cloned()
             .collect::<Vec<_>>();
         let hyperframes_watch = self.prepare_hyperframes_watch(&hyperframes_clips);
-        let base_clips = if hyperframes_clips.is_empty() {
-            Arc::clone(&clips)
-        } else {
-            Arc::new(clips.iter()
-                .filter(|clip| !clip.path.starts_with("hyperframes://"))
-                .cloned()
-                .collect())
-        };
         let monitor = studio.host.monitor.clone();
+        let generation = self.generation;
         self.busy = true;
         self.wanted = false;
         self.asked = Some(std::time::Instant::now());
@@ -384,52 +397,54 @@ impl MonitorPane {
                 // On the window's device the frame stays a texture; without
                 // one it comes back as pixels and is uploaded here.
                 let frame = if !hyperframes_clips.is_empty() {
-                    monitor.frame_sources(Arc::clone(&base_clips), &settings, spec).and_then(|mut sources| {
-                        for clip in &hyperframes_clips {
-                            if clip.hidden || spec.time < clip.start || spec.time >= clip.start + clip.duration {
-                                continue;
+                    monitor.frame_sources_with_external_layers(
+                        Arc::clone(&clips),
+                        &settings,
+                        spec,
+                        |sources| {
+                            for external in sources.external_layers() {
+                                let clip = hyperframes_clips.iter()
+                                    .find(|clip| clip.id == external.clip_id)
+                                    .ok_or_else(|| format!(
+                                        "HyperFrames layer {} is missing from the current preview clip list",
+                                        external.clip_id
+                                    ))?;
+                                let workspace = external.path.strip_prefix("hyperframes://")
+                                    .ok_or_else(|| "Invalid HyperFrames workspace reference".to_owned())?;
+                                let project_root = Path::new(workspace).parent()
+                                    .ok_or_else(|| "HyperFrames workspace has no project root".to_owned())?;
+                                let png = concat_mcp::hyperframes_preview_frame(
+                                    &project_root.to_string_lossy(),
+                                    external.source_time,
+                                    width,
+                                    height,
+                                    serde_json::Value::Null,
+                                ).map_err(|error| error.to_string())?;
+                                let mut overlay = image::load_from_memory(&png)
+                                    .map_err(|error| format!("HyperFrames PNG decode: {error}"))?
+                                    .to_rgba8();
+                                if overlay.dimensions() != (width, height) {
+                                    overlay = image::imageops::resize(
+                                        &overlay, width, height, image::imageops::FilterType::Lanczos3
+                                    );
+                                }
+                                let frame = concat_core::frame::Frame::from_rgba(
+                                    width, height, overlay.into_raw()
+                                ).ok_or_else(|| "HyperFrames PNG did not match the monitor dimensions".to_owned())?;
+                                let opacity = if external.hold {
+                                    1.0
+                                } else {
+                                    hyperframes_fade_opacity(clip, external.timeline_time)
+                                };
+                                sources.set_external_layer_frame(
+                                    &external.handle,
+                                    Arc::new(frame),
+                                    opacity,
+                                )?;
                             }
-                            let Some(workspace) = clip.path.strip_prefix("hyperframes://") else { continue; };
-                            let Some(project_root) = Path::new(workspace).parent() else {
-                                return Err("HyperFrames workspace has no project root".to_owned());
-                            };
-                            let source_time = hyperframes_source_time(clip, spec.time);
-                            let png = concat_mcp::hyperframes_preview_frame(
-                                &project_root.to_string_lossy(),
-                                source_time,
-                                width,
-                                height,
-                                serde_json::Value::Null,
-                            ).map_err(|error| error.to_string())?;
-                            let mut overlay = image::load_from_memory(&png)
-                                .map_err(|error| format!("HyperFrames PNG decode: {error}"))?
-                                .to_rgba8();
-                            if overlay.dimensions() != (width, height) {
-                                overlay = image::imageops::resize(
-                                    &overlay, width, height, image::imageops::FilterType::Lanczos3
-                                );
-                            }
-                            let frame = concat_core::frame::Frame::from_rgba(
-                                width, height, overlay.into_raw()
-                            ).ok_or_else(|| "HyperFrames PNG did not match the monitor dimensions".to_owned())?;
-                            let (transform, animated_opacity) = hyperframes_transform(clip, spec.time);
-                            let elapsed = (spec.time - clip.start).clamp(0.0, clip.duration.max(0.0));
-                            let mut opacity = clip.opacity.clamp(0.0, 1.0)
-                                * f64::from(animated_opacity);
-                            if clip.video_fade_in > 0.0 {
-                                opacity *= (elapsed / clip.video_fade_in).clamp(0.0, 1.0);
-                            }
-                            let mut layer = concat_render::PlannedLayer::picture(
-                                concat_render::detached_clip(),
-                                Arc::new(frame),
-                            );
-                            layer.track = clip.track;
-                            layer.transform = transform;
-                            layer.flip_h = clip.flip_h;
-                            layer.flip_v = clip.flip_v;
-                            layer.opacity = opacity.clamp(0.0, 1.0) as f32;
-                            sources.add_external_layer(layer)?;
-                        }
+                            Ok(())
+                        },
+                    ).and_then(|sources| {
                         if monitor.has_gpu() {
                             Ok(Picture::Sources(sources))
                         } else {
@@ -438,11 +453,11 @@ impl MonitorPane {
                     })
                 } else if monitor.has_gpu() {
                     monitor
-                        .frame_sources(Arc::clone(&base_clips), &settings, spec)
+                        .frame_sources(Arc::clone(&clips), &settings, spec)
                         .map(Picture::Sources)
                 } else {
                     monitor
-                        .frame(Arc::clone(&base_clips), &settings, spec)
+                        .frame(Arc::clone(&clips), &settings, spec)
                         .map(|bytes| Picture::Pixels(bytes, width, height))
                 };
                 // Decode-ahead for whatever comes next, on a worker of its
@@ -460,108 +475,33 @@ impl MonitorPane {
                     } else {
                         2
                     };
-                    spawn_detached(move || monitor.prefetch(base_clips, &settings, spec, ahead));
+                    let prefetch_clips = Arc::clone(&clips);
+                    spawn_detached(move || monitor.prefetch(prefetch_clips, &settings, spec, ahead));
                 }
                 frame
             },
             move |studio, _, _, result| {
-                studio.handle(Msg::Monitor(MonitorMsg::Frame(result, spec)));
+                studio.handle(Msg::Monitor(MonitorMsg::Frame(result, spec, generation)));
             },
         );
     }
 }
 
-fn hyperframes_transform(
-    clip: &concat_export::ExportClip,
-    timeline_time: f64,
-) -> (Transform, f32) {
-    // Match the engine's clip-local animation clock and easing rather than
-    // approximating keyframes in the browser.
-    let fraction = if clip.duration.is_finite() && clip.duration > 0.0 && timeline_time.is_finite() {
-        ((timeline_time - clip.start) / clip.duration).clamp(0.0, 1.0)
+fn hyperframes_fade_opacity(clip: &concat_export::ExportClip, timeline_time: f64) -> f32 {
+    if !timeline_time.is_finite() || !clip.start.is_finite() || !clip.duration.is_finite() {
+        return 0.0;
+    }
+    let fade_in = if clip.fade_in.is_finite() && clip.fade_in > 0.0 {
+        ((timeline_time - clip.start) / clip.fade_in).clamp(0.0, 1.0)
     } else {
-        0.0
+        1.0
     };
-
-    let mut scale = Vec::new();
-    let mut offset_x = Vec::new();
-    let mut offset_y = Vec::new();
-    let mut rotation = Vec::new();
-    let mut opacity = Vec::new();
-    for key in &clip.animation {
-        let sampled = Key {
-            at: key.at,
-            value: key.value,
-            ease: Ease::new(key.ease[0], key.ease[1], key.ease[2], key.ease[3]),
-        };
-        match key.property.as_str() {
-            "scale" => scale.push(sampled),
-            "offsetX" => offset_x.push(sampled),
-            "offsetY" => offset_y.push(sampled),
-            "rotation" => rotation.push(sampled),
-            "opacity" => opacity.push(sampled),
-            _ => {}
-        }
-    }
-
-    let animation = Animation {
-        scale: Track::new(scale),
-        offset_x: Track::new(offset_x),
-        offset_y: Track::new(offset_y),
-        rotation: Track::new(rotation),
-        opacity: Track::new(opacity),
-        ..Animation::default()
+    let fade_out = if clip.fade_out.is_finite() && clip.fade_out > 0.0 {
+        ((clip.start + clip.duration - timeline_time) / clip.fade_out).clamp(0.0, 1.0)
+    } else {
+        1.0
     };
-    let transform = animation.transform_at(
-        Transform {
-            scale: clip.scale,
-            offset_x: clip.offset_x,
-            offset_y: clip.offset_y,
-            rotation: clip.rotation,
-            stretch_x: clip.stretch_x,
-            stretch_y: clip.stretch_y,
-        },
-        fraction,
-    );
-    (transform, animation.opacity_at(1.0, fraction))
-}
-
-fn hyperframes_source_time(clip: &concat_export::ExportClip, timeline_time: f64) -> f64 {
-    let elapsed = (timeline_time - clip.start).clamp(0.0, clip.duration.max(0.0));
-    if clip.speed_curve.is_empty() || clip.duration <= 0.0 {
-        return clip.source_start + elapsed * clip.speed;
-    }
-    let fraction = (elapsed / clip.duration).clamp(0.0, 1.0);
-    let mut points = clip.speed_curve.clone();
-    points.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let speed_at = |at: f64| -> f64 {
-        let Some(first) = points.first() else { return clip.speed; };
-        if at <= first.0 { return first.1; }
-        for pair in points.windows(2) {
-            let (a_at, a_speed) = pair[0];
-            let (b_at, b_speed) = pair[1];
-            if at <= b_at {
-                let span = (b_at - a_at).max(f64::EPSILON);
-                let mix = ((at - a_at) / span).clamp(0.0, 1.0);
-                return a_speed + (b_speed - a_speed) * mix;
-            }
-        }
-        points.last().map(|point| point.1).unwrap_or(clip.speed)
-    };
-    let mut cursor = 0.0;
-    let mut consumed = 0.0;
-    while cursor < fraction {
-        let next = points.iter().map(|point| point.0)
-            .filter(|at| *at > cursor + 1e-9)
-            .fold(fraction, f64::min)
-            .min(fraction);
-        let from_speed = speed_at(cursor);
-        let to_speed = speed_at(next);
-        consumed += (from_speed + to_speed) * 0.5 * (next - cursor);
-        if next <= cursor { break; }
-        cursor = next;
-    }
-    clip.source_start + clip.duration * consumed
+    fade_in.min(fade_out).clamp(0.0, 1.0) as f32
 }
 
 #[cfg(test)]
