@@ -434,7 +434,7 @@ fn windows_node_candidates() -> Vec<PathBuf> {
         }
     }
     if let Some(root) = env::var_os("LOCALAPPDATA") {
-        push_unique_path(&mut candidates, PathBuf::from(&root).join("Programs").join("nodejs").join("node.exe"));
+        push_unique_path(&mut candidates, PathBuf::from(root.clone()).join("Programs").join("nodejs").join("node.exe"));
         push_unique_path(&mut candidates, PathBuf::from(root).join("Volta").join("bin").join("node.exe"));
     }
     if let Some(root) = env::var_os("USERPROFILE") {
@@ -511,7 +511,7 @@ fn windows_npm_candidates() -> Vec<PathBuf> {
     for key in ["ProgramFiles", "ProgramFiles(x86)"] {
         if let Some(root) = env::var_os(key) {
             for name in ["npm.cmd", "npm.bat", "npm.exe"] {
-                push_unique_path(&mut candidates, PathBuf::from(&root).join("nodejs").join(name));
+                push_unique_path(&mut candidates, PathBuf::from(root.clone()).join("nodejs").join(name));
             }
         }
     }
