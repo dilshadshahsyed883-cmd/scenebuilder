@@ -207,6 +207,21 @@ pub enum Request {
         provenance: Option<MediaProvenanceInput>,
     },
 
+    /// Imports only the render owned by a HyperFrames MCP render job.
+    /// Live GUI mode validates the job filename, project workspace and
+    /// expected revision before adding the video to the media bin.
+    #[serde(rename = "hyperframes.import")]
+    HyperFramesImport {
+        /// The currently open Scene Builder project folder.
+        path: String,
+        /// The completed render inside HyperFrames/renders.
+        file: String,
+        /// The project revision read before the render was started.
+        expected_revision: String,
+        /// The session-scoped HyperFrames render job identifier.
+        job_id: String,
+    },
+
     /// Every effect package the build knows, with its parameters, so a
     /// caller can build a valid chain without reading a manifest.
     #[serde(rename = "catalogue.list")]

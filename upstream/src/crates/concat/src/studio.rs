@@ -3257,7 +3257,8 @@ impl Studio {
             Request::ProjectOpen { path } | Request::ProjectGet { path } | Request::LiveInspect { path, .. } |
             Request::ProjectDocument { path } | Request::ProjectSave { path, .. } |
             Request::ProjectSetVideo { path, .. } | Request::EditApply { path, .. } | Request::LiveBulk { path, .. } |
-            Request::MediaImport { path, .. } | Request::EditUndo { path } | Request::EditRedo { path } |
+            Request::MediaImport { path, .. } | Request::HyperFramesImport { path, .. } |
+            Request::EditUndo { path } | Request::EditRedo { path } |
             Request::PreviewFrame { path, .. } | Request::PreviewFramesStart { path, .. } |
             Request::PreviewFramesStatus { path, .. } | Request::PreviewFramesCancel { path, .. } |
             Request::PreviewFramesResume { path, .. } => path,
@@ -3305,6 +3306,15 @@ impl Studio {
                 return Err(ApiError::new(ErrorCode::Busy, reason));
             }
         }
+        if let Request::HyperFramesImport { expected_revision, .. } = &request {
+            let snapshot = serde_json::to_value(self.project())
+                .map_err(|error| ApiError::failed(format!("Could not inspect current project revision: {error}")))?;
+            let current_revision = concat_mcp::production::revision(&snapshot);
+            if expected_revision != &current_revision {
+                return Err(ApiError::new(ErrorCode::Refused,
+                    "Project changed while HyperFrames was rendering. Re-read the timeline and start a new render before importing."));
+            }
+        }
         if let Request::PreviewFrame {time,output,width,height,..} = &request {
             if output.is_some() { return Err(ApiError::new(ErrorCode::Refused,"Live preview is inline only")); }
             if width.is_some()!=height.is_some(){return Err(ApiError::invalid("Supply both preview dimensions"));}
@@ -3340,6 +3350,21 @@ impl Studio {
         let refusal = |error: String| ApiError::new(ErrorCode::Refused, error);
         let result = match request {
             Request::LiveBulk { spec, .. } => self.live_production(spec),
+            Request::HyperFramesImport { file, .. } => {
+                let source_path = Path::new(&file).canonicalize()
+                    .map_err(|error| refusal(format!("Could not resolve the HyperFrames render: {error}")))?;
+                let source_text = source_path.to_str()
+                    .ok_or_else(|| ApiError::invalid("HyperFrames render path is not valid Unicode"))?;
+                let source = concat_host::media::probe(source_text).map_err(refusal)?;
+                if source.kind != model::MediaKind::Video {
+                    return Err(refusal("HyperFrames import accepts only the verified video output of its render job.".into()));
+                }
+                let item = source.to_new_media();
+                let digest = concat_host::media::sha256_file(&source_path).map_err(refusal)?;
+                let provenance = concat_host::media::make_provenance(&source_path, &digest, None).map_err(refusal)?;
+                self.apply_result(Command::AddMediaWithProvenance { item, provenance })
+                    .map(|view| Reply::View(Box::new(view))).map_err(refusal)
+            }
             Request::MediaImport { file, copy_to_project, provenance, .. } => {
                 let project_path = self.session.as_ref()
                     .ok_or_else(|| ApiError::new(ErrorCode::NotOpen, "Project closed"))?

@@ -518,7 +518,7 @@ impl Api {
                 self.preview_jobs.invalidate(self.session(&path)?)?;
                 view(updated)
             }
-            Request::LiveBulk { .. } | Request::LiveInspect { .. } => Err(ApiError::new(ErrorCode::Refused, "Production operation requires live GUI mode")),
+            Request::LiveBulk { .. } | Request::LiveInspect { .. } | Request::HyperFramesImport { .. } => Err(ApiError::new(ErrorCode::Refused, "Production operation requires live GUI mode")),
             Request::EditUndo { path } => {
                 let updated = self.session_mut(&path)?.undo();
                 self.preview_jobs.invalidate(self.session(&path)?)?;

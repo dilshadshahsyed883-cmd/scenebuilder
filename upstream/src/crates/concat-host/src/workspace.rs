@@ -95,7 +95,10 @@ fn refused(message:&str)->String {message.into()}
     // delete access: a concurrent replacement or reparse mutation must fail,
     // or this open fails. No backup/restore privilege is requested.
     pub struct Pinned { handles: Vec<File>, pub path: PathBuf, pub metadata: Metadata }
-    impl Pinned { pub fn file(&self)->&File { self.handles.last().expect("pinned target") } }
+    impl Pinned {
+        pub fn file(&self)->&File { self.handles.last().expect("pinned target") }
+        fn into_file(mut self)->File { self.handles.pop().expect("pinned target") }
+    }
     pub fn pin(path: &Path) -> Result<Pinned,String> {
         let path=normalize(path)?;
         let mut chain: Vec<&Path> = path.ancestors().filter(|p|p.has_root()).collect();
@@ -115,6 +118,61 @@ fn refused(message:&str)->String {message.into()}
             final_metadata=Some(m);
         }
         let metadata=final_metadata.ok_or_else(||refused("Invalid path"))?;
+        let canonical=normalize(&fs::canonicalize(&path).map_err(io_error)?)?;
+        Ok(Pinned{handles,path:canonical,metadata})
+    }
+
+    // Pin the source path while opening its DELETE-capable handle. The
+    // target file is opened only once, so the read-only pin cannot conflict
+    // with the handle that performs the rename.
+    fn pin_for_move(path:&Path)->Result<Pinned,String>{
+        let path=normalize(path)?;
+        let mut chain:Vec<&Path>=path.ancestors().filter(|p|p.has_root()).collect();
+        chain.reverse();
+        let mut handles=Vec::with_capacity(chain.len());
+        let mut final_metadata=None;
+        for (i,p) in chain.iter().enumerate(){
+            let last=i+1==chain.len();
+            let file=if last{
+                OpenOptions::new().access_mode(0x80010000).share_mode(1)
+                    .custom_flags(0x02000000|0x00200000).open(p).map_err(io_error)?
+            }else{
+                OpenOptions::new().read(true).share_mode(1)
+                    .custom_flags(0x02000000|0x00200000).open(p).map_err(io_error)?
+            };
+            let metadata=file.metadata().map_err(io_error)?;
+            if !safe_metadata(&metadata)||(i+1<chain.len()&&!metadata.is_dir())||(last&&!metadata.is_file()){
+                return Err(refused("Move requires a regular file with no symbolic-link or reparse-point ancestors"));
+            }
+            handles.push(file);
+            final_metadata=Some(metadata);
+        }
+        let metadata=final_metadata.ok_or_else(||refused("Invalid move source"))?;
+        let canonical=normalize(&fs::canonicalize(&path).map_err(io_error)?)?;
+        Ok(Pinned{handles,path:canonical,metadata})
+    }
+
+    // The final directory handle permits the rename/create operation. Its
+    // parent remains pinned read-only, so the directory itself cannot be
+    // swapped or moved outside the authorized workspace during the operation.
+    fn pin_parent(path:&Path)->Result<Pinned,String>{
+        let path=normalize(path)?;
+        let mut chain:Vec<&Path>=path.ancestors().filter(|p|p.has_root()).collect();
+        chain.reverse();
+        let mut handles=Vec::with_capacity(chain.len());
+        let mut final_metadata=None;
+        for (i,p) in chain.iter().enumerate(){
+            let share_mode=if i+1==chain.len(){7}else{1};
+            let file=OpenOptions::new().read(true).share_mode(share_mode)
+                .custom_flags(0x02000000|0x00200000).open(p).map_err(io_error)?;
+            let metadata=file.metadata().map_err(io_error)?;
+            if !safe_metadata(&metadata)||(i+1<chain.len()&&!metadata.is_dir()){
+                return Err(refused("Symbolic links, junctions, offline placeholders and special files are refused"));
+            }
+            handles.push(file);
+            final_metadata=Some(metadata);
+        }
+        let metadata=final_metadata.ok_or_else(||refused("Invalid destination parent"))?;
         let canonical=normalize(&fs::canonicalize(&path).map_err(io_error)?)?;
         Ok(Pinned{handles,path:canonical,metadata})
     }
@@ -146,7 +204,7 @@ pub fn scoped_path(root:&Path,raw:&str)->Result<PathBuf,String>{
 }
 fn parent(root:&Path,path:&Path)->Result<Pinned,String>{
     if path==root||!path.starts_with(root){return Err(refused("Workspace root cannot be changed"));}
-    let p=pin(path.parent().ok_or("Missing parent")?)?;
+    let p=pin_parent(path.parent().ok_or("Missing parent")?)?;
     if !p.metadata.is_dir()||!p.path.starts_with(root){return Err(refused("Unsafe destination parent"));}
     Ok(p)
 }
@@ -258,7 +316,8 @@ pub fn copy(root:&Path,src:&str,dst:&str,cancel:&AtomicBool)->Result<(u64,String
     one_link(src.file())?;
     let dst=scoped_path(root,dst)?;
     let p=parent(root,&dst)?;
-    let mut f=src.file();
+    let mut f=src.file().try_clone().map_err(io_error)?;
+    drop(src);
     publish(&p,&dst,&mut f,false,cancel)
 }
 pub fn write(root:&Path,dst:&str,content:&str,cancel:&AtomicBool)->Result<(u64,String),String>{
@@ -269,20 +328,22 @@ pub fn write(root:&Path,dst:&str,content:&str,cancel:&AtomicBool)->Result<(u64,S
 pub fn move_file(root:&Path,src:&str,dst:&str)->Result<(),String>{
     let src=scoped_path(root,src)?;
     let dst=scoped_path(root,dst)?;
-    let _src_parent=parent(root,&src).map_err(|e|format!("Move source parent: {e}"))?;
-    let _dst_parent=parent(root,&dst).map_err(|e|format!("Move destination parent: {e}"))?;
-    let f=OpenOptions::new().read(true).access_mode(0x80010000).share_mode(1)
-        .custom_flags(0x00200000).open(&src).map_err(|e|format!("Open source with DELETE access: {}",io_error(e)))?;
-    let m=f.metadata().map_err(|e|format!("Move source metadata: {}",io_error(e)))?;
-    if !safe_metadata(&m)||!m.is_file(){return Err(refused("Move requires a regular file"));}
-    one_link(&f)?;
+    let source=pin_for_move(&src)?;
+    if !source.metadata.is_file()||!source.path.starts_with(root){
+        return Err(refused("Move requires a regular file inside the authorized workspace"));
+    }
+    one_link(source.file())?;
     // Project manifests and live project locks must use the existing project
     // lifecycle tools, not generic file mutation.
-    let name=src.file_name().and_then(|n|n.to_str()).unwrap_or("").to_ascii_lowercase();
+    let name=source.path.file_name().and_then(|n|n.to_str()).unwrap_or("").to_ascii_lowercase();
     if matches!(name.as_str(),"concat.json"|"wolfcut.json"|".concat.lock"){
         return Err(refused("Use the project lifecycle tools for project manifests and locks"));
     }
-    rename_handle(&f,&dst,false)
+    // Keep the exact opened source file, but release its ancestor directory
+    // handles before opening the destination parent for mutation.
+    let file=source.into_file();
+    let _dst_parent=parent(root,&dst)?;
+    rename_handle(&file,&dst,false)
 }
 pub fn trash(root:&Path,src:&str)->Result<PathBuf,String>{
     let source=scoped_path(root,src)?;
