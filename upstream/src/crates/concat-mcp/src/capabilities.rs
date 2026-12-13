@@ -167,7 +167,8 @@ fn policy(name: &str) -> Option<Policy> {
         | "hyperframes_prepare_sources" | "hyperframes_catalog" | "hyperframes_add"
         | "hyperframes_compose" | "hyperframes_motion_assert" | "hyperframes_check"
         | "hyperframes_media" | "hyperframes_captions" | "hyperframes_render"
-        | "hyperframes_render_status" | "hyperframes_render_cancel" => policy!(
+        | "hyperframes_render_status" | "hyperframes_render_cancel"
+        | "hyperframes_preview_start" | "hyperframes_preview_status" | "hyperframes_preview_stop" => policy!(
             LIVE_HEADLESS, NO_BATCH, NO_TARGETS,
             "Project-scoped HyperFrames workspace operation; declared schemas govern file replacement, revision checks and render insertion. ChatGPT makes editorial decisions.",
             "hyperframes_quality_checks_and_scene_builder_preview_after_import",

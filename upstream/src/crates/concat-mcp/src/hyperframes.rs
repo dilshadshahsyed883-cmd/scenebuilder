@@ -40,7 +40,10 @@ mod captions;
 #[path = "hyperframes_media_audit.rs"]
 mod media_audit;
 
-pub(crate) fn shutdown() { render_jobs::shutdown(); }
+pub(crate) fn shutdown() {
+    render_jobs::shutdown();
+    render_jobs::preview_shutdown();
+}
 
 pub fn is_action(name: &str) -> bool {
     matches!(
@@ -60,6 +63,9 @@ pub fn is_action(name: &str) -> bool {
             | "hyperframes_render"
             | "hyperframes_render_status"
             | "hyperframes_render_cancel"
+            | "hyperframes_preview_start"
+            | "hyperframes_preview_status"
+            | "hyperframes_preview_stop"
     )
 }
 
@@ -196,6 +202,25 @@ pub fn schema(name: &str) -> Value {
             "type":"object","properties":{"path":path,"jobId":{"type":"string","minLength":1,"maxLength":128}},
             "required":["path","jobId"],"additionalProperties":false
         }),
+        "hyperframes_preview_start" => json!({
+            "type":"object",
+            "properties":{
+                "path":path,
+                "port":{"type":"integer","minimum":1024,"maximum":65535,"default":3002},
+                "open":{"type":"boolean","default":false,"description":"Open HyperFrames Studio in the default browser. Defaults to false."}
+            },
+            "required":["path"],
+            "additionalProperties":false
+        }),
+        "hyperframes_preview_status" | "hyperframes_preview_stop" => json!({
+            "type":"object",
+            "properties":{
+                "path":path,
+                "sessionId":{"type":"string","minLength":1,"maxLength":128}
+            },
+            "required":["path","sessionId"],
+            "additionalProperties":false
+        }),
         "hyperframes_render" => json!({
             "type":"object",
             "properties":{
@@ -250,6 +275,9 @@ pub fn run(
         },
         "hyperframes_render_status" => render_jobs::status(args),
         "hyperframes_render_cancel" => render_jobs::cancel(args),
+        "hyperframes_preview_start" => render_jobs::preview_start(args, backend),
+        "hyperframes_preview_status" => render_jobs::preview_status(args),
+        "hyperframes_preview_stop" => render_jobs::preview_stop(args),
         _ => Err(ApiError::invalid(format!("unknown HyperFrames action {name:?}"))),
     }
 }

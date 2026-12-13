@@ -202,6 +202,231 @@ pub(super) fn cancel(args: Value) -> Result<Value,ApiError> {
     status(args)
 }
 
+#[derive(Clone)]
+struct PreviewSession {
+    id: String,
+    path: PathBuf,
+    workspace: PathBuf,
+    port: u16,
+    started: Instant,
+    phase: String,
+    owned_by_mcp: bool,
+    studio_url: Option<String>,
+    server_url: Option<String>,
+    cli_result: Option<Value>,
+}
+
+fn previews() -> &'static Mutex<HashMap<String, PreviewSession>> {
+    static PREVIEWS: OnceLock<Mutex<HashMap<String, PreviewSession>>> = OnceLock::new();
+    PREVIEWS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn preview_session(args: &Value) -> Result<PreviewSession, ApiError> {
+    let id = string_arg(args, "sessionId")?;
+    let path = canonical_project(string_arg(args, "path")?)?;
+    let session = previews().lock()
+        .map_err(|_| failed("HyperFrames preview registry unavailable"))?
+        .get(id).cloned()
+        .ok_or_else(|| invalid("Unknown preview session; sessions belong to this MCP connection"))?;
+    if session.path != path {
+        return Err(refused("Preview session belongs to another Scene Builder project"));
+    }
+    Ok(session)
+}
+
+fn preview_urls(value: &Value) -> (Option<String>, Option<String>) {
+    let result = value.get("result").unwrap_or(value);
+    let studio = result.get("studioUrl").or_else(|| result.get("studioURL"))
+        .and_then(Value::as_str).map(str::to_owned);
+    let server = result.get("serverUrl").or_else(|| result.get("url"))
+        .and_then(Value::as_str).map(str::to_owned);
+    (studio, server)
+}
+
+pub(super) fn preview_start(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
+    let path = string_arg(&args, "path")?;
+    let requested_port = args.get("port").and_then(Value::as_u64).unwrap_or(3002);
+    if !(1024..=65535).contains(&requested_port) {
+        return Err(invalid("Preview port must be between 1024 and 65535"));
+    }
+    let open = args.get("open").and_then(Value::as_bool).unwrap_or(false);
+    let view = project_view(backend, path)?;
+    let root = canonical_project(path)?;
+    let workspace = ensure_workspace(&root, &view)?;
+
+    {
+        let registry = previews().lock()
+            .map_err(|_| failed("HyperFrames preview registry unavailable"))?;
+        if let Some(existing) = registry.values().find(|session| {
+            session.path == root && matches!(session.phase.as_str(), "starting" | "running")
+        }) {
+            return Ok(json!({
+                "ok":true,
+                "sessionId":existing.id,
+                "phase":existing.phase,
+                "alreadyManaged":true,
+                "ownedByMcp":existing.owned_by_mcp,
+                "port":existing.port,
+                "studioUrl":existing.studio_url,
+                "serverUrl":existing.server_url,
+                "elapsedSeconds":existing.started.elapsed().as_secs_f64(),
+                "cli":existing.cli_result
+            }));
+        }
+    }
+
+    let id = format!("hfp-{}", unique_token());
+    let session = PreviewSession {
+        id:id.clone(), path:root.clone(), workspace:workspace.clone(),
+        port:requested_port as u16, started:Instant::now(), phase:"starting".into(),
+        owned_by_mcp:false, studio_url:None, server_url:None, cli_result:None
+    };
+    {
+        let mut registry = previews().lock()
+            .map_err(|_| failed("HyperFrames preview registry unavailable"))?;
+        if registry.len() >= 16 {
+            registry.retain(|_, item| item.phase == "running");
+        }
+        if registry.len() >= 16 {
+            return Err(refused("HyperFrames preview session limit reached"));
+        }
+        registry.insert(id.clone(), session);
+    }
+
+    let mut command = vec![
+        "preview".to_owned(), "--background".to_owned(),
+        "--port".to_owned(), requested_port.to_string(),
+        "--json".to_owned()
+    ];
+    command.push(if open { "--open" } else { "--no-open" }.to_owned());
+    let output = run_cli_report(&command, &workspace, 120);
+    let cli = match output {
+        Ok(output) if output.success => parse_json_output(&output.stdout, "preview start")?,
+        Ok(output) => {
+            if let Ok(mut registry) = previews().lock() { registry.remove(&id); }
+            return Err(failed(format!(
+                "HyperFrames preview could not start: {}",
+                tail(if output.stderr.trim().is_empty() { &output.stdout } else { &output.stderr }, 2400)
+            )));
+        }
+        Err(error) => {
+            if let Ok(mut registry) = previews().lock() { registry.remove(&id); }
+            return Err(error);
+        }
+    };
+    if cli.get("ok").and_then(Value::as_bool) == Some(false) {
+        if let Ok(mut registry) = previews().lock() { registry.remove(&id); }
+        return Err(failed(format!("HyperFrames preview start was refused: {}", tail(&cli.to_string(), 2000))));
+    }
+    let result = cli.get("result").unwrap_or(&cli);
+    let state = result.get("state").and_then(Value::as_str).unwrap_or("");
+    let actual_port = result.get("port").and_then(Value::as_u64)
+        .filter(|port| (1..=65535).contains(port)).unwrap_or(requested_port) as u16;
+    let (studio_url, server_url) = preview_urls(&cli);
+    let owned_by_mcp = state.eq_ignore_ascii_case("started");
+    if let Ok(mut registry) = previews().lock() {
+        if let Some(session) = registry.get_mut(&id) {
+            session.port = actual_port;
+            session.phase = "running".into();
+            session.owned_by_mcp = owned_by_mcp;
+            session.studio_url = studio_url.clone();
+            session.server_url = server_url.clone();
+            session.cli_result = Some(cli.clone());
+        }
+    }
+    Ok(json!({
+        "ok":true,
+        "sessionId":id,
+        "phase":"running",
+        "project":root.to_string_lossy(),
+        "workspace":workspace.to_string_lossy(),
+        "port":actual_port,
+        "studioUrl":studio_url,
+        "serverUrl":server_url,
+        "browserOpened":result.get("browserOpened"),
+        "ownedByMcp":owned_by_mcp,
+        "hotReload":true,
+        "cli":cli,
+        "next":"Use hyperframes_preview_status to read the session and hyperframes_preview_stop to stop it."
+    }))
+}
+
+pub(super) fn preview_status(args: Value) -> Result<Value, ApiError> {
+    let session = preview_session(&args)?;
+    let command = cli_args(&["preview", "--status", "--json"]);
+    let output = run_cli_report(&command, &session.workspace, 30)?;
+    if !output.success {
+        if let Ok(mut registry) = previews().lock() {
+            if let Some(current) = registry.get_mut(&session.id) { current.phase = "stopped".into(); }
+        }
+        return Ok(json!({
+            "ok":false,"sessionId":session.id,"phase":"stopped",
+            "ownedByMcp":session.owned_by_mcp,
+            "diagnostic":tail(if output.stderr.trim().is_empty() { &output.stdout } else { &output.stderr }, 1800)
+        }));
+    }
+    let cli = parse_json_output(&output.stdout, "preview status")?;
+    let result = cli.get("result").unwrap_or(&cli);
+    let state = result.get("state").and_then(Value::as_str).unwrap_or("");
+    let is_running = cli.get("ok").and_then(Value::as_bool).unwrap_or(true)
+        && !matches!(state.to_ascii_lowercase().as_str(), "stopped" | "not-running" | "missing");
+    let (studio_url, server_url) = preview_urls(&cli);
+    if let Ok(mut registry) = previews().lock() {
+        if let Some(current) = registry.get_mut(&session.id) {
+            current.phase = if is_running { "running" } else { "stopped" }.into();
+            if studio_url.is_some() { current.studio_url = studio_url.clone(); }
+            if server_url.is_some() { current.server_url = server_url.clone(); }
+            current.cli_result = Some(cli.clone());
+        }
+    }
+    Ok(json!({
+        "ok":is_running,
+        "sessionId":session.id,
+        "phase":if is_running { "running" } else { "stopped" },
+        "project":session.path.to_string_lossy(),
+        "port":session.port,
+        "studioUrl":studio_url.or(session.studio_url),
+        "serverUrl":server_url.or(session.server_url),
+        "ownedByMcp":session.owned_by_mcp,
+        "elapsedSeconds":session.started.elapsed().as_secs_f64(),
+        "cli":cli
+    }))
+}
+
+pub(super) fn preview_stop(args: Value) -> Result<Value, ApiError> {
+    let session = preview_session(&args)?;
+    let command = cli_args(&["preview", "--stop", "--json"]);
+    let output = run_cli_report(&command, &session.workspace, 30)?;
+    let cli = if output.stdout.trim().is_empty() {
+        json!({"ok":output.success,"stderr":tail(&output.stderr,1800)})
+    } else {
+        parse_json_output(&output.stdout, "preview stop")?
+    };
+    if let Ok(mut registry) = previews().lock() { registry.remove(&session.id); }
+    Ok(json!({
+        "ok":output.success && cli.get("ok").and_then(Value::as_bool).unwrap_or(true),
+        "sessionId":session.id,
+        "phase":"stopped",
+        "project":session.path.to_string_lossy(),
+        "ownedByMcp":session.owned_by_mcp,
+        "cli":cli
+    }))
+}
+
+/// Only previews created by this MCP process are stopped automatically.
+/// A session merely attached to an existing CLI preview remains user-owned.
+pub(super) fn preview_shutdown() {
+    let sessions = match previews().lock() {
+        Ok(registry) => registry.values().filter(|session| session.owned_by_mcp && session.phase == "running")
+            .cloned().collect::<Vec<_>>(),
+        Err(_) => return,
+    };
+    for session in sessions {
+        let _ = run_cli_report(&cli_args(&["preview", "--stop", "--json"]), &session.workspace, 30);
+        if let Ok(mut registry) = previews().lock() { registry.remove(&session.id); }
+    }
+}
+
 pub(super) fn import(args: Value, backend: &mut dyn Backend) -> Result<Value,ApiError> {
     let (_,control) = job(&args)?;
     let (output,logs) = {
