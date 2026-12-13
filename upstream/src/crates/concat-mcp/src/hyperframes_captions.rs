@@ -210,6 +210,27 @@ fn ends_sentence(text: &str) -> bool {
     trimmed.ends_with('.') || trimmed.ends_with('!') || trimmed.ends_with('?')
 }
 
+fn push_caption_groups(
+    groups: &mut Vec<Vec<CaptionWord>>,
+    run: &mut Vec<CaptionWord>,
+    minimum: usize,
+    maximum: usize,
+) {
+    while run.len() > maximum {
+        let remainder = run.len() - maximum;
+        // Avoid leaving a tiny final group when the run can be balanced.
+        let take = if remainder > 0 && remainder < minimum {
+            run.len() - minimum
+        } else {
+            maximum
+        };
+        groups.push(run.drain(..take).collect());
+    }
+    if !run.is_empty() {
+        groups.push(std::mem::take(run));
+    }
+}
+
 fn group_words(
     words: &[CaptionWord],
     minimum: usize,
@@ -227,16 +248,17 @@ fn group_words(
     for word in words {
         if let Some(previous) = current.last() {
             let gap = (word.start - previous.end).max(0.0);
-            let pause_break = pause > 0.0 && gap >= pause && current.len() >= minimum;
-            if current.len() >= maximum || pause_break || ends_sentence(&previous.text) {
-                groups.push(std::mem::take(&mut current));
+            if pause > 0.0 && gap >= pause {
+                push_caption_groups(&mut groups, &mut current, minimum, maximum);
             }
         }
+        let sentence_end = ends_sentence(&word.text);
         current.push(word.clone());
+        if sentence_end {
+            push_caption_groups(&mut groups, &mut current, minimum, maximum);
+        }
     }
-    if !current.is_empty() {
-        groups.push(current);
-    }
+    push_caption_groups(&mut groups, &mut current, minimum, maximum);
     Ok(groups)
 }
 
@@ -468,6 +490,18 @@ mod tests {
         ];
         let groups = group_words(&words, 3, 6, 0.15).unwrap();
         assert_eq!(groups.iter().map(Vec::len).collect::<Vec<_>>(), vec![3, 4]);
+    }
+
+    #[test]
+    fn caption_groups_balance_the_final_remainder_without_crossing_maximum() {
+        let words = (0..7).map(|index| CaptionWord {
+            text: format!("word{index}"),
+            start: index as f64 * 0.21,
+            end: index as f64 * 0.21 + 0.18,
+        }).collect::<Vec<_>>();
+        let groups = group_words(&words, 3, 6, 0.15).unwrap();
+        assert_eq!(groups.iter().map(Vec::len).collect::<Vec<_>>(), vec![4, 3]);
+        assert!(groups.iter().all(|group| group.len() <= 6));
     }
 
     #[test]
