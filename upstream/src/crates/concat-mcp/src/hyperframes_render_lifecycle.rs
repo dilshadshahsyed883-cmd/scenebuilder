@@ -426,6 +426,40 @@ fn status(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
             }
         }
     }
+
+    let mut timeline_revision_current = None;
+    let mut timeline_revision_changed = false;
+    if matches!(raw_phase.as_str(), "ready" | "imported") {
+        match backend.call(Request::ProjectGet { path: path.to_owned() }) {
+            Ok(view) => {
+                let current = super::revision(&view["project"]);
+                timeline_revision_changed = current != meta.expected_revision;
+                timeline_revision_current = Some(current);
+            }
+            Err(error) => {
+                if raw_phase == "ready" {
+                    stale = true;
+                    if stale_reason.is_none() {
+                        stale_reason = Some(format!(
+                            "Could not verify the current timeline revision before import: {}",
+                            error.message
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if raw_phase == "ready" && timeline_revision_changed {
+        stale = true;
+        if stale_reason.is_none() {
+            stale_reason = Some(format!(
+                "Timeline revision changed after render start (pinned {}, current {}). Start a fresh render before importing.",
+                meta.expected_revision,
+                timeline_revision_current.as_deref().unwrap_or("unavailable")
+            ));
+        }
+    }
+
     let output_error = if matches!(raw_phase.as_str(), "ready" | "imported") {
         validate_job_output(&meta.project, job_id, &result)
             .err()
@@ -471,21 +505,22 @@ fn status(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     if let Some(reason) = stale_reason {
         result["staleReason"] = json!(reason);
     }
+    result["timelineRevisionChanged"] = json!(timeline_revision_changed);
+    if let Some(current) = timeline_revision_current {
+        result["timelineRevisionCurrent"] = json!(current);
+    }
+    result["timelineStale"] = json!(raw_phase == "ready" && timeline_revision_changed);
     result["canImport"] = json!(
-        effective_phase == "ready" && !stale && output_available && meta.receipt.is_none()
+        effective_phase == "ready"
+            && !stale
+            && !timeline_revision_changed
+            && output_available
+            && meta.receipt.is_none()
     );
     result["canRestartRender"] = json!(
         matches!(effective_phase, "failed" | "cancelled")
-            || (effective_phase == "ready" && !output_available)
+            || (effective_phase == "ready" && (!output_available || timeline_revision_changed))
     );
-
-    if matches!(effective_phase, "ready" | "imported") {
-        if let Ok(view) = backend.call(Request::ProjectGet { path: path.to_owned() }) {
-            let current_revision = super::revision(&view["project"]);
-            result["timelineRevisionCurrent"] = json!(current_revision);
-            result["timelineRevisionChanged"] = json!(current_revision != meta.expected_revision);
-        }
-    }
     remember_phase(job_id, effective_phase);
     Ok(result)
 }
@@ -552,6 +587,16 @@ fn import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
         return Err(ApiError::new(
             ErrorCode::Refused,
             format!("Render job is not ready to import (phase: {phase}). Failed or cancelled renders require a new start job."),
+        ));
+    }
+    if expected_revision != meta.expected_revision {
+        return Err(ApiError::new(
+            ErrorCode::Refused,
+            format!(
+                "Import expectedRevision must match the timeline revision pinned at render start (pinned {}, supplied {}). Start a fresh render after timeline edits.",
+                meta.expected_revision,
+                expected_revision
+            ),
         ));
     }
     if let Err(error) = validate_job_output(&meta.project, job_id, &raw_status) {
