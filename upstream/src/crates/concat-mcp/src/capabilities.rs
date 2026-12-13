@@ -170,6 +170,13 @@ fn policy(name: &str) -> Option<Policy> {
             "not_applicable",
             "not_applicable"
         ),
+        "hyperframes_media_probe" | "hyperframes_media_filmstrip" => policy!(
+            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            "Read-only metadata or sampled-frame inspection of a completed HyperFrames render owned by this MCP session; the GUI host revalidates the project-local path and job filename.",
+            "render_metadata_or_sampled_filmstrip",
+            "not_applicable",
+            "not_applicable"
+        ),
         "hyperframes_project" | "hyperframes_context" | "hyperframes_media_audit"
         | "hyperframes_prepare_sources" | "hyperframes_catalog" | "hyperframes_add"
         | "hyperframes_compose" | "hyperframes_motion_assert" | "hyperframes_check"
