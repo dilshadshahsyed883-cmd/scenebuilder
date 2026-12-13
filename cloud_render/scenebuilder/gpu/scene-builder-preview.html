@@ -40,9 +40,20 @@
         if (!runtime) throw new Error("HyperFrames composition frame is not available");
         if (runtime.__playerReady && typeof runtime.__playerReady.then === "function") await runtime.__playerReady;
         if (runtime.__renderReady && typeof runtime.__renderReady.then === "function") await runtime.__renderReady;
+        const timeline = runtime.__timelines && runtime.__timelines[requestedCompositionId];
+        if (timeline && typeof timeline.pause === "function" && typeof timeline.seek === "function") {
+          timeline.pause();
+          timeline.seek(time, false);
+          await new Promise(resolve => runtime.requestAnimationFrame(() => runtime.requestAnimationFrame(resolve)));
+          const actualTime = typeof timeline.time === "function" ? timeline.time() : NaN;
+          if (!Number.isFinite(actualTime) || Math.abs(actualTime - time) > 0.0001) {
+            throw new Error("HyperFrames GSAP timeline did not reach the requested source time");
+          }
+          return { compositionId: requestedCompositionId, timeSeconds: time, actualTime, seekMode: "direct-gsap" };
+        }
         runtime.postMessage({ source: "hf-parent", type: "control", action: "seek", time }, "*");
         await new Promise(resolve => runtime.requestAnimationFrame(() => runtime.requestAnimationFrame(resolve)));
-        return { compositionId: requestedCompositionId, timeSeconds: time };
+        return { compositionId: requestedCompositionId, timeSeconds: time, seekMode: "player-control" };
       };
     })();
   </script>
