@@ -421,6 +421,9 @@ def restore(archive: Path, destination: Path) -> dict:
                 source_files = hyperframes.get("files")
                 if not isinstance(source_files, list) or not 0 < len(source_files) <= MAX_HYPERFRAMES_FILES:
                     raise TransferError("Invalid HyperFrames source file list")
+                binding_count = hyperframes.get("binding_count", 0)
+                if type(binding_count) is not int or not 0 <= binding_count <= 5000:
+                    raise TransferError("Invalid HyperFrames binding count")
                 total_hyperframes = 0
                 for item in source_files:
                     if not isinstance(item, dict):
@@ -494,12 +497,20 @@ def restore(archive: Path, destination: Path) -> dict:
                     shutil.copyfileobj(reader, writer)
                 if target.stat().st_size != size or sha256(target) != digest:
                     raise TransferError("HyperFrames source checksum mismatch")
+            hyperframes_bindings = []
+            if hyperframes_members:
+                hyperframes_bindings = _validate_hyperframes_bindings(
+                    staging / "HyperFrames", {relative for relative, _, _ in hyperframes_members.values()}
+                )
+                if len(hyperframes_bindings) != binding_count:
+                    raise TransferError("HyperFrames binding count differs from its verified manifest")
             (staging / (project_name + ".original")).write_bytes(original)
             (staging / project_name).write_text(json.dumps(project, ensure_ascii=False, indent=2), encoding="utf-8")
         staging.rename(destination)
         return {
             "files": len(members), "references": len(refs),
             "hyperframes_files": len(hyperframes_members),
+            "hyperframes_bindings": len(hyperframes_bindings) if hyperframes_members else 0,
             "project": str(destination / project_name),
         }
     finally:
