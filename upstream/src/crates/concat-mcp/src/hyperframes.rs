@@ -1662,6 +1662,15 @@ fn record_composition_binding(
         {
             return Err(refused("HyperFrames overlay target track must be visible and unlocked"));
         }
+        let has_visual_clip = timeline.get("clips").and_then(Value::as_array).is_some_and(|clips| {
+            clips.iter().any(|clip| {
+                clip.get("trackId").and_then(Value::as_str) == Some(track_id)
+                    && matches!(clip.get("kind").and_then(Value::as_str), Some("video" | "image"))
+            })
+        });
+        if !has_visual_clip {
+            return Err(invalid("HyperFrames overlay target must contain a native video or image clip"));
+        }
     }
 
     let manifest_path = workspace.join("scene-builder-bindings.json");
