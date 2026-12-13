@@ -2,6 +2,7 @@
 //! Background capture/encoding only. Import remains on the calling MCP backend.
 use super::*;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, atomic::AtomicBool};
@@ -271,6 +272,55 @@ struct CaptureSession {
     last_time: f64,
     last_size: (u32, u32),
     last_transform: Value,
+    last_workspace_revision: u64,
+}
+
+/// Cheap, deterministic workspace revision for invalidating a live browser
+/// capture when any project-local source or dependency changes. It hashes
+/// paths, sizes and modification times without reading large media assets.
+fn workspace_revision(workspace: &Path) -> Result<u64, ApiError> {
+    let mut pending = vec![workspace.to_path_buf()];
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    while let Some(directory) = pending.pop() {
+        let mut entries = fs::read_dir(&directory)
+            .map_err(|error| failed(format!("Could not inspect HyperFrames preview dependencies: {error}")))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| failed(format!("Could not read HyperFrames preview dependency entry: {error}")))?;
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let file_type = entry.file_type()
+                .map_err(|error| failed(format!("Could not inspect HyperFrames preview dependency: {error}")))?;
+            if file_type.is_symlink() {
+                return Err(refused(format!(
+                    "Refusing to follow a symbolic link in the HyperFrames preview workspace: {}",
+                    entry.path().display()
+                )));
+            }
+            let name = entry.file_name();
+            if file_type.is_dir() {
+                let folded = name.to_string_lossy().to_ascii_lowercase();
+                if matches!(folded.as_str(), "node_modules" | ".git" | ".cache" | "cache"
+                    | "renders" | "render" | "tmp" | "temp" | "dist" | "build" | "output")
+                {
+                    continue;
+                }
+                pending.push(entry.path());
+            } else if file_type.is_file() {
+                let metadata = entry.metadata()
+                    .map_err(|error| failed(format!("Could not read HyperFrames preview dependency metadata: {error}")))?;
+                let relative = entry.path().strip_prefix(workspace)
+                    .map_err(|_| refused("HyperFrames preview dependency escaped its workspace"))?;
+                relative.to_string_lossy().hash(&mut hasher);
+                metadata.len().hash(&mut hasher);
+                let modified = metadata.modified().ok()
+                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                    .map(|time| time.as_nanos())
+                    .unwrap_or_default();
+                modified.hash(&mut hasher);
+            }
+        }
+    }
+    Ok(hasher.finish())
 }
 
 fn captures() -> &'static Mutex<HashMap<String, Arc<Mutex<CaptureSession>>>> {
@@ -409,6 +459,7 @@ fn ensure_capture_session(
     root: &Path,
     workspace: &Path,
     server_url: &str,
+    workspace_revision: u64,
 ) -> Result<Arc<Mutex<CaptureSession>>, ApiError> {
     let key = root.to_string_lossy().into_owned();
     if let Some(existing) = captures().lock()
@@ -472,6 +523,7 @@ fn ensure_capture_session(
     let session = Arc::new(Mutex::new(CaptureSession {
         child, stdin, responses, next_id: 1, last_frame: None,
         last_time: f64::NAN, last_size: (0, 0), last_transform: Value::Null,
+        last_workspace_revision: workspace_revision,
     }));
     captures().lock().map_err(|_| failed("HyperFrames capture registry unavailable"))?
         .insert(key, session.clone());
@@ -484,9 +536,42 @@ fn capture_frame(
     width: u32,
     height: u32,
     transform: &Value,
+    workspace_revision: u64,
 ) -> Result<Vec<u8>, ApiError> {
     use base64::Engine;
     let mut capture = session.lock().map_err(|_| failed("HyperFrames capture session unavailable"))?;
+    if capture.last_workspace_revision != workspace_revision {
+        let id = capture.next_id;
+        capture.next_id = capture.next_id.saturating_add(1);
+        writeln!(capture.stdin, "{}", json!({"cmd":"reload","id":id}))
+            .map_err(|error| failed(format!("Could not reload edited HyperFrames preview: {error}")))?;
+        capture.stdin.flush()
+            .map_err(|error| failed(format!("Could not flush HyperFrames preview reload: {error}")))?;
+        let deadline = Instant::now() + Duration::from_secs(45);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(failed("Edited HyperFrames preview did not reload within 45 seconds"));
+            }
+            let line = capture.responses.recv_timeout(remaining)
+                .map_err(|error| failed(format!("Could not complete HyperFrames preview reload: {error}")))?;
+            let response: Value = serde_json::from_str(&line)
+                .map_err(|error| failed(format!("Invalid HyperFrames preview reload response: {error}")))?;
+            if response.get("id").and_then(Value::as_u64) != Some(id) {
+                continue;
+            }
+            if response.get("ok").and_then(Value::as_bool) != Some(true) {
+                return Err(failed(response.get("error").and_then(Value::as_str)
+                    .unwrap_or("HyperFrames preview reload failed")));
+            }
+            capture.last_workspace_revision = workspace_revision;
+            capture.last_frame = None;
+            capture.last_time = f64::NAN;
+            capture.last_size = (0, 0);
+            capture.last_transform = Value::Null;
+            break;
+        }
+    }
     if capture.last_size == (width, height)
         && (capture.last_time - time).abs() < 0.0005
         && capture.last_transform == *transform
@@ -580,8 +665,9 @@ pub(super) fn preview_frame(
     }
     let preview = ensure_preview_server(&root, &workspace)?;
     let server_url = preview.server_url.unwrap_or_else(|| format!("http://127.0.0.1:{}", preview.port));
-    let capture = ensure_capture_session(&root, &workspace, &server_url)?;
-    capture_frame(&capture, time, width, height, &transform)
+    let workspace_revision = workspace_revision(&workspace)?;
+    let capture = ensure_capture_session(&root, &workspace, &server_url, workspace_revision)?;
+    capture_frame(&capture, time, width, height, &transform, workspace_revision)
 }
 
 fn preview_session(args: &Value) -> Result<PreviewSession, ApiError> {
