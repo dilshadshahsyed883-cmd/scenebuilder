@@ -206,7 +206,9 @@ fn preview_and_export(fixture: &Fixture) -> Option<(Frame, Frame)> {
         treatments: Vec::new(),
         transitions: vec![fixture.transition.clone()],
         surface_ids: fixture.surface_ids.clone(),
+        external_sources: HashMap::new(),
         frame_duration,
+        temporal_frame: None,
     };
     let preview = sources
         .try_composite(&mut compositor)

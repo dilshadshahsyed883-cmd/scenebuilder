@@ -604,8 +604,35 @@ impl Studio {
         self.session.save(None).expect("saves the project");
         let reopened = Session::open(self.session.path(), self.session.settings())
             .unwrap_or_else(|error| panic!("{label}: the saved project does not reopen: {error}"));
+        let expected = self.session.flattened_clips();
+        let actual = reopened.flattened_clips();
+        if expected != actual {
+            let first_difference = expected.iter().zip(&actual).position(|(left, right)| left != right);
+            eprintln!(
+                "{label}: flattened round-trip mismatch; expected {} clips, reopened {} clips, first differing index {:?}",
+                expected.len(), actual.len(), first_difference
+            );
+            if let Some(index) = first_difference {
+                let left = &expected[index];
+                let right = &actual[index];
+                eprintln!(
+                    "{label}: before path={:?}, mask_dir={:?}, motion_dir={:?}, start={}, duration={}, source_start={}, track={}, speed={}, media_dimensions={:?}x{:?}, media_duration={:?}, has_audio={:?}, animation_keys={}, effects={}, transition={}, mask={}, stabilize={}",
+                    left.path, left.mask_dir, left.motion_dir, left.start, left.duration,
+                    left.source_start, left.track, left.speed, left.media_width, left.media_height,
+                    left.media_duration, left.has_audio, left.animation.len(), left.effects.len(),
+                    left.transition.is_some(), left.mask.is_some(), left.stabilize.is_some()
+                );
+                eprintln!(
+                    "{label}: after  path={:?}, mask_dir={:?}, motion_dir={:?}, start={}, duration={}, source_start={}, track={}, speed={}, media_dimensions={:?}x{:?}, media_duration={:?}, has_audio={:?}, animation_keys={}, effects={}, transition={}, mask={}, stabilize={}",
+                    right.path, right.mask_dir, right.motion_dir, right.start, right.duration,
+                    right.source_start, right.track, right.speed, right.media_width, right.media_height,
+                    right.media_duration, right.has_audio, right.animation.len(), right.effects.len(),
+                    right.transition.is_some(), right.mask.is_some(), right.stabilize.is_some()
+                );
+            }
+        }
         assert!(
-            reopened.flattened_clips() == self.session.flattened_clips(),
+            actual == expected,
             "{label}: the project flattens differently after a save and reopen"
         );
 

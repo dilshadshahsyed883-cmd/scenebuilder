@@ -754,7 +754,7 @@ fn resolve_cli() -> Result<CliCommand, ApiError> {
                 Err(error) => stale_paths.push(format!("{}: {}", path.display(), error.message)),
             }
         }
-        for path in find_all_in_path(&["hyperframes.exe"]) {
+        if let Some(path) = find_all_in_path(&["hyperframes.exe"]).into_iter().next() {
             return Ok(direct_cli(path, "PATH"));
         }
         for path in windows_hyperframes_candidates().into_iter().filter(|path| path.is_file()) {
@@ -3317,31 +3317,35 @@ mod tests {
     #[test]
     fn fresh_workspace_removes_starter_title_and_adds_transparent_root_once() {
         let temp = tempdir().unwrap();
-        let index = temp.path().join("index.html");
+        let workspace = temp.path().join(WORKSPACE_NAME);
+        fs::create_dir(&workspace).unwrap();
+        let index = workspace.join("index.html");
         fs::write(&index, r#"<!doctype html><html><head></head><body>
             <div id="root"><h1 id="title">Starter</h1><h1 id="authored">Keep me</h1></div>
         </body></html>"#).unwrap();
 
-        prepare_fresh_workspace(temp.path(), true).unwrap();
+        prepare_fresh_workspace(&workspace, true).unwrap();
         let prepared = fs::read_to_string(&index).unwrap();
         assert!(!prepared.contains("Starter"));
         assert!(prepared.contains(r#"<h1 id="authored">Keep me</h1>"#));
         assert!(prepared.contains("background:transparent!important"));
         assert_eq!(prepared.matches("scene-builder-hyperframes-overlay-root").count(), 1);
 
-        prepare_fresh_workspace(temp.path(), true).unwrap();
+        prepare_fresh_workspace(&workspace, true).unwrap();
         assert_eq!(fs::read_to_string(&index).unwrap(), prepared);
     }
 
     #[test]
     fn reopening_existing_workspace_preserves_authored_title() {
         let temp = tempdir().unwrap();
-        let index = temp.path().join("index.html");
+        let workspace = temp.path().join(WORKSPACE_NAME);
+        fs::create_dir(&workspace).unwrap();
+        let index = workspace.join("index.html");
         fs::write(&index, r#"<!doctype html><html><head></head><body>
             <div id="root"><h1 id="title">Authored title</h1></div>
         </body></html>"#).unwrap();
 
-        sync_root_settings(temp.path(), &json!({})).unwrap();
+        sync_root_settings(&workspace, &json!({})).unwrap();
         let reopened = fs::read_to_string(&index).unwrap();
         assert!(reopened.contains("Authored title"));
         assert!(!reopened.contains("scene-builder-hyperframes-overlay-root"));

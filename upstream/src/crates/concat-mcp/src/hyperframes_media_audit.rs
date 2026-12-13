@@ -274,7 +274,17 @@ mod tests {
 
     #[test]
     fn audit_can_exclude_unused_assets_and_reports_truncation() {
-        let result = asset_audit(&sample_media(), &sample_clips(), 1920, 1080, false, 1);
+        let mut media = sample_media();
+        media.push(json!({
+            "id":"m5","name":"Second used source","path":"C:\\Footage\\second.mp4",
+            "kind":"video","width":1920,"height":1080,"duration":10.0
+        }));
+        let mut clips = sample_clips();
+        clips.push(json!({
+            "id":"c3","mediaId":"m5","trackId":"V1","start":40.0,
+            "duration":3.0,"sourceStart":0.0,"speed":1.0
+        }));
+        let result = asset_audit(&media, &clips, 1920, 1080, false, 1);
         assert_eq!(result["assets"].as_array().unwrap().len(), 1);
         assert_eq!(result["truncated"], true);
         assert_eq!(result["includeUnused"], false);

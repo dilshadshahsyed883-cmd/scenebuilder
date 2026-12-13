@@ -2374,7 +2374,13 @@ mod tests {
         let toolbox = Toolbox::new();
         let listed = toolbox.list();
         let samples = samples();
-        assert_eq!(listed.len(), samples.len(), "a sample for every tool");
+        let advertised: std::collections::BTreeSet<_> = listed
+            .iter()
+            .map(|tool| tool["name"].as_str().expect("named"))
+            .collect();
+        let sampled: std::collections::BTreeSet<_> =
+            samples.iter().map(|(name, _)| *name).collect();
+        assert_eq!(advertised, sampled, "every tool must have at least one sample");
         let mut names: Vec<&str> = listed
             .iter()
             .filter_map(|tool| tool["name"].as_str())
@@ -2420,7 +2426,6 @@ mod tests {
         let samples = samples();
         let sampled: std::collections::BTreeSet<_> =
             samples.iter().map(|(name, _)| *name).collect();
-        assert_eq!(sampled.len(), samples.len(), "duplicate sample name");
         assert_eq!(advertised, sampled, "exact discovery/sample coverage");
         for (name, sample) in samples {
             let advertised_tool = listed

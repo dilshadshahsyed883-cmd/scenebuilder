@@ -650,7 +650,8 @@ mod tests {
         let outgoing = ExportClip::blank(ClipKind::Image, 0.0, 2.0, 0);
         let mut incoming = ExportClip::blank(ClipKind::Image, 2.0, 2.0, 0);
         incoming.transition = Some(crate::TransitionSpec {
-            kind: "zoom".into(), duration: 0.4, params: BTreeMap::new(),
+            kind: "zoom".into(), duration: 0.4, timing: Default::default(),
+            params: BTreeMap::new(),
         });
         let originals = [outgoing, incoming];
         let first = cues(&originals, 30, 1, &project.0);
