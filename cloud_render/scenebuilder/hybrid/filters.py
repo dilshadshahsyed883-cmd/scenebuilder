@@ -569,7 +569,7 @@ def _cinematic_effect_kernel():
 
 
 def _apply_glow(pixels, amount):
-    """Quarter-resolution Gaussian bloom and screen blend, entirely on CUDA."""
+    """Quarter-resolution premultiplied Gaussian bloom and screen blend on CUDA."""
     import cupy as cp
     from cupyx.scipy.ndimage import gaussian_filter, zoom
 
@@ -582,13 +582,27 @@ def _apply_glow(pixels, amount):
                               mode="nearest", truncate=3.0)
     enlarged = zoom(blurred, (4.0, 4.0, 1.0), order=1,
                     mode="nearest", prefilter=False)[:height, :width]
-    coverage = cp.clip(enlarged[..., 3:4], 0.0, 1.0)
-    bloom = enlarged[..., :3] / cp.maximum(coverage, 1e-6)
+    # The native WGSL pass screens the blurred premultiplied RGB directly.
+    bloom = cp.clip(enlarged[..., :3], 0.0, 1.0)
     base = source[..., :3]
     bounded = cp.minimum(base, 1.0)
-    screen = 1.0 - (1.0 - bounded) * (1.0 - cp.clip(bloom, 0.0, 1.0)) + (base - bounded)
+    screen = 1.0 - (1.0 - bounded) * (1.0 - bloom) + (base - bounded)
     result = cp.empty_like(source)
     result[..., :3] = base + (screen - base) * (amount / 100.0)
+    result[..., 3] = source[..., 3]
+    return result
+
+
+def _apply_sharpen(pixels, amount):
+    """Five-by-five Gaussian unsharp mask, matching the native package on CUDA."""
+    import cupy as cp
+    from cupyx.scipy.ndimage import gaussian_filter
+
+    source = cp.ascontiguousarray(rgba(pixels))
+    blurred = gaussian_filter(source[..., :3], sigma=(1.0, 1.0, 0.0),
+                              mode="nearest", truncate=2.0)
+    result = cp.empty_like(source)
+    result[..., :3] = source[..., :3] + (source[..., :3] - blurred) * amount
     result[..., 3] = source[..., 3]
     return result
 
@@ -603,7 +617,7 @@ def apply_cinematic_effect(pixels, ident: str, amount: float, frame: int = 0):
     if type(frame) is not int or frame < 0:
         raise ValueError("Cinematic effect frame must be a non-negative integer")
     if ident == "concat.sharpen":
-        return apply(pixels, FilterSettings(sharpen=float(amount)))
+        return _apply_sharpen(pixels, float(amount))
     if ident == "concat.glow":
         return _apply_glow(pixels, float(amount))
     import cupy as cp
