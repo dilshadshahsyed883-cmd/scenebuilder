@@ -62,6 +62,11 @@ jobs:
           docker run -d --name concat-release-smoke -p 127.0.0.1:18080:8080 -e RENDERER_API_TOKEN="$SMOKE_TOKEN" "$image"
           trap 'docker logs concat-release-smoke --tail 30 >&2 || true; docker rm -f concat-release-smoke >/dev/null 2>&1 || true' EXIT
           python3 tools/verify_container_entrypoint.py
+          # Stop the smoke container before removing the local tag for the
+          # independent GHCR pull-back verification below.
+          docker logs concat-release-smoke --tail 30 >&2 || true
+          docker rm -f concat-release-smoke >/dev/null
+          trap - EXIT
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push "$image"
           reference="$(docker inspect --format '{{index .RepoDigests 0}}' "$image")"
