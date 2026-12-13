@@ -329,6 +329,8 @@ pub fn run(
         },
         "hyperframes_render_status" => render_jobs::status(args),
         "hyperframes_render_cancel" => render_jobs::cancel(args),
+        "hyperframes_media_probe" => render_jobs::media_probe(args, backend),
+        "hyperframes_media_filmstrip" => render_jobs::media_filmstrip(args, backend),
         "hyperframes_preview_start" => render_jobs::preview_start(args, backend),
         "hyperframes_preview_status" => render_jobs::preview_status(args),
         "hyperframes_preview_stop" => render_jobs::preview_stop(args),
