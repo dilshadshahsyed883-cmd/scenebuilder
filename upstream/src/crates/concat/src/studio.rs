@@ -2726,11 +2726,11 @@ fn expand_hyperframes_timeline_clips(
             layer.has_audio = Some(false);
             layer.muted = true;
             layer.volume = 0.0;
+            // Keep the workspace layer's authored transform/opacity keys and
+            // effect ramps. Each expanded composition resolves them over its
+            // own manifest-defined interval, preserving native easing and fades.
             layer.speed_curve.clear();
-            layer.animation.clear();
             layer.transition = None;
-            layer.fade_in = 0.0;
-            layer.fade_out = 0.0;
             layer.video_fade_in = 0.0;
             layer.hold = false;
             expanded.push(layer);
