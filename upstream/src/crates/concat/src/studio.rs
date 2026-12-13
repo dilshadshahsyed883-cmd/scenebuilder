@@ -3204,10 +3204,15 @@ impl Studio {
     /// Execute only against the currently open project, on the GUI thread.
     /// Never adopt or reopen a second session for the same folder.
     pub(crate) fn live_request(&mut self, request: concat_api::Request) -> Result<concat_api::Reply, concat_api::ApiError> {
-        self.live_request_prepared(request, None)
+        self.live_request_prepared(request, None, None)
     }
 
-    pub(crate) fn live_request_prepared(&mut self, request: concat_api::Request, prepared: Option<concat_host::session::PreparedSpeechDucking>) -> Result<concat_api::Reply, concat_api::ApiError> {
+    pub(crate) fn live_request_prepared(
+        &mut self,
+        request: concat_api::Request,
+        prepared: Option<concat_host::session::PreparedSpeechDucking>,
+        prepared_hyperframes: Option<Command>,
+    ) -> Result<concat_api::Reply, concat_api::ApiError> {
         use concat_api::{ApiError, ErrorCode, Reply, Request};
         if matches!(&request, Request::ProjectList) {
             let Some(session) = self.session.as_ref() else {
@@ -3350,19 +3355,11 @@ impl Studio {
         let refusal = |error: String| ApiError::new(ErrorCode::Refused, error);
         let result = match request {
             Request::LiveBulk { spec, .. } => self.live_production(spec),
-            Request::HyperFramesImport { file, .. } => {
-                let source_path = Path::new(&file).canonicalize()
-                    .map_err(|error| refusal(format!("Could not resolve the HyperFrames render: {error}")))?;
-                let source_text = source_path.to_str()
-                    .ok_or_else(|| ApiError::invalid("HyperFrames render path is not valid Unicode"))?;
-                let source = concat_host::media::probe(source_text).map_err(refusal)?;
-                if source.kind != model::MediaKind::Video {
-                    return Err(refusal("HyperFrames import accepts only the verified video output of its render job.".into()));
-                }
-                let item = source.to_new_media();
-                let digest = concat_host::media::sha256_file(&source_path).map_err(refusal)?;
-                let provenance = concat_host::media::make_provenance(&source_path, &digest, None).map_err(refusal)?;
-                self.apply_result(Command::AddMediaWithProvenance { item, provenance })
+            Request::HyperFramesImport { .. } => {
+                let command = prepared_hyperframes.ok_or_else(|| ApiError::failed(
+                    "The verified HyperFrames media command was not prepared"
+                ))?;
+                self.apply_result(command)
                     .map(|view| Reply::View(Box::new(view))).map_err(refusal)
             }
             Request::MediaImport { file, copy_to_project, provenance, .. } => {

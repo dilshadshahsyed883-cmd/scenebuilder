@@ -614,6 +614,7 @@ pub(crate) fn live_request(
     }
     let epoch = project_epoch();
     let mut prepared_speech = None;
+    let mut prepared_hyperframes = None;
     let mut pending_media_import = PendingLiveMediaImport::default();
     // Probing and copying can take seconds; both belong on this API worker,
     // not the GUI thread. The eventual add is still a normal GUI edit command.
@@ -699,6 +700,10 @@ pub(crate) fn live_request(
             if summary.kind != concat_project::model::MediaKind::Video {
                 return Err(ApiError::new(ErrorCode::Refused, "HyperFrames job output is not a video render"));
             }
+            let item = summary.to_new_media();
+            let digest = concat_host::media::sha256_file(&canonical).map_err(ApiError::failed)?;
+            let provenance = concat_host::media::make_provenance(&canonical, &digest, None).map_err(ApiError::failed)?;
+            prepared_hyperframes = Some(concat_project::Command::AddMediaWithProvenance { item, provenance });
             Request::HyperFramesImport {
                 path,
                 file: canonical.to_string_lossy().into_owned(),
@@ -782,8 +787,8 @@ pub(crate) fn live_request(
                 let inspection = matches!(&request, Request::LiveInspect { .. } | Request::PreviewFrame { .. } |
                     Request::PreviewFramesStart { .. } | Request::PreviewFramesStatus { .. } |
                     Request::PreviewFramesCancel { .. } | Request::PreviewFramesResume { .. });
-                let result = if prepared_speech.is_some() {
-                    studio.live_request_prepared(request, prepared_speech)
+                let result = if prepared_speech.is_some() || prepared_hyperframes.is_some() {
+                    studio.live_request_prepared(request, prepared_speech, prepared_hyperframes)
                 } else { studio.live_request(request) };
                 if result.is_ok() && !inspection {
                     studio.refresh_art();

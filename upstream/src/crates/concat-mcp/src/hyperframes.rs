@@ -262,6 +262,7 @@ struct CliOutput {
 struct CliCommand {
     program: PathBuf,
     prefix: Vec<String>,
+    source: &'static str,
 }
 
 fn invalid(message: impl Into<String>) -> ApiError {
@@ -307,6 +308,47 @@ fn find_in_path(names: &[&str]) -> Option<PathBuf> {
     None
 }
 
+fn windows_node_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    for key in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(root) = env::var_os(key) {
+            candidates.push(PathBuf::from(root).join("nodejs").join("node.exe"));
+        }
+    }
+    if let Some(root) = env::var_os("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(root).join("Programs").join("nodejs").join("node.exe"));
+    }
+    if let Some(root) = env::var_os("USERPROFILE") {
+        candidates.push(PathBuf::from(root).join("scoop").join("apps").join("nodejs").join("current").join("node.exe"));
+    }
+    candidates
+}
+
+fn windows_hyperframes_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(root) = env::var_os("APPDATA") {
+        let npm = PathBuf::from(root).join("npm");
+        candidates.push(npm.join("hyperframes.cmd"));
+        candidates.push(npm.join("hyperframes.bat"));
+        candidates.push(npm.join("hyperframes.exe"));
+        candidates.push(npm.join("node_modules").join("hyperframes").join("bin").join("hyperframes.mjs"));
+    }
+    for key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+        if let Some(root) = env::var_os(key) {
+            let nodejs = if key == "LOCALAPPDATA" {
+                PathBuf::from(root).join("Programs").join("nodejs")
+            } else {
+                PathBuf::from(root).join("nodejs")
+            };
+            candidates.push(nodejs.join("hyperframes.cmd"));
+            candidates.push(nodejs.join("hyperframes.bat"));
+            candidates.push(nodejs.join("hyperframes.exe"));
+            candidates.push(nodejs.join("node_modules").join("hyperframes").join("bin").join("hyperframes.mjs"));
+        }
+    }
+    candidates
+}
+
 fn node_executable() -> Option<PathBuf> {
     if let Some(configured) = env::var_os("SCENEBUILDER_NODE") {
         let path = PathBuf::from(configured);
@@ -316,6 +358,7 @@ fn node_executable() -> Option<PathBuf> {
     }
     if cfg!(windows) {
         find_in_path(&["node.exe", "node"])
+            .or_else(|| windows_node_candidates().into_iter().find(|path| path.is_file()))
     } else {
         find_in_path(&["node"])
     }
@@ -349,7 +392,7 @@ fn require_supported_node(node: &Path) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn cli_from_mjs(script: PathBuf) -> Result<CliCommand, ApiError> {
+fn cli_from_mjs(script: PathBuf, source: &'static str) -> Result<CliCommand, ApiError> {
     if !script.is_file() {
         return Err(refused(format!(
             "HyperFrames entrypoint does not exist: {}",
@@ -357,21 +400,28 @@ fn cli_from_mjs(script: PathBuf) -> Result<CliCommand, ApiError> {
         )));
     }
     let node = node_executable().ok_or_else(|| {
-        refused("Node.js 22.19 or newer is required. Install Node.js, then install HyperFrames with npm install -g hyperframes.")
+        refused(format!(
+            "HyperFrames entrypoint exists at {} but Node.js 22.19+ was not found in PATH or standard Windows install locations. Set SCENEBUILDER_NODE to node.exe or repair the Node.js installation.",
+            script.display()
+        ))
     })?;
     require_supported_node(&node)?;
     Ok(CliCommand {
         program: node,
         prefix: vec![script.to_string_lossy().into_owned()],
+        source,
     })
 }
 
-fn cli_from_windows_shim(shim: &Path) -> Result<CliCommand, ApiError> {
+fn cli_from_windows_shim(shim: &Path, source: &'static str) -> Result<CliCommand, ApiError> {
     let text = fs::read_to_string(shim)
         .map_err(|error|refused(format!("Could not read HyperFrames Windows shim {}: {error}",shim.display())))?;
     let normalized = text.replace('/', "\\");
     if !normalized.to_ascii_lowercase().contains("node_modules\\hyperframes\\bin\\hyperframes.mjs") {
-        return Err(refused("The HyperFrames Windows shim does not point to the expected node_modules/hyperframes/bin/hyperframes.mjs entrypoint"));
+        return Err(refused(format!(
+            "Found a HyperFrames npm shim at {}, but it points to an unexpected entrypoint. The PATH entry may be stale; reinstall HyperFrames with npm install -g hyperframes or set SCENEBUILDER_HYPERFRAMES to the current shim.",
+            shim.display()
+        )));
     }
     let parent = shim.parent()
         .ok_or_else(||refused("The HyperFrames Windows shim has no parent folder"))?;
@@ -385,13 +435,20 @@ fn cli_from_windows_shim(shim: &Path) -> Result<CliCommand, ApiError> {
         parent.join("..").join("hyperframes").join("bin").join("hyperframes.mjs"),
     ];
     let script = candidates.into_iter().find(|candidate|candidate.is_file())
-        .ok_or_else(||refused("Could not locate HyperFrames' node_modules/hyperframes/bin/hyperframes.mjs entrypoint next to the Windows shim"))?;
+        .ok_or_else(||refused(format!(
+            "HyperFrames shim {} was found, but its node_modules/hyperframes/bin/hyperframes.mjs target is missing. This is a stale npm shim; reinstall with npm install -g hyperframes.",
+            shim.display()
+        )))?;
     let node = node_executable()
-        .ok_or_else(||refused("Node.js 22.19 or newer is required. Install Node.js, then install HyperFrames with npm install -g hyperframes."))?;
+        .ok_or_else(||refused(format!(
+            "HyperFrames shim {} was found, but Node.js 22.19+ was not found in PATH or standard install locations. Set SCENEBUILDER_NODE to node.exe.",
+            shim.display()
+        )))?;
     require_supported_node(&node)?;
     Ok(CliCommand {
         program: node,
         prefix: vec![script.to_string_lossy().into_owned()],
+        source,
     })
 }
 
@@ -399,18 +456,15 @@ fn resolve_cli() -> Result<CliCommand, ApiError> {
     if let Some(configured) = env::var_os("SCENEBUILDER_HYPERFRAMES") {
         let path = PathBuf::from(configured);
         if path.extension().and_then(|ext|ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("mjs") || ext.eq_ignore_ascii_case("js")) {
-            return cli_from_mjs(path);
+            return cli_from_mjs(path, "SCENEBUILDER_HYPERFRAMES");
         }
         if cfg!(windows)
             && path.extension().and_then(|ext|ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
         {
-            return cli_from_windows_shim(&path);
+            return cli_from_windows_shim(&path, "SCENEBUILDER_HYPERFRAMES");
         }
         if path.is_file() {
-            return Ok(CliCommand {
-                program: path,
-                prefix: Vec::new(),
-            });
+            return Ok(CliCommand { program: path, prefix: Vec::new(), source: "SCENEBUILDER_HYPERFRAMES" });
         }
         return Err(refused(format!(
             "SCENEBUILDER_HYPERFRAMES does not exist: {}",
@@ -419,14 +473,41 @@ fn resolve_cli() -> Result<CliCommand, ApiError> {
     }
 
     if cfg!(windows) {
+        let mut stale_path = None;
         if let Some(path) = find_in_path(&["hyperframes.cmd", "hyperframes.bat"]) {
-            return cli_from_windows_shim(&path);
+            match cli_from_windows_shim(&path, "PATH") {
+                Ok(cli) => return Ok(cli),
+                Err(error) => stale_path = Some(error.message),
+            }
         }
         if let Some(path) = find_in_path(&["hyperframes.exe"]) {
-            return Ok(CliCommand { program: path, prefix: Vec::new() });
+            return Ok(CliCommand { program: path, prefix: Vec::new(), source: "PATH" });
         }
-    } else if let Some(path) = find_in_path(&["hyperframes"]) {
-        return Ok(CliCommand { program: path, prefix: Vec::new() });
+        if let Some(path) = windows_hyperframes_candidates().into_iter().find(|path| path.is_file()) {
+            let source = "Windows npm global install";
+            let extension = path.extension().and_then(|value| value.to_str()).unwrap_or("");
+            let resolved = if extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat") {
+                cli_from_windows_shim(&path, source)
+            } else if extension.eq_ignore_ascii_case("mjs") || extension.eq_ignore_ascii_case("js") {
+                cli_from_mjs(path, source)
+            } else {
+                Ok(CliCommand { program: path, prefix: Vec::new(), source })
+            };
+            match resolved {
+                Ok(cli) => return Ok(cli),
+                Err(error) => stale_path = Some(error.message),
+            }
+        }
+        let node = node_executable().map(|path| path.display().to_string())
+            .unwrap_or_else(|| "not found".to_owned());
+        let detail = stale_path.map(|message| format!(" Detected but unusable installation: {message}")).unwrap_or_default();
+        return Err(refused(format!(
+            "HyperFrames CLI could not be resolved. Node.js: {node}. Searched PATH, %APPDATA%\\npm and standard Node.js install folders. Install with npm install -g hyperframes, add %APPDATA%\\npm to PATH, or set SCENEBUILDER_HYPERFRAMES explicitly.{detail}"
+        )));
+    }
+
+    if let Some(path) = find_in_path(&["hyperframes"]) {
+        return Ok(CliCommand { program: path, prefix: Vec::new(), source: "PATH" });
     }
 
     Err(refused(
@@ -476,7 +557,10 @@ fn run_cli_controlled(arguments: &[String], cwd: &Path, timeout_seconds: u64,
     { use std::os::unix::process::CommandExt; command.process_group(0); }
     let mut child = command
         .spawn()
-        .map_err(|error| refused(format!("Could not start HyperFrames CLI: {error}")))?;
+        .map_err(|error| refused(format!(
+            "Could not start HyperFrames executable {} (resolved from {}): {error}",
+            cli.program.display(), cli.source
+        )))?;
     let deadline = Instant::now() + Duration::from_secs(timeout_seconds.max(1));
     let status = loop {
         if let Some(control) = control {
