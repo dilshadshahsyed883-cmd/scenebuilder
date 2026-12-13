@@ -2391,10 +2391,17 @@ fn render_scene(args: &Value, view: &Value, workspace: &Path,
     let result = run_cli_controlled(&arguments,workspace,7200,true,control);
     match result {
         Ok(logs) => {
-            if !output.is_file() || fs::metadata(&output).map(|m|m.len()).unwrap_or(0) == 0 {
-                return Err(failed("HyperFrames produced no non-empty render"));
+            if !output.is_file() || fs::metadata(&output).map(|metadata| metadata.len()).unwrap_or(0) == 0 {
+                let _ = fs::remove_file(&output);
+                return Err(failed("HyperFrames produced no non-empty render; the incomplete output was removed"));
             }
-            let output = checked_workspace_file(&output.to_string_lossy(),workspace)?;
+            let output = match checked_workspace_file(&output.to_string_lossy(),workspace) {
+                Ok(output) => output,
+                Err(error) => {
+                    let _ = fs::remove_file(&output);
+                    return Err(error);
+                }
+            };
             if let Err(error) = validate_output_signal(&output,view,args) {
                 let _ = fs::remove_file(&output);
                 return Err(error);
