@@ -411,8 +411,9 @@ impl MonitorPane {
                                 // full-HD viewport; resize its straight-alpha RGBA PNG
                                 // below to the monitor's selected quality tier.
                                 let frame_rate = settings.rate_num as f64 / settings.rate_den.max(1) as f64;
-                                let png = concat_mcp::hyperframes_preview_frame_at_rate(
+                                let png = concat_mcp::hyperframes_preview_composition_frame_at_rate(
                                     &project_root.to_string_lossy(),
+                                    &external.composition_id,
                                     external.source_time,
                                     frame_rate,
                                     1920,

@@ -2489,9 +2489,9 @@ fn hyperframes_preview_provider(frame_rate: f64) -> concat_api::ExternalLayerPro
                 .ok_or_else(|| "Invalid HyperFrames workspace reference".to_owned())?;
             let project_root = Path::new(workspace).parent()
                 .ok_or_else(|| "HyperFrames workspace has no project root".to_owned())?;
-            let png = concat_mcp::hyperframes_preview_frame_at_rate(
-                &project_root.to_string_lossy(), external.source_time, frame_rate, 1920, 1080,
-                serde_json::Value::Null,
+            let png = concat_mcp::hyperframes_preview_composition_frame_at_rate(
+                &project_root.to_string_lossy(), &external.composition_id,
+                external.source_time, frame_rate, 1920, 1080, serde_json::Value::Null,
             ).map_err(|error| error.to_string())?;
             let mut overlay = image::load_from_memory(&png)
                 .map_err(|error| format!("HyperFrames PNG decode: {error}"))?
@@ -3392,8 +3392,9 @@ impl Studio {
                             .ok_or_else(|| "Invalid HyperFrames workspace reference".to_owned())?;
                         let project_root = Path::new(workspace).parent()
                             .ok_or_else(|| "HyperFrames workspace has no project root".to_owned())?;
-                        let png = concat_mcp::hyperframes_preview_frame_at_rate(
+                        let png = concat_mcp::hyperframes_preview_composition_frame_at_rate(
                             &project_root.to_string_lossy(),
+                            &external.composition_id,
                             external.source_time,
                             frame_rate,
                             1920,
