@@ -45,6 +45,10 @@ HYPERFRAMES_SECRET_SUFFIXES = {
     ".env", ".pem", ".key", ".p12", ".pfx", ".crt", ".log", ".tmp",
     ".bak", ".db", ".sqlite", ".zip", ".exe", ".dll", ".node",
 }
+HYPERFRAMES_SECRET_NAMES = {
+    ".env", ".env.local", "credentials.json", "secrets.json",
+    "token.json", "auth.json", "session.json",
+}
 
 
 class TransferError(ValueError):
@@ -79,6 +83,7 @@ def _load_project(root: Path):
 
 def _safe_workspace_relative(value: str) -> str:
     if (not isinstance(value, str) or not value or "\\" in value
+            or "\x00" in value or ":" in value
             or value.startswith("/") or re.match(r"^[A-Za-z]:", value)):
         raise TransferError("Unsafe HyperFrames workspace path")
     path = PurePosixPath(value)
@@ -89,9 +94,11 @@ def _safe_workspace_relative(value: str) -> str:
 
 def _hyperframes_sources(root: Path):
     workspace = root / "HyperFrames"
+    if workspace.is_symlink():
+        raise TransferError("HyperFrames workspace must not be a symlink")
     if not workspace.exists():
         return [], None
-    if workspace.is_symlink() or not workspace.is_dir():
+    if not workspace.is_dir():
         raise TransferError("HyperFrames workspace must be a real project-local directory")
     canonical_workspace = workspace.resolve(strict=True)
     if not canonical_workspace.is_relative_to(root):
@@ -111,7 +118,8 @@ def _hyperframes_sources(root: Path):
             if source.is_symlink():
                 raise TransferError("HyperFrames workspace contains a symlink")
             suffix = source.suffix.lower()
-            if suffix in HYPERFRAMES_SECRET_SUFFIXES or suffix not in HYPERFRAMES_EXTENSIONS:
+            if (name.lower() in HYPERFRAMES_SECRET_NAMES or name.startswith(".")
+                    or suffix in HYPERFRAMES_SECRET_SUFFIXES or suffix not in HYPERFRAMES_EXTENSIONS):
                 continue
             relative = _safe_workspace_relative(source.relative_to(workspace).as_posix())
             resolved = source.resolve(strict=True)
