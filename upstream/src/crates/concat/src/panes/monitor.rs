@@ -355,12 +355,19 @@ impl MonitorPane {
                                 if !cancel.load(Ordering::Acquire) {
                                     break;
                                 }
-                                let changed = baseline.iter().any(|(root, previous)| {
-                                    concat_mcp::hyperframes_preview_revision(root)
-                                        .map(|current| current != *previous)
-                                        .unwrap_or(true)
-                                });
-                                if changed {
+                                let changed_roots = baseline
+                                    .iter()
+                                    .filter_map(|(root, previous)| {
+                                        match concat_mcp::hyperframes_preview_revision(root) {
+                                            Ok(current) if current == *previous => None,
+                                            _ => Some(root.clone()),
+                                        }
+                                    })
+                                    .collect::<Vec<_>>();
+                                if !changed_roots.is_empty() {
+                                    for root in &changed_roots {
+                                        concat_mcp::hyperframes_preview_invalidate(root);
+                                    }
                                     cancel.store(false, Ordering::Release);
                                     crate::host::spawn_in_project(
                                         || (),
