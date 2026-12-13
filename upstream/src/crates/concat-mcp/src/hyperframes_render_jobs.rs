@@ -301,7 +301,13 @@ pub(super) fn preview_start(args: Value, backend: &mut dyn Backend) -> Result<Va
     command.push(if open { "--open" } else { "--no-open" }.to_owned());
     let output = run_cli_report(&command, &workspace, 120);
     let cli = match output {
-        Ok(output) if output.success => parse_json_output(&output.stdout, "preview start")?,
+        Ok(output) if output.success => match parse_json_output(&output.stdout, "preview start") {
+            Ok(value) => value,
+            Err(error) => {
+                if let Ok(mut registry) = previews().lock() { registry.remove(&id); }
+                return Err(error);
+            }
+        },
         Ok(output) => {
             if let Ok(mut registry) = previews().lock() { registry.remove(&id); }
             return Err(failed(format!(
@@ -397,12 +403,13 @@ pub(super) fn preview_stop(args: Value) -> Result<Value, ApiError> {
     let session = preview_session(&args)?;
     let command = cli_args(&["preview", "--stop", "--json"]);
     let output = run_cli_report(&command, &session.workspace, 30)?;
-    let cli = if output.stdout.trim().is_empty() {
-        json!({"ok":output.success,"stderr":tail(&output.stderr,1800)})
+    let cli_result = if output.stdout.trim().is_empty() {
+        Ok(json!({"ok":output.success,"stderr":tail(&output.stderr,1800)}))
     } else {
-        parse_json_output(&output.stdout, "preview stop")?
+        parse_json_output(&output.stdout, "preview stop")
     };
     if let Ok(mut registry) = previews().lock() { registry.remove(&session.id); }
+    let cli = cli_result?;
     Ok(json!({
         "ok":output.success && cli.get("ok").and_then(Value::as_bool).unwrap_or(true),
         "sessionId":session.id,
