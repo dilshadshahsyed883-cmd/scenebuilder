@@ -588,7 +588,7 @@ fn ensure_capture_session(
     }
 
     let source_revision = workspace_revision(workspace)?;
-    let cli = resolve_cli()?;
+    resolve_cli()?;
     let entrypoint = hyperframes_entrypoint()?;
     let browser = preview_browser_path()?;
     let node = node_executable()?;
