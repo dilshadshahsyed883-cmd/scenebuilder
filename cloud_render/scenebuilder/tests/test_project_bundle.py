@@ -65,6 +65,73 @@ class TransferTests(unittest.TestCase):
             pack(self.project, self.bundle)
         self.assertFalse(self.bundle.exists())
 
+    def test_hyperframes_shared_media_is_linked_once_and_restored(self):
+        import os
+
+        workspace = self.project / "HyperFrames"
+        (workspace / "compositions").mkdir(parents=True)
+        linked_media = workspace / "media" / "clip.mp4"
+        linked_media.parent.mkdir(parents=True)
+        os.link(self.media, linked_media)
+        (workspace / "index.html").write_text(
+            '<!doctype html><div data-composition-src="compositions/intro.html"></div>',
+            encoding="utf-8",
+        )
+        (workspace / "compositions" / "intro.html").write_text(
+            '<!doctype html><video src="../media/clip.mp4"></video>',
+            encoding="utf-8",
+        )
+        binding = {
+            "compositionId": "intro",
+            "source": "compositions/intro.html",
+            "timelineId": "timeline-1",
+            "timelineStart": 0,
+            "timelineDuration": 2,
+            "compositionDuration": 2,
+            "sourceOffset": 0,
+            "speed": 1,
+            "opacity": 1,
+            "scale": 1,
+            "offsetX": 0,
+            "offsetY": 0,
+            "rotation": 0,
+            "trackIndex": 0,
+            "targetTrackId": None,
+            "targetTrackPolicy": "topmost_visible_video",
+            "blend": "normal",
+            "alpha": True,
+            "flipH": False,
+            "flipV": False,
+        }
+        (workspace / "scene-builder-bindings.json").write_text(
+            json.dumps({"schemaVersion": 1, "engine": "HyperFrames", "bindings": [binding]}),
+            encoding="utf-8",
+        )
+
+        stats = pack(self.project, self.bundle)
+        self.assertEqual(stats["files"], 1)
+        self.assertEqual(stats["hyperframes_linked_files"], 1)
+        with zipfile.ZipFile(self.bundle) as archive:
+            control = json.loads(archive.read("bundle.json"))
+            hyperframes = control["hyperframes"]
+            self.assertEqual(len(hyperframes["linked_files"]), 1)
+            self.assertEqual(
+                len([name for name in archive.namelist() if name.startswith("media/")]), 1
+            )
+            self.assertFalse(any(name.endswith("HyperFrames/media/clip.mp4") for name in archive.namelist()))
+
+        restored = self.root / "worker"
+        result = restore(self.bundle, restored)
+        self.assertEqual(result["hyperframes_linked_files"], 1)
+        self.assertEqual(
+            (restored / "HyperFrames" / "media" / "clip.mp4").read_bytes(),
+            self.media.read_bytes(),
+        )
+        self.assertEqual(
+            Path(json.loads((restored / "concat.json").read_text())["media"][0]["path"]).read_bytes(),
+            self.media.read_bytes(),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
