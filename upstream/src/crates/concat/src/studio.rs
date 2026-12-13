@@ -4042,7 +4042,7 @@ impl Studio {
         ((start - 1.0).max(0.0), start + 6.0)
     }
 
-    fn invalidate_preview_plan(&mut self) {
+    pub(crate) fn invalidate_preview_plan(&mut self) {
         use std::sync::atomic::Ordering;
         if let Some((_, _, _, _, cancel)) = self.flat_pending.take() {
             cancel.store(true, Ordering::Release);

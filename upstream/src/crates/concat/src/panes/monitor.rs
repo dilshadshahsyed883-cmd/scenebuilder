@@ -272,6 +272,7 @@ impl MonitorPane {
             MonitorMsg::WorkspaceChanged => {
                 self.generation = self.generation.wrapping_add(1);
                 self.stop_hyperframes_watch();
+                studio.invalidate_preview_plan();
                 self.request(studio);
             }
             MonitorMsg::Closed => {
