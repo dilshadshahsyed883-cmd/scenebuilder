@@ -457,6 +457,39 @@ def pack(root: Path, destination: Path) -> dict:
             seen[identity] = (member, source, sha256(source), size)
         member, _, digest, size = seen[identity]
         references.append({"index": index, "member": member, "sha256": digest, "size": size})
+    # HyperFrames assets created by hyperframes_prepare_sources are hard
+    # links to project media whenever possible. Store a reference to the already
+    # packaged media member instead of archiving the same bytes a second time.
+    linked_hyperframes = []
+    if hyperframes_manifest is not None:
+        packaged_hyperframes = []
+        media_files = list(seen.values())
+        for member, source, digest, size in hyperframes_files:
+            linked = None
+            for media_member, media_source, media_digest, media_size in media_files:
+                if digest != media_digest or size != media_size:
+                    continue
+                try:
+                    if os.path.samefile(source, media_source):
+                        linked = media_member
+                        break
+                except OSError:
+                    continue
+            if linked is None:
+                packaged_hyperframes.append((member, source, digest, size))
+            else:
+                linked_hyperframes.append({
+                    "path": member.removeprefix("hyperframes/"),
+                    "member": linked, "sha256": digest, "size": size,
+                })
+        hyperframes_files = packaged_hyperframes
+        hyperframes_manifest["files"] = [
+            {"path": member.removeprefix("hyperframes/"), "member": member,
+             "sha256": digest, "size": size}
+            for member, _, digest, size in hyperframes_files
+        ]
+        if linked_hyperframes:
+            hyperframes_manifest["linked_files"] = linked_hyperframes
     control = {"version": 1, "project_file": manifest_name, "references": references,
                "render_contract": {"id": RENDER_CONTRACT_ID, "version": COMPOUND_TIMING_BUNDLE_CONTRACT_VERSION if requires_compound_timing_renderer(project) else MASK_BUNDLE_CONTRACT_VERSION if requires_mask_renderer(project) else COMPOUND_BUNDLE_CONTRACT_VERSION if requires_compound_renderer(project) else RENDER_CONTRACT_VERSION}}
     if hyperframes_manifest is not None:
@@ -510,8 +543,10 @@ def pack(root: Path, destination: Path) -> dict:
         raise
     return {
         "files": len(seen), "references": len(references), "bytes": total,
-        "hyperframes_files": len(hyperframes_files),
+        "hyperframes_files": len(hyperframes_files) + len(linked_hyperframes),
         "hyperframes_bytes": sum(item[3] for item in hyperframes_files),
+        "hyperframes_linked_files": len(linked_hyperframes),
+        "hyperframes_linked_bytes": sum(item["size"] for item in linked_hyperframes),
     }
 
 
