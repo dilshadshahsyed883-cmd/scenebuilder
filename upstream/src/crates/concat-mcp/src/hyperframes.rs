@@ -1364,7 +1364,7 @@ fn motion_assert(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiErr
     let sidecar = write_motion_spec(&workspace, &content, replace_existing)?;
     Ok(json!({
         "ok":true,
-        "motionSpecPath":"index.motion.json",
+        "motionSpecPath":sidecar.file_name().and_then(|name|name.to_str()).unwrap_or("index.motion.json"),
         "assertionCount":count,
         "duration":duration,
         "replaceExisting":replace_existing,
@@ -1382,6 +1382,21 @@ fn check(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
         return Err(refused("No HyperFrames workspace exists yet. Run hyperframes_project first."));
     }
     let _index = checked_workspace_file("index.html",&workspace)?;
+    let motion_path = workspace.join("index.motion.json");
+    let motion_assertions_enabled = match fs::symlink_metadata(&motion_path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err(refused(format!(
+                "Refusing to let HyperFrames check follow a non-regular or symbolic-link motion sidecar: {}",
+                motion_path.display()
+            )));
+        }
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(failed(format!(
+            "Could not inspect HyperFrames motion sidecar {}: {error}",
+            motion_path.display()
+        ))),
+    };
     let output = run_cli_report(&cli_args(&["check","--json"]), &workspace, 1800)?;
     let report = parse_json_output(&output.stdout, "check")
         .map_err(|error|failed(format!("HyperFrames check did not produce a JSON report. {} {}",error,tail(&output.stderr,1800))))?;
@@ -1389,7 +1404,7 @@ fn check(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     Ok(json!({
         "ok":ok,
         "completed":output.success,
-        "motionAssertionsEnabled":workspace.join("index.motion.json").is_file(),
+        "motionAssertionsEnabled":motion_assertions_enabled,
         "exitCode":output.exit_code,
         "report":report,
         "stderr":tail(&output.stderr,1800),
@@ -2620,6 +2635,18 @@ mod tests {
         assert!(write_motion_spec(temp.path(), second, false).is_err());
         write_motion_spec(temp.path(), second, true).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), second);
+    }
+
+
+    #[cfg(unix)]
+    #[test]
+    fn motion_sidecar_refuses_symbolic_link_destinations() {
+        let temp = tempdir().unwrap();
+        let outside = temp.path().join("outside.json");
+        fs::write(&outside, "{}").unwrap();
+        std::os::unix::fs::symlink(&outside, temp.path().join("index.motion.json")).unwrap();
+        assert!(write_motion_spec(temp.path(), "{}", true).is_err());
+        assert_eq!(fs::read_to_string(outside).unwrap(), "{}");
     }
 
     #[test]
