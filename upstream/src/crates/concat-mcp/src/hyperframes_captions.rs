@@ -29,7 +29,7 @@ pub(super) fn schema() -> Value {
             "style":{"type":"string","enum":["clean","highlight","karaoke","editorial"]},
             "fontSize":{"type":"integer","minimum":12,"maximum":200,"description":"Caption font size in pixels; defaults to 50."},
             "bottomMargin":{"type":"integer","minimum":0,"maximum":600},
-            "minWords":{"type":"integer","minimum":1,"maximum":10},
+            "minWords":{"type":"integer","minimum":1,"maximum":10,"description":"Preferred minimum group size; sentence boundaries and the end of the transcript can produce shorter groups."},
             "maxWords":{"type":"integer","minimum":1,"maximum":10},
             "pause":{"type":"number","minimum":0,"maximum":3},
             "trackIndex":{"type":"integer","minimum":0,"maximum":1024}
@@ -227,7 +227,7 @@ fn group_words(
     for word in words {
         if let Some(previous) = current.last() {
             let gap = (word.start - previous.end).max(0.0);
-            let pause_break = pause > 0.0 && gap >= pause;
+            let pause_break = pause > 0.0 && gap >= pause && current.len() >= minimum;
             if current.len() >= maximum || pause_break || ends_sentence(&previous.text) {
                 groups.push(std::mem::take(&mut current));
             }
