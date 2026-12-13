@@ -68,6 +68,23 @@ mod tests {
         AudioTrack, ClipKind, MediaItem, MediaKind, MediaOrigin, Project, TextStyle,
     };
 
+    #[test]
+    fn transition_timing_roundtrips_with_linear_backwards_compatibility() {
+        let legacy: crate::model::Transition = serde_json::from_value(json!({
+            "id": "cross-fade",
+            "duration": 0.4
+        })).expect("old transition documents remain valid");
+        assert_eq!(legacy.timing, crate::model::TransitionTiming::Linear);
+        assert!(serde_json::to_value(&legacy).unwrap().get("timing").is_none());
+
+        let mut eased = legacy.clone();
+        eased.timing = crate::model::TransitionTiming::EaseInOut;
+        let encoded = serde_json::to_value(&eased).unwrap();
+        assert_eq!(encoded["timing"], "easeInOut");
+        let decoded: crate::model::Transition = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, eased);
+    }
+
     fn media(path: &str, duration: f64, has_audio: bool) -> Command {
         Command::AddMedia {
             item: crate::commands::NewMedia {
