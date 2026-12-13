@@ -198,7 +198,6 @@ impl Monitor {
     /// the reader pool and never touches the device. The other half is
     /// [`Monitor::texture_of`], which is safe on exactly one - see there
     /// for why the two are split at all.
-    #[cfg(feature = "gpu")]
     pub fn frame_sources(
         &self,
         clips: Arc<Vec<ExportClip>>,
