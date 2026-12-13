@@ -2581,8 +2581,6 @@ fn expand_hyperframes_timeline_clips(
             expanded.push(clip);
             continue;
         }
-        let topmost_visual_track = topmost_visual_track
-            .ok_or_else(|| "HyperFrames requires at least one visible native video/image track".to_owned())?;
         let mut seen = HashSet::new();
         for binding in bindings {
             let composition_id = binding.get("compositionId").and_then(serde_json::Value::as_str)
@@ -2659,7 +2657,8 @@ fn expand_hyperframes_timeline_clips(
                 .filter(|index| *index <= 1024)
                 .ok_or_else(|| format!("HyperFrames composition {composition_id} has an invalid trackIndex"))?;
             let target_track = match binding.get("targetTrackId") {
-                None | Some(serde_json::Value::Null) => topmost_visual_track,
+                None | Some(serde_json::Value::Null) => topmost_visual_track
+                    .ok_or_else(|| "HyperFrames requires a visible native video/image track for default placement".to_owned())?,
                 Some(serde_json::Value::String(id)) if !id.is_empty() => id.as_str(),
                 _ => return Err(format!("HyperFrames composition {composition_id} has an invalid targetTrackId")),
             };
