@@ -4249,6 +4249,19 @@ mod tests {
     }
 
     #[test]
+    fn rollback_track_removal_cannot_delete_user_content() {
+        let (mut editor, _, _) = fixture();
+        let occupied = editor.project().active().tracks[0].id.clone();
+        let before = editor.project().clone();
+        assert!(editor.apply(Command::RemoveEmptyTrack { track_id: occupied }).is_err());
+        assert_eq!(editor.project(), &before);
+        let empty = editor.apply(Command::AddTrack { bottom: false }).unwrap().created_id.unwrap();
+        editor.apply(Command::RemoveEmptyTrack { track_id: empty.clone() }).unwrap();
+        assert!(!editor.project().active().tracks.iter().any(|track|track.id == empty));
+        assert_eq!(editor.project(), &before);
+    }
+
+    #[test]
     fn removing_a_track_takes_its_clips_and_stops_at_the_floor_of_one() {
         let (mut editor, _, _) = fixture();
         let track_id = editor.project().active().tracks[0].id.clone();

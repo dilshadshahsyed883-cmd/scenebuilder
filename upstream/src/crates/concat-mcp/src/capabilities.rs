@@ -166,12 +166,13 @@ fn policy(name: &str) -> Option<Policy> {
         "hyperframes_project" | "hyperframes_context" | "hyperframes_media_audit"
         | "hyperframes_prepare_sources" | "hyperframes_catalog" | "hyperframes_add"
         | "hyperframes_compose" | "hyperframes_motion_assert" | "hyperframes_check"
-        | "hyperframes_media" | "hyperframes_captions" | "hyperframes_render" => policy!(
+        | "hyperframes_media" | "hyperframes_captions" | "hyperframes_render"
+        | "hyperframes_render_status" | "hyperframes_render_cancel" => policy!(
             LIVE_HEADLESS, NO_BATCH, NO_TARGETS,
             "Project-scoped HyperFrames workspace operation; declared schemas govern file replacement, revision checks and render insertion. ChatGPT makes editorial decisions.",
             "hyperframes_quality_checks_and_scene_builder_preview_after_import",
-            "flattened_muted_mp4_then_native_project_export",
-            "browser_gpu_capture_and_encoding_required_not_verified"
+            "flattened_muted_media_then_native_project_export",
+            "browser_gpu_required_mp4_hardware_mov_explicit_software_not_verified"
         ),
         "preset_catalogue" => policy!(
             LIVE_HEADLESS,

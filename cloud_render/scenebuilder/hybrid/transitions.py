@@ -8,6 +8,7 @@ from math import exp, floor, isfinite
 from .contract import FrameSpan, cuda, rgba
 from .capcut_transitions import CAPCUT_IDS, CAPCUT_KINDS, render_capcut_transition
 from .creative_transitions import CREATIVE_IDS, CREATIVE_KINDS, render_creative_transition
+from .presentation_transitions import PRESENTATION_IDS, PRESENTATION_KINDS, render_presentation
 
 
 TRANSITION_TIMINGS = frozenset(("linear", "easeIn", "easeOut", "easeInOut", "smoothstep", "spring"))
@@ -71,6 +72,7 @@ NATIVE_PRESET_KINDS = {
 }
 NATIVE_PRESET_IDS = {"concat." + slug: slug for slug in NATIVE_PRESET_KINDS}
 _KINDS.update(NATIVE_PRESET_KINDS)
+_KINDS.update({name: index+220 for name,index in PRESENTATION_KINDS.items()})
 
 PROFESSIONAL_KINDS = {"cross-dissolve": 200, "dip-to-color": 201, "smooth-zoom": 202,
                       "motion-blur-slide": 203, "blur-dissolve": 204}
@@ -122,7 +124,7 @@ def native_preset_controls(kind, value):
 _DIRECTIONS = {"left": 0, "right": 1, "up": 2, "down": 3}
 NATIVE_FADES = {"concat.fade-black": "native-fade-black",
                 "concat.fade-white": "native-fade-white"}
-NATIVE_TRANSITIONS = {**NATIVE_FADES, **CAPCUT_IDS, **CREATIVE_IDS, **PROFESSIONAL_IDS,
+NATIVE_TRANSITIONS = {**PRESENTATION_IDS, **NATIVE_FADES, **CAPCUT_IDS, **CREATIVE_IDS, **PROFESSIONAL_IDS,
                       **NATIVE_PRESET_IDS, "concat.push": "native-push",
                       "concat.linear-wipe": "native-linear-wipe"}
 
@@ -192,6 +194,7 @@ class Transition:
         if frame_index < self.span.start:
             raw = 0.0
         elif (self.kind in NATIVE_FADES.values() or self.kind in ("native-push", "native-linear-wipe")
+              or self.kind in PRESENTATION_KINDS
               or self.kind in CREATIVE_KINDS or self.kind in PROFESSIONAL_KINDS
               or self.kind in NATIVE_PRESET_KINDS):
             raw = min((frame_index - self.span.start) / (self.span.end - self.span.start), 1.0)
@@ -556,6 +559,9 @@ def render_transition(outgoing, incoming, transition: Transition, frame_index: i
     if progress == 1:
         return destination
 
+    if transition.kind in PRESENTATION_KINDS:
+        return render_presentation(source, destination, transition.kind, progress,
+            .7 if transition.intensity is None else transition.intensity)
     if transition.kind in CREATIVE_KINDS:
         return render_creative_transition(source, destination, transition.kind, progress,
             .7 if transition.intensity is None else transition.intensity, dict(transition.params) or None)

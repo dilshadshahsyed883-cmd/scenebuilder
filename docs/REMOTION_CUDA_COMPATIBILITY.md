@@ -241,3 +241,12 @@ timing, overlay or motion-blur APIs are implemented.
 Do not vendor or copy implementation code from reference projects. Reimplement the
 required behavior against Scene Builder's existing contracts and retain each
 dependency's applicable licence and attribution requirements.
+
+## HyperFrames gap fixes — source implementation, 13 December 2026
+
+- Added session-scoped asynchronous render status/cancel and explicit completed-render import/retry. Background capture does not modify the native timeline.
+- Failed insertions clean up owned media and atomically remove only an owned empty track; concurrent user clips are preserved.
+- Added cut-centered overlay placement with integer-frame offsets and adjacent-scene bounds.
+- Added explicit ProRes 4444 MOV alpha import (software encoding opt-in, GPU browser capture), plus metadata-verified HLG/PQ MP4 import. Alpha+HDR remains an upstream limitation.
+- Added native `concat.crosswarp`, `concat.flip`, `concat.linear-blur` and `concat.swap` packages, WGSL probes, CUDA dispatch and render-only SFX mappings. GPU UI capabilities include them and the existing ripple package.
+- Tests/probes were authored, not executed. Rust compilation, real Windows capture/import, CUDA kernels and visual parity remain unverified. No EXE/GPU image rebuild or deployment occurred.

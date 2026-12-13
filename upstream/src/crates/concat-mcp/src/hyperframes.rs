@@ -28,10 +28,15 @@ const MAX_MOTION_SELECTOR_BYTES: usize = 512;
 const DEFAULT_PAGE_SIZE: usize = 100;
 const DEFAULT_CATALOG_LIMIT: usize = 50;
 
+#[path = "hyperframes_render_jobs.rs"]
+mod render_jobs;
+
 #[path = "hyperframes_captions.rs"]
 mod captions;
 #[path = "hyperframes_media_audit.rs"]
 mod media_audit;
+
+pub(crate) fn shutdown() { render_jobs::shutdown(); }
 
 pub fn is_action(name: &str) -> bool {
     matches!(
@@ -49,6 +54,8 @@ pub fn is_action(name: &str) -> bool {
             | "hyperframes_captions"
             | "hyperframes_media_audit"
             | "hyperframes_render"
+            | "hyperframes_render_status"
+            | "hyperframes_render_cancel"
     )
 }
 
@@ -173,14 +180,18 @@ pub fn schema(name: &str) -> Value {
             },
             "required":["path","operation"],
             "oneOf":[
-                {"properties":{"operation":{"const":"audio"}},"required":["operation","input"]},
-                {"properties":{"operation":{"const":"transcribe"}},"required":["operation","input"]},
-                {"properties":{"operation":{"const":"grade"}},"required":["operation","selector","grading"]}
+                {"properties":{"operation":{"const":"audio"}},"required":["operation","input"],"additionalProperties":true},
+                {"properties":{"operation":{"const":"transcribe"}},"required":["operation","input"],"additionalProperties":true},
+                {"properties":{"operation":{"const":"grade"}},"required":["operation","selector","grading"],"additionalProperties":true}
             ],
             "additionalProperties":false
         }),
         "hyperframes_captions" => captions::schema(),
         "hyperframes_media_audit" => media_audit::schema(),
+        "hyperframes_render_status" | "hyperframes_render_cancel" => json!({
+            "type":"object","properties":{"path":path,"jobId":{"type":"string","minLength":1,"maxLength":128}},
+            "required":["path","jobId"],"additionalProperties":false
+        }),
         "hyperframes_render" => json!({
             "type":"object",
             "properties":{
@@ -189,9 +200,20 @@ pub fn schema(name: &str) -> Value {
                 "start":{"type":"number","minimum":0,"maximum":86400},
                 "trackId":{"type":"string","minLength":1,"maxLength":128},
                 "allowOverlap":{"type":"boolean"},
+                "mode":{"type":"string","enum":["sync","start","import"],"default":"sync"},
+                "jobId":{"type":"string","minLength":1,"maxLength":128},
+                "format":{"type":"string","enum":["mp4","mov"],"default":"mp4"},
+                "encoder":{"type":"string","enum":["gpu","software"],"default":"gpu","description":"Software encoding must be explicitly selected for transparent ProRes MOV. Browser capture always uses GPU."},
+                "cutClipId":{"type":"string","minLength":1,"maxLength":128,"description":"Incoming clip at a real adjacent cut. Centers the overlay on its start without trimming either scene."},
+                "offsetFrames":{"type":"integer","minimum":-86400,"maximum":86400},
                 "quality":{"type":"string","enum":["draft","looks","delivery","standard","high"]}
             },
             "required":["path","expectedRevision"],
+            "oneOf":[
+                {"properties":{"mode":{"enum":["sync","start"]},"jobId":false},"additionalProperties":true},
+                {"properties":{"mode":{"const":"import"},"start":false,"trackId":false,"allowOverlap":false,"quality":false,"format":false,"encoder":false,"cutClipId":false,"offsetFrames":false},
+                 "required":["mode","jobId"],"additionalProperties":true}
+            ],
             "additionalProperties":false
         }),
         _ => json!({"type":"object","properties":{},"additionalProperties":false}),
@@ -216,7 +238,14 @@ pub fn run(
         "hyperframes_media" => media(args, backend),
         "hyperframes_captions" => captions::run(args, backend),
         "hyperframes_media_audit" => media_audit::run(args, backend),
-        "hyperframes_render" => render_import(args, backend),
+        "hyperframes_render" => match args.get("mode").and_then(Value::as_str).unwrap_or("sync") {
+            "start" => render_jobs::start(args, backend),
+            "import" => render_jobs::import(args, backend),
+            "sync" => render_import(args, backend),
+            _ => Err(invalid("Unknown render mode")),
+        },
+        "hyperframes_render_status" => render_jobs::status(args),
+        "hyperframes_render_cancel" => render_jobs::cancel(args),
         _ => Err(ApiError::invalid(format!("unknown HyperFrames action {name:?}"))),
     }
 }
@@ -419,6 +448,11 @@ fn run_cli_internal(
     timeout_seconds: u64,
     fail_on_nonzero: bool,
 ) -> Result<CliOutput, ApiError> {
+    run_cli_controlled(arguments, cwd, timeout_seconds, fail_on_nonzero, None)
+}
+
+fn run_cli_controlled(arguments: &[String], cwd: &Path, timeout_seconds: u64,
+    fail_on_nonzero: bool, control: Option<&render_jobs::Control>) -> Result<CliOutput, ApiError> {
     let cli = resolve_cli()?;
     let log_dir = env::temp_dir().join("scene-builder-hyperframes-mcp");
     fs::create_dir_all(&log_dir).map_err(|error| failed(format!("Could not create HyperFrames log directory: {error}")))?;
@@ -438,17 +472,27 @@ fn run_cli_internal(
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file));
 
+    #[cfg(unix)]
+    { use std::os::unix::process::CommandExt; command.process_group(0); }
     let mut child = command
         .spawn()
         .map_err(|error| refused(format!("Could not start HyperFrames CLI: {error}")))?;
     let deadline = Instant::now() + Duration::from_secs(timeout_seconds.max(1));
     let status = loop {
+        if let Some(control) = control {
+            control.logs(&stdout_path, &stderr_path);
+            if control.cancelled() {
+                stop_cli_tree(&mut child);
+                let _ = fs::remove_file(&stdout_path);
+                let _ = fs::remove_file(&stderr_path);
+                return Err(refused("HyperFrames render was cancelled"));
+            }
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(100)),
             Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop_cli_tree(&mut child);
                 let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
                 let _ = fs::remove_file(&stdout_path);
                 let _ = fs::remove_file(&stderr_path);
@@ -458,8 +502,7 @@ fn run_cli_internal(
                 )));
             }
             Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop_cli_tree(&mut child);
                 let _ = fs::remove_file(&stdout_path);
                 let _ = fs::remove_file(&stderr_path);
                 return Err(failed(format!("Could not wait for HyperFrames: {error}")));
@@ -483,6 +526,15 @@ fn run_cli_internal(
         success:status.success(),
         exit_code:status.code()
     })
+}
+
+fn stop_cli_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    { let _ = Command::new("taskkill").args(["/PID", &child.id().to_string(), "/T", "/F"]).status(); }
+    #[cfg(unix)]
+    { let _ = Command::new("kill").args(["-KILL", "--", &format!("-{}", child.id())]).status(); }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn tail(value: &str, maximum: usize) -> String {
@@ -582,15 +634,6 @@ fn project_color_space(view: &Value) -> &str {
         .unwrap_or("sdr")
 }
 
-fn require_sdr(view: &Value) -> Result<(), ApiError> {
-    let color_space = project_color_space(view);
-    if color_space != "sdr" {
-        return Err(refused(format!(
-            "The current HyperFrames GPU-import path is SDR-only; the active Scene Builder timeline is {color_space}. No render or timeline change was made."
-        )));
-    }
-    Ok(())
-}
 
 fn sync_root_settings(workspace: &Path, view: &Value) -> Result<(), ApiError> {
     let index = checked_workspace_file("index.html",workspace)?;
@@ -1501,13 +1544,13 @@ fn validate_render_media(media: &Value, view: &Value) -> Result<f64, ApiError> {
     let (expected_width,expected_height) = project_dimensions(view);
     let width = media.get("width").and_then(Value::as_u64)
         .and_then(|value|u32::try_from(value).ok())
-        .ok_or_else(||failed("Imported HyperFrames MP4 has no readable supported video width"))?;
+        .ok_or_else(||failed("Imported HyperFrames render has no readable supported video width"))?;
     let height = media.get("height").and_then(Value::as_u64)
         .and_then(|value|u32::try_from(value).ok())
-        .ok_or_else(||failed("Imported HyperFrames MP4 has no readable supported video height"))?;
+        .ok_or_else(||failed("Imported HyperFrames render has no readable supported video height"))?;
     if width != expected_width || height != expected_height {
         return Err(refused(format!(
-            "HyperFrames rendered {width}x{height}, but the active Scene Builder timeline is {expected_width}x{expected_height}. The MP4 was imported into the bin but was not placed on the timeline."
+            "HyperFrames rendered {width}x{height}, but the active Scene Builder timeline is {expected_width}x{expected_height}. The render was imported into the bin but was not placed on the timeline."
         )));
     }
     let expected_fps = parse_frame_rate(&project_fps(view))
@@ -1516,16 +1559,16 @@ fn validate_render_media(media: &Value, view: &Value) -> Result<f64, ApiError> {
         .and_then(parse_frame_rate)
         .or_else(||media.get("frameRate").and_then(Value::as_f64)
             .filter(|value|value.is_finite() && *value > 0.0))
-        .ok_or_else(||failed("Imported HyperFrames MP4 has no readable frame rate"))?;
+        .ok_or_else(||failed("Imported HyperFrames render has no readable frame rate"))?;
     if (actual_fps-expected_fps).abs() > 0.02 {
         return Err(refused(format!(
-            "HyperFrames rendered at {actual_fps:.5} fps, but the active Scene Builder timeline is {:.5} fps. The MP4 was imported into the bin but was not placed on the timeline.",
+            "HyperFrames rendered at {actual_fps:.5} fps, but the active Scene Builder timeline is {:.5} fps. The render was imported into the bin but was not placed on the timeline.",
             expected_fps
         )));
     }
     let duration = media.get("duration").and_then(Value::as_f64)
         .filter(|value|value.is_finite() && *value > 0.0)
-        .ok_or_else(||failed("Imported HyperFrames MP4 has no valid positive duration"))?;
+        .ok_or_else(||failed("Imported HyperFrames render has no valid positive duration"))?;
     Ok(duration)
 }
 
@@ -1635,378 +1678,455 @@ fn clip_matches_render(
         && (!require_muted || clip.get("muted").and_then(Value::as_bool)==Some(true))
 }
 
-fn cleanup_on_error<T>(
-    result: Result<T, ApiError>,
-    path: &str,
-    media_id: &str,
-    backend: &mut dyn Backend,
-) -> Result<T, ApiError> {
-    match result {
-        Ok(value) => Ok(value),
-        Err(error) => {
-            cleanup_imported_media(path,media_id,backend);
-            Err(error)
+fn rollback_render(path: &str, media_id: Option<&str>, track_id: Option<&str>, backend: &mut dyn Backend) -> Vec<String> {
+    let mut failures = Vec::new();
+    if let Some(media_id) = media_id {
+        if let Err(error) = backend.call(Request::EditApply {
+            path: path.to_owned(),
+            command: Box::new(concat_project::Command::RemoveMedia { media_id: media_id.to_owned() }),
+        }) { failures.push(format!("media {media_id}: {}", error.message)); }
+    }
+    if let Some(track_id) = track_id {
+        match project_view(backend, path) {
+            Ok(view) => match project_object(&view).and_then(active_timeline) {
+                Ok(timeline) => {
+                    let tracks = timeline.get("tracks").and_then(Value::as_array);
+                    let clips = timeline.get("clips").and_then(Value::as_array);
+                    let exists = tracks.is_some_and(|items| items.iter().any(|t| t["id"] == track_id));
+                    let empty = clips.is_some_and(|items| !items.iter().any(|c| c["trackId"] == track_id));
+                    if exists && empty && tracks.is_some_and(|items| items.len() > 1) {
+                        if let Err(error) = backend.call(Request::EditApply {
+                            path: path.to_owned(),
+                            command: Box::new(concat_project::Command::RemoveEmptyTrack { track_id: track_id.to_owned() }),
+                        }) { failures.push(format!("track {track_id}: {}", error.message)); }
+                    } else if exists {
+                        failures.push(format!("kept track {track_id}: it contains content or is the last track"));
+                    }
+                }
+                Err(error) => failures.push(error.message),
+            },
+            Err(error) => failures.push(format!("could not inspect created track: {}", error.message)),
         }
+    }
+    failures
+}
+
+fn validate_render_options(view: &Value, args: &Value) -> Result<(), ApiError> {
+    let format = args["format"].as_str().unwrap_or("mp4");
+    let encoder = args["encoder"].as_str().unwrap_or("gpu");
+    if !matches!(format, "mp4" | "mov") || !matches!(encoder, "gpu" | "software") {
+        return Err(invalid("Unsupported render format or encoder"));
+    }
+    if format == "mov" && encoder != "software" {
+        return Err(invalid("Transparent ProRes MOV requires encoder=software explicitly; browser capture still uses GPU. No silent encoder fallback is allowed."));
+    }
+    if format == "mp4" && encoder != "gpu" {
+        return Err(invalid("The full-scene MP4 path requires hardware encoding"));
+    }
+    if !matches!(project_color_space(view), "sdr" | "hlg" | "pq") {
+        return Err(invalid("Unknown timeline colour space"));
+    }
+    if format == "mov" && project_color_space(view) != "sdr" {
+        return Err(refused("HyperFrames alpha output is SDR only. Use MP4 for HDR; no silent tone mapping is allowed."));
+    }
+    if args.get("cutClipId").is_some() && args.get("start").is_some() {
+        return Err(invalid("Choose start or cutClipId, not both"));
+    }
+    if args.get("offsetFrames").is_some() && args.get("cutClipId").is_none() {
+        return Err(invalid("offsetFrames requires cutClipId"));
+    }
+    Ok(())
+}
+
+/// A selected incoming clip identifies an existing seam. No scene is trimmed.
+fn overlay_start(args: &Value, view: &Value, duration: f64) -> Result<f64, ApiError> {
+    let id = string_arg(args, "cutClipId")?;
+    let timeline = active_timeline(project_object(view)?)?;
+    let clips = timeline["clips"].as_array().ok_or_else(|| invalid("Timeline has no clips"))?;
+    let incoming = clips.iter().find(|clip| clip["id"] == id)
+        .ok_or_else(|| invalid("cutClipId is not in the active timeline"))?;
+    if incoming.get("concatClipGroup").is_some() || incoming.get("concatCompoundPath").is_some() {
+        return Err(invalid("Cut-relative placement requires an ungrouped adjacent cut; compound-authored coordinates are not a verified absolute seam"));
+    }
+    let seam = incoming["start"].as_f64().filter(|v| v.is_finite())
+        .ok_or_else(|| invalid("Incoming clip has invalid timing"))?;
+    let fps = parse_frame_rate(&project_fps(view)).ok_or_else(|| invalid("Invalid timeline FPS"))?;
+    let outgoing = clips.iter().find(|clip| clip["id"] != id && clip["trackId"] == incoming["trackId"]
+        && matches!(clip["kind"].as_str(), Some("video" | "image"))
+        && clip["start"].as_f64().zip(clip["duration"].as_f64())
+            .is_some_and(|(s,d)| s.is_finite() && d > 0.0 && (s+d-seam).abs() < 0.5/fps))
+        .ok_or_else(|| invalid("Selected clip has no adjacent outgoing picture at its start"))?;
+    if outgoing.get("concatClipGroup").is_some() || outgoing.get("concatCompoundPath").is_some() {
+        return Err(invalid("Outgoing compound clip does not expose a verified absolute seam"));
+    }
+    if !matches!(incoming["kind"].as_str(), Some("video" | "image")) {
+        return Err(invalid("Cut-relative overlays require adjacent picture clips"));
+    }
+    let offset = args["offsetFrames"].as_i64().unwrap_or(0) as f64;
+    let start_frame = ((seam - duration/2.0)*fps).round() + offset;
+    let start = start_frame/fps;
+    let end = start + duration;
+    let left = outgoing["start"].as_f64().unwrap_or(seam);
+    let right = seam + incoming["duration"].as_f64().unwrap_or(0.0);
+    if !start.is_finite() || start < left || end > right || start > seam || end < seam {
+        return Err(invalid("Overlay must span the selected cut and fit inside both adjacent scenes' combined window"));
+    }
+    Ok(start)
+}
+
+fn render_scene(args: &Value, view: &Value, workspace: &Path,
+    control: Option<&render_jobs::Control>) -> Result<(PathBuf, CliOutput), ApiError> {
+    validate_render_options(view, args)?;
+    let _lock = render_jobs::WorkspaceLock::acquire(workspace)?;
+    if let Some(control) = control { control.phase("checking"); }
+    let report_output = run_cli_controlled(&cli_args(&["check","--json","--browser-gpu"]), workspace, 1800, false, control)?;
+    let report = parse_json_output(&report_output.stdout, "check")?;
+    if !report_output.success || report["ok"].as_bool() != Some(true) || report["browserSkipped"].as_bool() == Some(true) {
+        return Err(refused(format!("HyperFrames GPU quality gate failed: {}", tail(&report.to_string(),4500))));
+    }
+    let format = args["format"].as_str().unwrap_or("mp4");
+    let encoder = args["encoder"].as_str().unwrap_or("gpu");
+    let quality = args["quality"].as_str().unwrap_or("delivery");
+    let output = checked_workspace_dir("renders",workspace)?.join(format!("scene-builder-{}.{}",unique_token(),format));
+    let mut arguments = cli_args(&["render", "--browser-gpu", "--format", format, "--quality", quality, "--fps", &project_fps(view), "--output", &output.to_string_lossy()]);
+    if encoder == "gpu" { arguments.push("--gpu".into()); }
+    arguments.push(if project_color_space(view) == "sdr" { "--sdr" } else { "--hdr" }.into());
+    if let Some(control) = control { control.phase("rendering"); }
+    let result = run_cli_controlled(&arguments,workspace,7200,true,control);
+    match result {
+        Ok(logs) => {
+            if !output.is_file() || fs::metadata(&output).map(|m|m.len()).unwrap_or(0) == 0 {
+                return Err(failed("HyperFrames produced no non-empty render"));
+            }
+            let output = checked_workspace_file(&output.to_string_lossy(),workspace)?;
+            if let Err(error) = validate_output_signal(&output,view,args) {
+                let _ = fs::remove_file(&output);
+                return Err(error);
+            }
+            Ok((output,logs))
+        }
+        Err(error) => { let _ = fs::remove_file(&output); Err(error) }
     }
 }
 
-fn cleanup_imported_media(path: &str, media_id: &str, backend: &mut dyn Backend) {
-    if let Ok(command) = serde_json::from_value::<concat_project::Command>(json!({
-        "op":"removeMedia",
-        "mediaId":media_id
-    })) {
-        let _ = backend.call(Request::EditApply {
-            path:path.to_owned(),
-            command:Box::new(command)
-        });
+/// Reject dropped alpha or HDR-to-SDR fallback before the file is imported.
+fn validate_output_signal(output: &Path, view: &Value, args: &Value) -> Result<(), ApiError> {
+    let mut child = Command::new("ffprobe").args(["-v","error","-select_streams","v:0","-show_entries",
+        "stream=codec_name,pix_fmt,color_primaries,color_transfer","-of","json"])
+        .arg(output).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+        .map_err(|e| failed(format!("Could not verify render colour/alpha with ffprobe: {e}")))?;
+    let deadline = Instant::now()+Duration::from_secs(30);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now()<deadline => thread::sleep(Duration::from_millis(50)),
+            _ => { let _=child.kill();let _=child.wait();return Err(failed("Render metadata probe failed or timed out")); }
+        }
     }
+    let probe = child.wait_with_output().map_err(|e|failed(format!("Could not read render metadata: {e}")))?;
+    if !probe.status.success() { return Err(failed("ffprobe could not inspect the completed render")); }
+    let data: Value = serde_json::from_slice(&probe.stdout).map_err(|e| failed(e.to_string()))?;
+    validate_signal_metadata(data["streams"].get(0).unwrap_or(&Value::Null),project_color_space(view),args["format"].as_str().unwrap_or("mp4"))
+}
+
+fn validate_signal_metadata(stream: &Value, color: &str, format: &str) -> Result<(), ApiError> {
+    let transfer = stream["color_transfer"].as_str().unwrap_or("");
+    let pixel = stream["pix_fmt"].as_str().unwrap_or("");
+    if format == "mov" && !(pixel.starts_with("yuva") || pixel.starts_with("gbrap") || matches!(pixel,"rgba"|"bgra"|"argb"|"abgr")) {
+        return Err(refused("Rendered MOV has no alpha-capable pixel format; refusing opaque overlay import"));
+    }
+    if color == "sdr" {
+        if matches!(transfer,"smpte2084"|"arib-std-b67") { return Err(refused("Render unexpectedly contains HDR on an SDR timeline")); }
+    } else {
+        let expected = if color == "pq" { "smpte2084" } else { "arib-std-b67" };
+        if transfer != expected || stream["color_primaries"] != "bt2020" || stream["codec_name"] != "hevc" || !pixel.contains("10") {
+            return Err(refused(format!("Render must be BT.2020 10-bit HEVC with {expected} transfer to match the {color} timeline. Supply correctly tagged matching HDR sources; no retagging or silent SDR fallback is performed.")));
+        }
+    }
+    Ok(())
 }
 
 fn render_import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
+    import_render(args, backend, None)
+}
+
+fn import_render(args: Value, backend: &mut dyn Backend, prepared: Option<(PathBuf, CliOutput)>) -> Result<Value, ApiError> {
     let path = string_arg(&args,"path")?;
-    let expected_revision = string_arg(&args,"expectedRevision")?;
-    let start = number_arg(&args,"start").unwrap_or(0.0);
-    if !start.is_finite() || start < 0.0 || start > 86400.0 {
-        return Err(invalid("start must be finite and between 0 and 86400 seconds"));
-    }
-    let quality = args.get("quality").and_then(Value::as_str).unwrap_or("delivery");
-    if !matches!(quality,"draft"|"looks"|"delivery"|"standard"|"high") {
-        return Err(invalid("quality must be draft, looks, delivery, standard or high"));
-    }
-    let requested_track = args.get("trackId").and_then(Value::as_str);
-    let allow_overlap = args.get("allowOverlap").and_then(Value::as_bool).unwrap_or(false);
+    let mut owned_media: Option<String> = None;
+    let mut owned_track: Option<String> = None;
+    let outcome = (|| -> Result<Value, ApiError> {
+        let expected_revision = string_arg(&args,"expectedRevision")?;
+        let mut start = number_arg(&args,"start").unwrap_or(0.0);
+        if !start.is_finite() || start < 0.0 || start > 86400.0 {
+            return Err(invalid("start must be finite and between 0 and 86400 seconds"));
+        }
+        let quality = args.get("quality").and_then(Value::as_str).unwrap_or("delivery");
+        if !matches!(quality,"draft"|"looks"|"delivery"|"standard"|"high") {
+            return Err(invalid("quality must be draft, looks, delivery, standard or high"));
+        }
+        let requested_track = args.get("trackId").and_then(Value::as_str);
+        let allow_overlap = args.get("allowOverlap").and_then(Value::as_bool).unwrap_or(false);
 
-    let before = project_view(backend,path)?;
-    require_revision(&before,&expected_revision)?;
-    require_sdr(&before)?;
-    let root = canonical_project(path)?;
-    let workspace = ensure_workspace(&root,&before)?;
-    let report_output = run_cli_report(&cli_args(&["check","--json","--browser-gpu"]),&workspace,1800)?;
-    let report = parse_json_output(&report_output.stdout,"check")
-        .map_err(|error|failed(format!("HyperFrames quality check did not produce a JSON report. {} {}",error,tail(&report_output.stderr,1800))))?;
-    if !report_output.success
-        || report.get("ok").and_then(Value::as_bool) != Some(true)
-        || report.get("browserSkipped").and_then(Value::as_bool) == Some(true)
-    {
-        return Err(refused(format!(
-            "HyperFrames GPU quality check did not pass (exit code {:?}). Fix its findings before rendering: {} {}",
-            report_output.exit_code,
-            tail(&report.to_string(),4500),
-            tail(&report_output.stderr,1200)
-        )));
-    }
-
-    let renders = checked_workspace_dir("renders",&workspace)?;
-    let output = renders.join(format!("scene-builder-{}.mp4",unique_token()));
-    let render_args = vec![
-        "render".to_owned(),
-        "--gpu".to_owned(),
-        "--browser-gpu".to_owned(),
-        "--format".to_owned(),
-        "mp4".to_owned(),
-        "--quality".to_owned(),
-        quality.to_owned(),
-        "--fps".to_owned(),
-        project_fps(&before),
-        "--output".to_owned(),
-        output.to_string_lossy().into_owned()
-    ];
-    let render_output = run_cli(&render_args,&workspace,7200)?;
-    if !output.is_file() || fs::metadata(&output).map(|meta|meta.len()).unwrap_or(0)==0 {
-        return Err(failed("HyperFrames finished without producing a non-empty MP4"));
-    }
-    let output_text = output.to_string_lossy().into_owned();
-    let output_canonical = checked_workspace_file(&output_text,&workspace)?;
-    if fs::metadata(&output_canonical).map(|meta|meta.len()).unwrap_or(0)==0 {
-        return Err(failed("HyperFrames produced an empty MP4"));
-    }
-
-    let after_render = project_view(backend,path)?;
-    require_revision(&after_render,&expected_revision)?;
-    let imported = backend.call(Request::MediaImport {
-        path:path.to_owned(),
-        file:output.to_string_lossy().into_owned()
-    })?;
-    let after_import = imported.clone();
-    let imported_media_id = imported.get("createdId").and_then(Value::as_str).map(str::to_owned);
-    let project_after = match project_object(&after_import) {
-        Ok(project) => project,
-        Err(error) => {
-            if let Some(media_id) = imported_media_id.as_deref() {
-                cleanup_imported_media(path,media_id,backend);
-            }
-            return Err(error);
-        }
-    };
-    let media_items = match project_after.get("media").and_then(Value::as_array) {
-        Some(items) => items,
-        None => {
-            if let Some(media_id) = imported_media_id.as_deref() {
-                cleanup_imported_media(path,media_id,backend);
-            }
-            return Err(failed("Imported render is missing from the Scene Builder media bin"));
-        }
-    };
-    let media_item = imported_media_id.as_deref()
-        .and_then(|id|media_items.iter().find(|item|item.get("id").and_then(Value::as_str)==Some(id)))
-        .or_else(||media_items.iter().find(|item| {
-            item.get("path").and_then(Value::as_str)
-                .and_then(|media_path|{
-                    let candidate = PathBuf::from(media_path);
-                    let candidate = if candidate.is_absolute() { candidate } else { root.join(candidate) };
-                    fs::canonicalize(candidate).ok()
-                })
-                .is_some_and(|media_path|media_path==output_canonical)
-        }))
-        .cloned();
-    let Some(media_item) = media_item else {
-        if let Some(media_id) = imported_media_id.as_deref() {
-            cleanup_imported_media(path,media_id,backend);
-        }
-        return Err(failed("Scene Builder did not report the imported HyperFrames MP4 in the media bin"));
-    };
-    let media_id = media_item.get("id").and_then(Value::as_str)
-        .ok_or_else(||failed("Imported HyperFrames media has no media ID"))?.to_owned();
-    let media_path = media_item.get("path").and_then(Value::as_str)
-        .ok_or_else(||failed("Imported HyperFrames media has no source path"))?;
-    let media_path = PathBuf::from(media_path);
-    let media_path = if media_path.is_absolute() { media_path } else { root.join(media_path) };
-    let canonical_media_path = match fs::canonicalize(&media_path) {
-        Ok(path) => path,
-        Err(error) => {
-            cleanup_imported_media(path,&media_id,backend);
-            return Err(failed(format!("Could not verify imported HyperFrames media path: {error}")));
-        }
-    };
-    if canonical_media_path != output_canonical {
-        cleanup_imported_media(path,&media_id,backend);
-        return Err(refused("Scene Builder imported a different file than the rendered HyperFrames MP4"));
-    }
-    let duration = match validate_render_media(&media_item,&after_import) {
-        Ok(value) => value,
-        Err(error) => {
-            cleanup_imported_media(path,&media_id,backend);
-            return Err(error);
-        }
-    };
-
-    let project_for_track = project_after;
-    let timeline = cleanup_on_error(active_timeline(project_for_track),path,&media_id,backend)?;
-    let tracks = timeline.get("tracks").and_then(Value::as_array).cloned().unwrap_or_default();
-    let clips = timeline.get("clips").and_then(Value::as_array).cloned().unwrap_or_default();
-    let editable_ids: Option<Vec<String>> = after_import.get("editableTrackIds")
-        .and_then(Value::as_array)
-        .map(|ids|ids.iter().filter_map(Value::as_str).map(str::to_owned).collect());
-    let track_id: String;
-    let mut created_track = false;
-    let mut expected_revision_before_add = production::revision(project_for_track);
-
-    if let Some(requested) = requested_track {
-        let track = tracks.iter().find(|track|track.get("id").and_then(Value::as_str)==Some(requested));
-        let valid = track.is_some_and(|track|track_is_visible(track) && track_is_editable(requested,editable_ids.as_ref()));
-        if !valid {
-            cleanup_imported_media(path,&media_id,backend);
-            return Err(invalid(format!("trackId {requested:?} is not a visible editable track in the active timeline")));
-        }
-        if !track_accepts_render(&clips,&tracks,requested,start,duration,allow_overlap) {
-            cleanup_imported_media(path,&media_id,backend);
-            return Err(refused(format!("Track {requested:?} is occupied or obscured by a higher visible track during this render. Choose a clear top track or set allowOverlap=true to intentionally layer over it.")));
-        }
-        track_id = requested.to_owned();
-    } else {
-        let candidate = topmost_visible_editable_track(&tracks,editable_ids.as_ref())
-            .filter(|id|track_accepts_render(&clips,&tracks,id,start,duration,allow_overlap));
-        if let Some(candidate) = candidate {
-            track_id = candidate.to_owned();
+        let before = project_view(backend,path)?;
+        require_revision(&before,&expected_revision)?;
+        validate_render_options(&before, &args)?;
+        let root = canonical_project(path)?;
+        let workspace = ensure_workspace(&root,&before)?;
+        let (output, render_output) = if let Some(prepared) = prepared {
+            prepared
         } else {
-            let revision_before_track = production::revision(project_for_track);
-            let latest = cleanup_on_error(project_view(backend,path),path,&media_id,backend)?;
-            if let Err(error) = require_revision(&latest,&revision_before_track) {
-                cleanup_imported_media(path,&media_id,backend);
-                return Err(error);
+            render_scene(&args, &before, &workspace, None)?
+        };
+        let output_text = output.to_string_lossy().into_owned();
+        let output_canonical = checked_workspace_file(&output_text, &workspace)?;
+        validate_output_signal(&output_canonical, &before, &args)?;
+
+        let after_render = project_view(backend,path)?;
+        require_revision(&after_render,&expected_revision)?;
+        let imported = backend.call(Request::MediaImport {
+            path:path.to_owned(),
+            file:output.to_string_lossy().into_owned()
+        })?;
+        let after_import = imported.clone();
+        let imported_media_id = imported.get("createdId").and_then(Value::as_str).map(str::to_owned);
+        owned_media = imported_media_id.clone();
+        let project_after = project_object(&after_import)?;
+        let media_items = match project_after.get("media").and_then(Value::as_array) {
+            Some(items) => items,
+            None => {
+                return Err(failed("Imported render is missing from the Scene Builder media bin"));
             }
-            let add_track: concat_project::Command = cleanup_on_error(
-                serde_json::from_value(json!({"op":"addTrack"}))
-                    .map_err(|error|failed(format!("Could not build the new top-track command: {error}"))),
-                path,&media_id,backend
-            )?;
-            let add_track_result = match backend.call(Request::EditApply {
-                path:path.to_owned(),
-                command:Box::new(add_track)
-            }) {
-                Ok(result) => result,
-                Err(error) => {
-                    cleanup_imported_media(path,&media_id,backend);
+        };
+        let media_item = imported_media_id.as_deref()
+            .and_then(|id|media_items.iter().find(|item|item.get("id").and_then(Value::as_str)==Some(id)))
+            .or_else(||media_items.iter().find(|item| {
+                item.get("path").and_then(Value::as_str)
+                    .and_then(|media_path|{
+                        let candidate = PathBuf::from(media_path);
+                        let candidate = if candidate.is_absolute() { candidate } else { root.join(candidate) };
+                        fs::canonicalize(candidate).ok()
+                    })
+                    .is_some_and(|media_path|media_path==output_canonical)
+            }))
+            .cloned();
+        let Some(media_item) = media_item else {
+            return Err(failed("Scene Builder did not report the imported HyperFrames MP4 in the media bin"));
+        };
+        let media_id = media_item.get("id").and_then(Value::as_str)
+            .ok_or_else(||failed("Imported HyperFrames media has no media ID"))?.to_owned();
+        owned_media = Some(media_id.clone());
+        let media_path = media_item.get("path").and_then(Value::as_str)
+            .ok_or_else(||failed("Imported HyperFrames media has no source path"))?;
+        let media_path = PathBuf::from(media_path);
+        let media_path = if media_path.is_absolute() { media_path } else { root.join(media_path) };
+        let canonical_media_path = match fs::canonicalize(&media_path) {
+            Ok(path) => path,
+            Err(error) => {
+                return Err(failed(format!("Could not verify imported HyperFrames media path: {error}")));
+            }
+        };
+        if canonical_media_path != output_canonical {
+            return Err(refused("Scene Builder imported a different file than the rendered HyperFrames file"));
+        }
+        let duration = validate_render_media(&media_item,&after_import)?;
+
+        if args.get("cutClipId").is_some() {
+            start = overlay_start(&args, &before, duration)?;
+        }
+        let project_for_track = project_after;
+        let timeline = active_timeline(project_for_track)?;
+        let tracks = timeline.get("tracks").and_then(Value::as_array).cloned().unwrap_or_default();
+        let clips = timeline.get("clips").and_then(Value::as_array).cloned().unwrap_or_default();
+        let editable_ids: Option<Vec<String>> = after_import.get("editableTrackIds")
+            .and_then(Value::as_array)
+            .map(|ids|ids.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+        let track_id: String;
+        let mut created_track = false;
+        let mut expected_revision_before_add = production::revision(project_for_track);
+
+        if let Some(requested) = requested_track {
+            let track = tracks.iter().find(|track|track.get("id").and_then(Value::as_str)==Some(requested));
+            let valid = track.is_some_and(|track|track_is_visible(track) && track_is_editable(requested,editable_ids.as_ref()));
+            if !valid {
+                return Err(invalid(format!("trackId {requested:?} is not a visible editable track in the active timeline")));
+            }
+            if !track_accepts_render(&clips,&tracks,requested,start,duration,allow_overlap) {
+                return Err(refused(format!("Track {requested:?} is occupied or obscured by a higher visible track during this render. Choose a clear top track or set allowOverlap=true to intentionally layer over it.")));
+            }
+            track_id = requested.to_owned();
+        } else {
+            let candidate = topmost_visible_editable_track(&tracks,editable_ids.as_ref())
+                .filter(|id|track_accepts_render(&clips,&tracks,id,start,duration,allow_overlap));
+            if let Some(candidate) = candidate {
+                track_id = candidate.to_owned();
+            } else {
+                let revision_before_track = production::revision(project_for_track);
+                let latest = project_view(backend,path)?;
+                if let Err(error) = require_revision(&latest,&revision_before_track) {
                     return Err(error);
                 }
-            };
-            let after_track = cleanup_on_error(project_view(backend,path),path,&media_id,backend)?;
-            let project_with_track = cleanup_on_error(project_object(&after_track),path,&media_id,backend)?;
-            expected_revision_before_add = production::revision(project_with_track);
-            let timeline_with_track = cleanup_on_error(active_timeline(project_with_track),path,&media_id,backend)?;
-            let new_tracks = timeline_with_track.get("tracks").and_then(Value::as_array).cloned().unwrap_or_default();
-            let new_clips = timeline_with_track.get("clips").and_then(Value::as_array).cloned().unwrap_or_default();
-            let new_editable: Option<Vec<String>> = after_track.get("editableTrackIds")
-                .and_then(Value::as_array)
-                .map(|ids|ids.iter().filter_map(Value::as_str).map(str::to_owned).collect());
-            let candidate = newly_added_track_id(
-                &tracks,
-                &new_tracks,
-                add_track_result.get("createdId").and_then(Value::as_str)
-            );
-            let Some(candidate) = candidate else {
-                cleanup_imported_media(path,&media_id,backend);
-                return Err(failed("Scene Builder did not identify the new HyperFrames top track"));
-            };
-            let candidate_track = new_tracks.iter().find(|track|track.get("id").and_then(Value::as_str)==Some(candidate));
-            let candidate_valid = candidate_track.is_some_and(|track| {
-                track_is_visible(track) && track_is_editable(candidate,new_editable.as_ref())
-            });
-            if !candidate_valid || !track_accepts_render(&new_clips,&new_tracks,candidate,start,duration,allow_overlap) {
-                cleanup_imported_media(path,&media_id,backend);
-                return Err(failed("The newly created HyperFrames track is not visible, editable and clear for this render"));
+                let add_track: concat_project::Command = (
+                    serde_json::from_value(json!({"op":"addTrack"}))
+                        .map_err(|error|failed(format!("Could not build the new top-track command: {error}"))))?;
+                let add_track_result = match backend.call(Request::EditApply {
+                    path:path.to_owned(),
+                    command:Box::new(add_track)
+                }) {
+                    Ok(result) => result,
+                    Err(error) => {
+                        return Err(error);
+                    }
+                };
+                owned_track = add_track_result.get("createdId").and_then(Value::as_str).map(str::to_owned);
+                let after_track = project_view(backend,path)?;
+                let project_with_track = project_object(&after_track)?;
+                expected_revision_before_add = production::revision(project_with_track);
+                let timeline_with_track = active_timeline(project_with_track)?;
+                let new_tracks = timeline_with_track.get("tracks").and_then(Value::as_array).cloned().unwrap_or_default();
+                let new_clips = timeline_with_track.get("clips").and_then(Value::as_array).cloned().unwrap_or_default();
+                let new_editable: Option<Vec<String>> = after_track.get("editableTrackIds")
+                    .and_then(Value::as_array)
+                    .map(|ids|ids.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+                let candidate = newly_added_track_id(
+                    &tracks,
+                    &new_tracks,
+                    add_track_result.get("createdId").and_then(Value::as_str)
+                );
+                let Some(candidate) = candidate else {
+                    return Err(failed("Scene Builder did not identify the new HyperFrames top track"));
+                };
+                owned_track = Some(candidate.to_owned());
+                let candidate_track = new_tracks.iter().find(|track|track.get("id").and_then(Value::as_str)==Some(candidate));
+                let candidate_valid = candidate_track.is_some_and(|track| {
+                    track_is_visible(track) && track_is_editable(candidate,new_editable.as_ref())
+                });
+                if !candidate_valid || !track_accepts_render(&new_clips,&new_tracks,candidate,start,duration,allow_overlap) {
+                    return Err(failed("The newly created HyperFrames track is not visible, editable and clear for this render"));
+                }
+                track_id = candidate.to_owned();
+                created_track = true;
             }
-            track_id = candidate.to_owned();
-            created_track = true;
+        }
+
+        let latest_before_add = project_view(backend,path)?;
+        if let Err(error) = require_revision(&latest_before_add,&expected_revision_before_add) {
+            return Err(error);
+        }
+
+        let add_command = serde_json::from_value(json!({
+            "op":"addClip",
+            "mediaId":media_id,
+            "trackId":track_id,
+            "start":start,
+            "ripple":false
+        })).map_err(|error|failed(format!("Could not build the timeline insert command: {error}")));
+        let add_command: concat_project::Command = add_command?;
+        let add_result = match backend.call(Request::EditApply {
+            path:path.to_owned(),
+            command:Box::new(add_command)
+        }) {
+            Ok(result) => result,
+            Err(error) => {
+                return Err(error);
+            }
+        };
+        let Some(clip_id) = add_result.get("createdId").and_then(Value::as_str).map(str::to_owned) else {
+            return Err(failed("Scene Builder did not return the ID of the newly inserted HyperFrames clip"));
+        };
+
+        let after_add = project_view(backend,path)?;
+        let project_added = project_object(&after_add)?;
+        let timeline_added = active_timeline(project_added)?;
+        let added_clip = timeline_added.get("clips").and_then(Value::as_array)
+            .and_then(|clips|clips.iter().find(|clip| {
+                clip.get("id").and_then(Value::as_str)==Some(clip_id.as_str())
+                    && clip_matches_render(clip,&media_id,&track_id,start,duration,false)
+            }));
+        if added_clip.is_none() {
+            return Err(failed("The exact HyperFrames clip returned by Scene Builder failed its insertion verification"));
+        }
+        let mute_command: concat_project::Command = match serde_json::from_value(json!({
+            "op":"updateClip",
+            "clipId":clip_id,
+            "patch":{"muted":true}
+        })) {
+            Ok(command) => command,
+            Err(error) => {
+                return Err(failed(format!("Could not build the audio-safety patch: {error}")));
+            }
+        };
+        if let Err(error) = backend.call(Request::EditApply {
+            path:path.to_owned(),
+            command:Box::new(mute_command)
+        }) {
+            return Err(error);
+        }
+        let after_mute = project_view(backend,path)?;
+        let final_project = project_object(&after_mute)?;
+        let final_timeline = active_timeline(final_project)?;
+        let final_clips = final_timeline.get("clips").and_then(Value::as_array).cloned().unwrap_or_default();
+        let final_tracks = final_timeline.get("tracks").and_then(Value::as_array).cloned().unwrap_or_default();
+        let final_editable_ids: Option<Vec<String>> = after_mute.get("editableTrackIds")
+            .and_then(Value::as_array)
+            .map(|ids|ids.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+        let final_clip = final_clips.iter().find(|clip|clip.get("id").and_then(Value::as_str)==Some(clip_id.as_str()));
+        let final_track = final_tracks.iter().find(|track|track.get("id").and_then(Value::as_str)==Some(track_id.as_str()));
+        let other_clips: Vec<Value> = final_clips.iter()
+            .filter(|clip|clip.get("id").and_then(Value::as_str)!=Some(clip_id.as_str()))
+            .cloned()
+            .collect();
+        let clip_valid = final_clip.is_some_and(|clip|clip_matches_render(clip,&media_id,&track_id,start,duration,true));
+        let track_valid = final_track.is_some_and(|track| {
+            track_is_visible(track) && track_is_editable(&track_id,final_editable_ids.as_ref())
+        });
+        let stacking_valid = track_accepts_render(&other_clips,&final_tracks,&track_id,start,duration,allow_overlap);
+        if let Err(error) = validate_render_options(&after_mute, &args) {
+            return Err(error);
+        }
+        if project_dimensions(&after_mute) != project_dimensions(&after_import)
+            || project_fps(&after_mute) != project_fps(&after_import)
+            || project_color_space(&after_mute) != project_color_space(&before)
+        {
+            return Err(refused("Scene Builder resolution or frame rate changed during the HyperFrames render; the imported clip was rolled back"));
+        }
+        if !clip_valid || !track_valid || !stacking_valid {
+            return Err(failed("The final HyperFrames clip failed verification: its source, timing, mute state, track visibility or stacking changed during insertion"));
+        }
+
+        Ok(json!({
+            "ok":true,
+            "render":output.to_string_lossy(),
+            "mediaId":media_id,
+            "clipId":clip_id,
+            "trackId":track_id,
+            "createdTrack":created_track,
+            "start":start,
+            "duration":duration,
+            "frameRate":project_fps(&after_import),
+            "resolution":{"width":media_item.get("width"),"height":media_item.get("height")},
+            "hyperframesGpuBrowser":true,
+            "hyperframesHardwareEncoder":args.get("encoder").and_then(Value::as_str).unwrap_or("gpu") == "gpu",
+            "format":args.get("format").and_then(Value::as_str).unwrap_or("mp4"),
+            "transparent":args.get("format").and_then(Value::as_str) == Some("mov"),
+            "colorSpace":project_color_space(&before),
+            "sceneBuilderFinalRenderer":"existing GPU export pipeline",
+            "audioMuted":true,
+            "imported":imported,
+            "hyperframesStderr":tail(&render_output.stderr,1200),
+            "note":"The render is muted and inserted without trimming adjacent scenes. MOV preserves alpha; MP4 is a full-frame scene. Original timeline clips remain in place."
+        }))
+    })();
+    match outcome {
+        Ok(value) => Ok(value),
+        Err(mut error) => {
+            let failures = rollback_render(path, owned_media.as_deref(), owned_track.as_deref(), backend);
+            if !failures.is_empty() {
+                error.message.push_str(&format!(" Cleanup requires attention: {}", failures.join("; ")));
+            }
+            Err(error)
         }
     }
 
-    let latest_before_add = cleanup_on_error(project_view(backend,path),path,&media_id,backend)?;
-    if let Err(error) = require_revision(&latest_before_add,&expected_revision_before_add) {
-        cleanup_imported_media(path,&media_id,backend);
-        return Err(error);
-    }
-
-    let add_command = serde_json::from_value(json!({
-        "op":"addClip",
-        "mediaId":media_id,
-        "trackId":track_id,
-        "start":start,
-        "ripple":false
-    })).map_err(|error|failed(format!("Could not build the timeline insert command: {error}")));
-    let add_command: concat_project::Command = cleanup_on_error(add_command,path,&media_id,backend)?;
-    let add_result = match backend.call(Request::EditApply {
-        path:path.to_owned(),
-        command:Box::new(add_command)
-    }) {
-        Ok(result) => result,
-        Err(error) => {
-            cleanup_imported_media(path,&media_id,backend);
-            return Err(error);
-        }
-    };
-    let Some(clip_id) = add_result.get("createdId").and_then(Value::as_str).map(str::to_owned) else {
-        cleanup_imported_media(path,&media_id,backend);
-        return Err(failed("Scene Builder did not return the ID of the newly inserted HyperFrames clip"));
-    };
-
-    let after_add = match project_view(backend,path) {
-        Ok(view) => view,
-        Err(error) => {
-            cleanup_imported_media(path,&media_id,backend);
-            return Err(error);
-        }
-    };
-    let project_added = match project_object(&after_add) {
-        Ok(project) => project,
-        Err(error) => {
-            cleanup_imported_media(path,&media_id,backend);
-            return Err(error);
-        }
-    };
-    let timeline_added = match active_timeline(project_added) {
-        Ok(timeline) => timeline,
-        Err(error) => {
-            cleanup_imported_media(path,&media_id,backend);
-            return Err(error);
-        }
-    };
-    let added_clip = timeline_added.get("clips").and_then(Value::as_array)
-        .and_then(|clips|clips.iter().find(|clip| {
-            clip.get("id").and_then(Value::as_str)==Some(clip_id.as_str())
-                && clip_matches_render(clip,&media_id,&track_id,start,duration,false)
-        }));
-    if added_clip.is_none() {
-        cleanup_imported_media(path,&media_id,backend);
-        return Err(failed("The exact HyperFrames clip returned by Scene Builder failed its insertion verification"));
-    }
-    let mute_command: concat_project::Command = match serde_json::from_value(json!({
-        "op":"updateClip",
-        "clipId":clip_id,
-        "patch":{"muted":true}
-    })) {
-        Ok(command) => command,
-        Err(error) => {
-            cleanup_imported_media(path,&media_id,backend);
-            return Err(failed(format!("Could not build the audio-safety patch: {error}")));
-        }
-    };
-    if let Err(error) = backend.call(Request::EditApply {
-        path:path.to_owned(),
-        command:Box::new(mute_command)
-    }) {
-        cleanup_imported_media(path,&media_id,backend);
-        return Err(error);
-    }
-    let after_mute = match project_view(backend,path) {
-        Ok(view) => view,
-        Err(error) => {
-            cleanup_imported_media(path,&media_id,backend);
-            return Err(error);
-        }
-    };
-    let final_project = cleanup_on_error(project_object(&after_mute),path,&media_id,backend)?;
-    let final_timeline = cleanup_on_error(active_timeline(final_project),path,&media_id,backend)?;
-    let final_clips = final_timeline.get("clips").and_then(Value::as_array).cloned().unwrap_or_default();
-    let final_tracks = final_timeline.get("tracks").and_then(Value::as_array).cloned().unwrap_or_default();
-    let final_editable_ids: Option<Vec<String>> = after_mute.get("editableTrackIds")
-        .and_then(Value::as_array)
-        .map(|ids|ids.iter().filter_map(Value::as_str).map(str::to_owned).collect());
-    let final_clip = final_clips.iter().find(|clip|clip.get("id").and_then(Value::as_str)==Some(clip_id.as_str()));
-    let final_track = final_tracks.iter().find(|track|track.get("id").and_then(Value::as_str)==Some(track_id.as_str()));
-    let other_clips: Vec<Value> = final_clips.iter()
-        .filter(|clip|clip.get("id").and_then(Value::as_str)!=Some(clip_id.as_str()))
-        .cloned()
-        .collect();
-    let clip_valid = final_clip.is_some_and(|clip|clip_matches_render(clip,&media_id,&track_id,start,duration,true));
-    let track_valid = final_track.is_some_and(|track| {
-        track_is_visible(track) && track_is_editable(&track_id,final_editable_ids.as_ref())
-    });
-    let stacking_valid = track_accepts_render(&other_clips,&final_tracks,&track_id,start,duration,allow_overlap);
-    if let Err(error) = require_sdr(&after_mute) {
-        cleanup_imported_media(path,&media_id,backend);
-        return Err(error);
-    }
-    if project_dimensions(&after_mute) != project_dimensions(&after_import)
-        || project_fps(&after_mute) != project_fps(&after_import)
-    {
-        cleanup_imported_media(path,&media_id,backend);
-        return Err(refused("Scene Builder resolution or frame rate changed during the HyperFrames render; the imported clip was rolled back"));
-    }
-    if !clip_valid || !track_valid || !stacking_valid {
-        cleanup_imported_media(path,&media_id,backend);
-        return Err(failed("The final HyperFrames clip failed verification: its source, timing, mute state, track visibility or stacking changed during insertion"));
-    }
-
-    Ok(json!({
-        "ok":true,
-        "render":output.to_string_lossy(),
-        "mediaId":media_id,
-        "clipId":clip_id,
-        "trackId":track_id,
-        "createdTrack":created_track,
-        "start":start,
-        "duration":duration,
-        "frameRate":project_fps(&after_import),
-        "resolution":{"width":media_item.get("width"),"height":media_item.get("height")},
-        "hyperframesGpuBrowser":true,
-        "hyperframesHardwareEncoder":true,
-        "sceneBuilderFinalRenderer":"existing GPU export pipeline",
-        "audioMuted":true,
-        "imported":imported,
-        "hyperframesStderr":tail(&render_output.stderr,1200),
-        "note":"The MP4 is a full-frame opaque scene. The render is inserted on a free topmost visible editable track (or a new top track). Original timeline clips remain in place. Include every desired visual element in the HyperFrames composition; the imported clip is muted to preserve existing narration/music."
-    }))
 }
 
 fn doctor() -> Result<Value, ApiError> {
@@ -3021,4 +3141,41 @@ mod tests {
         assert!(!track_obscured_by_above(&clips,&tracks,"T1",2.5,1.0));
         assert!(track_accepts_render(&clips,&tracks,"T1",2.5,1.0,false));
     }
+    #[test]
+    fn signal_validation_rejects_lost_alpha_and_hdr_fallback() {
+        assert!(validate_signal_metadata(&json!({"pix_fmt":"yuv420p"}),"sdr","mov").is_err());
+        assert!(validate_signal_metadata(&json!({"pix_fmt":"yuva444p12le"}),"sdr","mov").is_ok());
+        let hlg = json!({"codec_name":"hevc","pix_fmt":"yuv420p10le","color_primaries":"bt2020","color_transfer":"arib-std-b67"});
+        assert!(validate_signal_metadata(&hlg,"hlg","mp4").is_ok());
+        assert!(validate_signal_metadata(&hlg,"pq","mp4").is_err());
+        assert!(validate_signal_metadata(&hlg,"sdr","mp4").is_err());
+        assert!(validate_signal_metadata(&json!({"codec_name":"h264","pix_fmt":"yuv420p"}),"hlg","mp4").is_err());
+    }
+
+    #[test]
+    fn cut_overlay_is_frame_aligned_and_keeps_source_timing() {
+        let view = json!({"project":{"activeTimelineId":"main","timelines":[{
+            "id":"main","video":{"rateNum":30,"rateDen":1},"clips":[
+                {"id":"out","trackId":"V1","kind":"video","start":0.0,"duration":5.0},
+                {"id":"in","trackId":"V1","kind":"image","start":5.0,"duration":5.0}
+            ]
+        }]}});
+        let original = view.clone();
+        assert_eq!(overlay_start(&json!({"cutClipId":"in"}),&view,2.0).unwrap(),4.0);
+        assert_eq!(overlay_start(&json!({"cutClipId":"in","offsetFrames":3}),&view,2.0).unwrap(),4.1);
+        assert!(overlay_start(&json!({"cutClipId":"out"}),&view,2.0).is_err());
+        assert!(overlay_start(&json!({"cutClipId":"in","offsetFrames":300}),&view,2.0).is_err());
+        assert_eq!(view,original);
+    }
+
+    #[test]
+    fn transparent_encoding_is_explicit_and_never_silent_hdr_fallback() {
+        let sdr = json!({"project":{"timelines":[{"video":{"colorSpace":"sdr"}}]}});
+        assert!(validate_render_options(&sdr,&json!({"format":"mov"})).is_err());
+        assert!(validate_render_options(&sdr,&json!({"format":"mov","encoder":"software"})).is_ok());
+        let hdr = json!({"project":{"timelines":[{"video":{"colorSpace":"pq"}}]}});
+        assert!(validate_render_options(&hdr,&json!({"format":"mov","encoder":"software"})).is_err());
+        assert!(validate_render_options(&hdr,&json!({"format":"mp4"})).is_ok());
+    }
+
 }

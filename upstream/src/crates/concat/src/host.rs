@@ -557,7 +557,7 @@ fn check_live_command(command: &concat_project::Command, depth: usize) -> Result
         C::FrameClip { .. } | C::DetachAudio { .. } | C::ExtractAudio { .. } | C::ReattachAudio { .. } |
         C::ApplySpeechDucking { .. } if depth == 0 => Ok(()),
         C::ApplyMusicDucking { .. } | C::ClearMusicDucking { .. } |
-        C::AddTrack { .. } | C::RemoveTrack { .. } | C::SetTrackFlag { .. } |
+        C::AddTrack { .. } | C::RemoveTrack { .. } | C::RemoveEmptyTrack { .. } | C::SetTrackFlag { .. } |
         C::AddTimeline | C::RemoveTimeline { .. } | C::SetTimelineVideo { .. } |
         C::SetTimelineBackground { .. } | C::RenameTimeline { .. } |
         C::SelectTimeline { .. } | C::MoveTimeline { .. } | C::SetMediaColorRange { .. } => Ok(()),

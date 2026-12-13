@@ -91,7 +91,12 @@
     "concat.iris",
     "concat.film-burn",
     "concat.light-leak-transition",
-    "concat.zoom-blur-transition"
+    "concat.zoom-blur-transition",
+    "concat.ripple",
+    "concat.crosswarp",
+    "concat.flip",
+    "concat.linear-blur",
+    "concat.swap"
   ],
   "filters": [
     "concat.look.crystal-honey",

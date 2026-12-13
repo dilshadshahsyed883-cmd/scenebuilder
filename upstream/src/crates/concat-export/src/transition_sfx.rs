@@ -53,6 +53,8 @@ fn choice(id: &str, duration: f64) -> Option<(Sound, Motion)> {
         "concat.door-reveal" =>
             (if duration < 0.35 {"sfx.pack-whoosh-04"} else {"sfx.pack-transition-01"}, Sweep),
         "concat.clock-wipe" => ("sfx.pack-whoosh-06", Soft),
+        "concat.crosswarp" | "concat.linear-blur" => ("sfx.pack-whoosh-01", Sweep),
+        "concat.flip" | "concat.swap" => ("sfx.pack-whoosh-02", Sweep),
         "concat.ripple" => ("sfx.pack-whoosh-06", Soft),
         "concat.cube" => ("sfx.pack-whoosh-02", Sweep),
         "concat.iris" => ("sfx.pack-whoosh-08", Soft),

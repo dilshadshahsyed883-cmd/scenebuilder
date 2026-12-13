@@ -80,28 +80,26 @@ Status meanings:
 | `blurSlide()` | `concat.motion-blur-slide` | Related, not equivalent: directional push/seam blur is not shutter-angle temporal sampling. |
 | `bookFlip()` | `concat.page-curl` | Related, not equivalent: page-curl reveal is not the shaded 3D book-page turn. |
 | `clockWipe()` | `concat.clock-wipe` | Native match: radial clock reveal. |
-| `crosswarp()` | — | No direct mapping: no matching cross-axis warp presentation. |
+| `crosswarp()` | `concat.crosswarp` | Native counterpart: opposing horizontal/vertical source warps. Visual parity unverified. |
 | `crossZoom()` | `concat.smooth-zoom`, `concat.zoom-blur-transition` | Related, not equivalent: zoom/crossfade treatments exist, but not the same moving-centre dual-scene warp. |
 | `cube()` | `concat.cube` | Native match: 3D cube-face rotation. |
 | `dissolve()` | `concat.cross-dissolve`, `concat.blur-dissolve` | Related, not equivalent: the Remotion glowing-edge burn-through is not established by these IDs. |
 | `dreamyZoom()` | `concat.smooth-zoom`, `concat.zoom-blur-transition` | Related, not equivalent: no matching white-flash plus gentle-rotation presentation. |
 | `fade()` | `fade-black`, `fade-white`, `concat.cross-dissolve` | Native fade family; exact presentation details differ by preset. |
 | `filmBurn()` | `concat.film-burn` | Native match: over-exposed film-burn transition. |
-| `flip()` | — | No direct mapping: page curl is not a simple scene flip. |
+| `flip()` | `concat.flip` | Native counterpart: shaded vertical-axis face flip. Visual parity unverified. |
 | `iris()` | `concat.iris` | Native match: circular reveal from the centre. |
-| `linearBlur()` | — | No direct transition mapping. Clip-level motion blur and motion-blur-slide are different operations. |
+| `linearBlur()` | `concat.linear-blur` | Native counterpart: nine-tap horizontal blur across a scene blend. Visual parity unverified. |
 | `none()` | Plain cut | Native baseline: no visual transition. |
 | `pushCut()` | `concat.push`, `native-push` | Related, not equivalent: push exists, but the punch/flash treatment is not established. |
 | `ripple()` | `concat.ripple` | Native match: travelling radial wave displaces the outgoing scene while the incoming scene is revealed. |
 | `slide()` | `concat.push`, legacy `push` / `slide` | Native slide/push family; direction and exact scene motion require parity verification. |
-| `swap()` | — | No direct mapping: no perspective/reflection scene swap. |
+| `swap()` | `concat.swap` | Native counterpart: scaled scene cards pass with a reflected lower edge. Visual parity unverified. |
 | `wipe()` | `concat.linear-wipe`, `concat.clock-wipe`, `concat.iris`, legacy `wipe-left/right` | Native wipe family; these are distinct geometries, not one interchangeable effect. |
 | `zoomBlur()` | `concat.zoom-blur-transition` | Native match: radial zoom-blur transition. |
 | `zoomInOut()` | `concat.smooth-zoom` | Related, not equivalent: no two-stage zoom-in / crossfade / zoom-out sequence. |
 
-**Audit result:** the reference catalogue has 21 built-in presentations. Four have no direct mapping in the inspected native transition registry: `crosswarp`, `flip`, `linearBlur` and `swap`. Several others have related but behaviorally different treatments. The earlier inventory wording that listed “linear blur” as an existing transition was too broad: no corresponding transition package/ID is dispatched by the current Python CUDA worker; clip-level motion blur is not a substitute.
-
-The coverage audit is complete as an inventory, not as a visual acceptance test. `concat.ripple` is now implemented as the first verified missing presentation, with a native package, CUDA worker dispatch, WGSL probes and SFX mapping. Do not add another effect solely because its name resembles a reference presentation.
+**Audit result:** the 21-presentation inventory now includes native counterparts for crosswarp, flip, linearBlur and swap in addition to ripple. Each new counterpart has a desktop effect manifest, WGSL shader/endpoint probes, CUDA worker dispatch, bounded intensity and render-only SFX mapping. They are original native implementations, not a pixel-for-pixel Remotion parity claim. Source and regression coverage have been authored; none of the new tests, builds or GPU/visual acceptance runs has been executed.
 
 The native transition engine uses half-open frame spans and explicit SFX mappings. The procedural overlay catalogue and native clip effects remain separate capabilities; their presence does not count as transition-presentation coverage.
 
@@ -111,8 +109,8 @@ The native transition engine uses half-open frame spans and explicit SFX mapping
 | --- | --- | --- |
 | 1 | Shared timing contract | **Implemented:** six bounded curves, deterministic frame-index evaluation, linear default and exact endpoints across desktop preview/export and Python CUDA |
 | 2 | Transition motion blur | Hybrid CUDA, desktop WGPU monitor-preview and local WGPU export source implementations committed; bounded opt-in controls and regression tests authored. Test execution, real NVIDIA acceptance, nested-scope equivalence and visual parity remain pending. |
-| 3 | Cut-relative overlays | Pending: center on a selected cut, support an integer-frame offset and preserve both scene durations |
-| 4 | Presentation audit | **Audit complete:** 21 reference presentations classified; `concat.ripple` implemented as the first verified missing effect; four no-direct-mapping entries remain |
+| 3 | Cut-relative overlays | Source implemented: hyperframes_render cutClipId + offsetFrames centers a rendered overlay on a validated adjacent cut, preserves both scene durations and refuses out-of-bounds placement. Runtime acceptance pending. |
+| 4 | Presentation audit | **Audit complete:** 21 reference presentations classified; `concat.ripple` implemented as the first verified missing effect; four formerly missing native counterparts are implemented; visual acceptance remains pending |
 | 5 | Visual acceptance | Pending: compare desktop preview with real NVIDIA CUDA exports, including alpha, timing, SFX and render cost |
 
 ## Acceptance rules
@@ -120,7 +118,7 @@ The native transition engine uses half-open frame spans and explicit SFX mapping
 - Keep the current HyperFrames integration inside Scene Builder's existing MCP. Do not
   introduce a second MCP server or a separate editing application.
 - Keep HyperFrames' browser-GPU capture distinct from Scene Builder's final GPU export.
-- Do not add Remotion as a runtime renderer or silently switch to CPU rendering.
+- Do not add Remotion as a runtime renderer. Browser capture requires GPU; MP4 uses hardware encoding. Transparent ProRes MOV permits CPU encoding only through the explicit encoder=software option; no silent fallback.
 - Preserve source footage, narration timing, authored timeline edits and existing
   project contracts.
 - Keep desktop catalogue metadata, shared MCP schemas, GPU preflight, CUDA kernels,

@@ -37,6 +37,19 @@ pub(super) fn apply(
             })
         }
 
+        Command::RemoveEmptyTrack { track_id } => {
+            let timeline = project.active_mut();
+            if !timeline.tracks.iter().any(|track| track.id == track_id) {
+                return Ok(Outcome::default());
+            }
+            if timeline.tracks.len() <= 1 { return Err(CommandError::LastTrack); }
+            if timeline.clips.iter().any(|clip| clip.track_id == track_id) {
+                return Err(CommandError::UnsafeEdit { reason: "The rollback track acquired content; it was preserved".into() });
+            }
+            timeline.tracks.retain(|track| track.id != track_id);
+            Ok(Outcome { created_id: None, applied: true })
+        }
+
         Command::RemoveTrack { track_id } => {
             let timeline = project.active_mut();
             if timeline.tracks.len() <= 1 {
