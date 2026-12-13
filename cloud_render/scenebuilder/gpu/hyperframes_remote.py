@@ -562,7 +562,15 @@ class HyperFramesCapture:
         self.stderr_thread = None
         self.closed = False
         self.cp = cuda()
+        self.cuda_device_count = int(self.cp.cuda.runtime.getDeviceCount())
+        if self.cuda_device_count != 1:
+            raise RuntimeError(
+                "HyperFrames requires exactly one CUDA-visible NVIDIA device; "
+                f"found {self.cuda_device_count}"
+            )
         self.device_id = self.cp.cuda.Device().id
+        if self.device_id != 0:
+            raise RuntimeError("The sole CUDA-visible NVIDIA device must be selected as device ordinal zero")
         properties = self.cp.cuda.runtime.getDeviceProperties(self.device_id)
         self.cuda_properties = properties
         name = properties.get("name", "")
@@ -891,6 +899,7 @@ class HyperFramesCapture:
             "hyperframes_visible_nvidia_gpu": self.visible_gpu,
             "hyperframes_cuda_device": self.device_name,
             "hyperframes_cuda_device_ordinal": self.device_id,
+            "hyperframes_cuda_visible_device_count": self.cuda_device_count,
         }
 
     def close(self):
