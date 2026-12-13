@@ -553,7 +553,9 @@ impl ProjectPackage {
                 project.active_mut().tracks.push(Track{id:track_id.to_owned(),..Track::default()});
             }
         }
-        project.active_mut().clips.extend(clips);
+        let timeline=project.active_mut();
+        timeline.clips.extend(clips);
+        timeline.clips.sort_by(|a,b|a.start.total_cmp(&b.start));
         Ok(())
     }
     fn resolve_placements(&mut self,value:&Value,cache:&Path)->Result<(),String>{

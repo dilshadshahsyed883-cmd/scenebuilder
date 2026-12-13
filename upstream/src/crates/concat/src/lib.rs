@@ -4420,7 +4420,7 @@ fn c_builder_load_input_with_mode(studio:&mut Studio,path:std::path::PathBuf,fol
                 let kind=if package.sections.len()>1{"Section project"}else{"Single narration project"};
                 let summary=format!("{kind} — {}: {} audio(s), {:.2}s narration, {} supporting clips. {}",
                     package.name,package.sections.len(),package.duration(),package.placements.len(),
-                    if package.analysis.is_some(){"Narration text ready; available transcripts validated."}else{"No transcript; duration-based coverage ready; manual media selection available."});
+                    if package.analysis.is_some(){"Narration text ready; available transcripts validated."}else{"No transcript; narration duration loaded; manual media selection available."});
                 let clips_folder=package.clips_folder.clone();
                 studio.c_builder.project_package=Some(package);
                 if let Some(alignment)=alignment{
