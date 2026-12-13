@@ -25,7 +25,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 
-from ..hybrid.compositor import Layer, composite
+from ..hybrid.compositor import BLEND_MODES, Layer, composite
 from ..hybrid.contract import cuda, rgba
 from ..hybrid.project import FPS, HEIGHT, WIDTH
 
@@ -138,8 +138,11 @@ def _load_bindings(project: Path):
             raise RuntimeError(f"HyperFrames source range exceeds composition {composition_id}")
         if binding.get("alpha") is not True:
             raise RuntimeError("Remote HyperFrames compositor currently requires transparent alpha output")
-        if binding.get("blend") != "normal":
-            raise RuntimeError(f"Remote HyperFrames compositor does not support blend mode {binding.get('blend')!r}")
+        blend = binding.get("blend", "normal")
+        if blend not in BLEND_MODES:
+            raise RuntimeError(
+                f"Unsupported HyperFrames blend mode {blend!r}; supported modes: {', '.join(BLEND_MODES)}"
+            )
         track_index = binding.get("trackIndex")
         if type(track_index) is not int or not 0 <= track_index <= 1024:
             raise RuntimeError("Invalid HyperFrames composition trackIndex")
@@ -166,6 +169,7 @@ def _load_bindings(project: Path):
             "speed": speed,
             "sourceSpan": source_span,
             "opacity": opacity,
+            "blend": blend,
             "scale": scale,
             "offsetX": offset_x,
             "offsetY": offset_y,
@@ -876,7 +880,10 @@ class HyperFramesCapture:
             source_frame = int(round(source_time * FPS))
             source_frame = min(max(0, source_frame), max(0, math.ceil(binding["compositionDuration"] * FPS) - 1))
             source_time = source_frame / FPS
-            layers.append(Layer(self._capture_texture(binding, source_time, source_frame)))
+            layers.append(Layer(
+                self._capture_texture(binding, source_time, source_frame),
+                blend=binding["blend"],
+            ))
         if not layers:
             return canvas
         return composite([Layer(canvas), *layers], width=WIDTH, height=HEIGHT, background=(0.0, 0.0, 0.0, 1.0))
@@ -892,7 +899,8 @@ class HyperFramesCapture:
             "hyperframes_frame_transfer_verified": self.uploaded_frames > 0,
             "hyperframes_zero_copy": False,
             "hyperframes_frames_uploaded": self.uploaded_frames,
-            "hyperframes_compositor": "existing-cupy-cuda-rgba-source-over",
+            "hyperframes_compositor": "existing-cupy-cuda-rgba-blend",
+            "hyperframes_blend_modes": sorted({item["blend"] for item in self.bindings}),
             "hyperframes_encoder": "nvenc-h264-final-only",
             "hyperframes_intermediate_video_encodes": 0,
             "hyperframes_final_video_encodes": 1,
