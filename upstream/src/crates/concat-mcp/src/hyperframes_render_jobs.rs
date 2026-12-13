@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock, atomic::AtomicBool};
 
 struct State {
     phase: String,
+    progress: Option<Value>,
     logs: String,
     error: Option<String>,
     output: Option<PathBuf>,
@@ -23,7 +24,13 @@ pub(super) struct Control {
 impl Control {
     pub(super) fn cancelled(&self) -> bool { self.cancel.load(Ordering::SeqCst) }
     pub(super) fn phase(&self, phase: &str) {
-        if let Ok(mut state) = self.state.lock() { state.phase = phase.to_owned(); }
+        if let Ok(mut state) = self.state.lock() {
+            state.phase = phase.to_owned();
+            state.progress = Some(json!({
+                "stage": phase,
+                "percent": if phase == "queued" { Some(0) } else if phase == "ready" { Some(100) } else { None }
+            }));
+        }
     }
     pub(super) fn logs(&self, stdout: &Path, stderr: &Path) {
         // Read only a bounded tail; do not load growing logs into MCP memory.
@@ -36,8 +43,51 @@ impl Control {
             let _ = file.take(4096).read_to_end(&mut bytes);
             String::from_utf8_lossy(&bytes).into_owned()
         }
-        if let Ok(mut state) = self.state.lock() { state.logs = format!("{}\n{}",log_tail(stdout),log_tail(stderr)); }
+        if let Ok(mut state) = self.state.lock() {
+            state.logs = format!("{}\n{}",log_tail(stdout),log_tail(stderr));
+            let latest = state.logs.lines().rev().find(|line| {
+                let lower = line.to_ascii_lowercase();
+                lower.contains("browser") || lower.contains("frame") || lower.contains("encoding")
+                    || lower.contains("muxing") || lower.contains("checking")
+            }).map(str::to_owned);
+            if let Some(line) = latest {
+                let lower = line.to_ascii_lowercase();
+                if lower.contains("encoding") || lower.contains("muxing") {
+                    state.phase = "encoding".into();
+                    state.progress = Some(json!({"stage":"encoding","percent":null,"message":line.trim()}));
+                } else if let Some((done,total,reported)) = frame_progress(&line) {
+                    let percent = reported.unwrap_or_else(|| done.saturating_mul(100).checked_div(total.max(1)).unwrap_or(0).min(100));
+                    state.phase = "capturing_frames".into();
+                    state.progress = Some(json!({
+                        "stage":"capturing_frames","framesCompleted":done,"framesTotal":total,
+                        "percent":percent,"message":format!("{done}/{total} frames")
+                    }));
+                } else if lower.contains("browser") || lower.contains("checking") {
+                    state.phase = "preparing_browser".into();
+                    state.progress = Some(json!({"stage":"preparing_browser","percent":null,"message":line.trim()}));
+                }
+            }
+        }
     }
+}
+
+fn frame_progress(line: &str) -> Option<(u64,u64,Option<u64>)> {
+    let lower = line.to_ascii_lowercase();
+    let frame_position = lower.find("frame")?;
+    let slash = line[..frame_position].rfind('/')?;
+    let before = line[..slash].trim_end();
+    let done_start = before.rfind(|character: char| !character.is_ascii_digit()).map_or(0, |index| index + 1);
+    let done = before[done_start..].parse::<u64>().ok()?;
+    let after = line[slash + 1..].trim_start();
+    let total_end = after.find(|character: char| !character.is_ascii_digit()).unwrap_or(after.len());
+    let total = after[..total_end].parse::<u64>().ok()?;
+    if total == 0 || done > total { return None; }
+    let percent = line.find('%').and_then(|end| {
+        let prefix = line[..end].trim_end();
+        let start = prefix.rfind(|character: char| !character.is_ascii_digit()).map_or(0, |index| index + 1);
+        prefix[start..].parse::<u64>().ok()
+    }).filter(|value| *value <= 100);
+    Some((done,total,percent))
 }
 
 fn jobs() -> &'static Mutex<HashMap<String, Arc<Control>>> {
@@ -54,19 +104,20 @@ fn job(args: &Value) -> Result<(String,Arc<Control>),ApiError> {
     Ok((id,control))
 }
 
-pub(super) fn start(args: Value, backend: &mut dyn Backend) -> Result<Value,ApiError> {
+pub(super) fn start(mut args: Value, backend: &mut dyn Backend) -> Result<Value,ApiError> {
     let path = string_arg(&args,"path")?;
     let root = canonical_project(path)?;
     let view = project_view(backend,path)?;
     require_revision(&view,string_arg(&args,"expectedRevision")?)?;
     validate_render_options(&view,&args)?;
     let workspace = ensure_workspace(&root,&view)?;
+    let id = format!("hf-{}",unique_token());
+    args["jobId"] = json!(id);
     let control = Arc::new(Control {
         path:root, args:args.clone(), started:Instant::now(), cancel:AtomicBool::new(false),
         worker:Mutex::new(None),
-        state:Mutex::new(State { phase:"queued".into(), logs:String::new(), error:None, output:None }),
+        state:Mutex::new(State { phase:"queued".into(), progress:Some(json!({"stage":"queued","percent":0})), logs:String::new(), error:None, output:None }),
     });
-    let id = format!("hf-{}",unique_token());
     {
         let mut registry = jobs().lock().map_err(|_|failed("Render job registry unavailable"))?;
         if registry.values().any(|job| job.path == control.path && job.state.lock()
@@ -81,17 +132,20 @@ pub(super) fn start(args: Value, backend: &mut dyn Backend) -> Result<Value,ApiE
         registry.insert(id.clone(),control.clone());
     }
     let worker = control.clone();
+    let worker_args = args.clone();
     let spawned = thread::Builder::new().name("hyperframes-render".into()).spawn(move || {
-        let result = render_scene(&args,&view,&workspace,Some(&worker));
+        let result = render_scene(&worker_args,&view,&workspace,Some(&worker));
         if let Ok(mut state) = worker.state.lock() {
             match result {
                 Ok((output,logs)) if !worker.cancelled() => {
-                    state.phase = "ready".into(); state.output = Some(output);
+                    state.phase = "ready".into(); state.progress = Some(json!({"stage":"ready","percent":100})); state.output = Some(output);
                     state.logs = tail(&logs.stderr,4096);
                 }
-                Ok((output,_)) => { let _ = fs::remove_file(output); state.phase = "cancelled".into(); }
+                Ok((output,_)) => { let _ = fs::remove_file(output); state.phase = "cancelled".into(); state.progress = Some(json!({"stage":"cancelled","percent":null})); }
                 Err(error) => {
-                    state.phase = if worker.cancelled() { "cancelled" } else { "failed" }.into();
+                    let phase = if worker.cancelled() { "cancelled" } else { "failed" };
+                    state.phase = phase.into();
+                    state.progress = Some(json!({"stage":phase,"percent":null}));
                     state.error = Some(error.message);
                 }
             }
@@ -112,7 +166,7 @@ pub(super) fn status(args: Value) -> Result<Value,ApiError> {
     let (id,control) = job(&args)?;
     let state = control.state.lock().map_err(|_|failed("Render job state unavailable"))?;
     Ok(json!({"jobId":id,"phase":state.phase,"elapsedSeconds":control.started.elapsed().as_secs_f64(),
-        "cancelRequested":control.cancelled(),"logs":state.logs,"error":state.error,"render":state.output,
+        "cancelRequested":control.cancelled(),"progress":state.progress,"logs":state.logs,"error":state.error,"render":state.output,
         "readyToImport":state.phase == "ready","sessionScoped":true}))
 }
 
@@ -125,6 +179,7 @@ pub(super) fn cancel(args: Value) -> Result<Value,ApiError> {
         if state.phase == "ready" {
             if let Some(output) = &state.output { fs::remove_file(output).map_err(|e|failed(format!("Could not remove cancelled render: {e}")))?; }
             state.output = None; state.phase = "cancelled".into();
+            state.progress = Some(json!({"stage":"cancelled","percent":null}));
         }
     }
     status(args)
@@ -137,6 +192,7 @@ pub(super) fn import(args: Value, backend: &mut dyn Backend) -> Result<Value,Api
         if state.phase != "ready" || control.cancelled() { return Err(refused("Render job is not ready for import")); }
         let output = state.output.clone().ok_or_else(||failed("Render job has no output"))?;
         state.phase = "importing".into();
+        state.progress = Some(json!({"stage":"importing","percent":100}));
         (output,state.logs.clone())
     };
     let mut original = control.args.clone();
@@ -145,7 +201,9 @@ pub(super) fn import(args: Value, backend: &mut dyn Backend) -> Result<Value,Api
     original["expectedRevision"] = args["expectedRevision"].clone();
     let result = import_render(original,backend,Some((output,CliOutput { stdout:String::new(),stderr:logs,success:true,exit_code:Some(0) })));
     if let Ok(mut state) = control.state.lock() {
-        state.phase = if result.is_ok() { "imported" } else { "ready" }.into();
+        let phase = if result.is_ok() { "imported" } else { "ready" };
+        state.phase = phase.into();
+        state.progress = Some(json!({"stage":phase,"percent":100}));
         state.error = result.as_ref().err().map(|e|e.message.clone());
     }
     result
