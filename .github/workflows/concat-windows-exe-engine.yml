@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   native-editor-windows:
-    if: ${{ github.ref == 'refs/heads/main' }}
+    if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/hyperframes' }}
     outputs:
       matching: ${{ steps.matching.outputs.required }}
     runs-on: windows-2022
