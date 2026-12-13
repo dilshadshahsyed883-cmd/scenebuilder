@@ -285,7 +285,7 @@ fn group_words(
         }
         let sentence_end = ends_sentence(&word.text);
         current.push(word.clone());
-        if sentence_end {
+        if sentence_end || word.page_break_after {
             push_caption_groups(&mut groups, &mut current, maximum);
         }
     }
