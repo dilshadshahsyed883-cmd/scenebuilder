@@ -331,7 +331,7 @@ fn reap_stale_jobs(
         };
         let phase = status["phase"].as_str().unwrap_or("unknown").to_owned();
         remember_phase(&job_id, &phase);
-        if !active_phase(&phase) {
+        if matches!(phase.as_str(), "importing" | "imported") || !active_phase(&phase) {
             continue;
         }
         let expired = meta.started.elapsed() >= JOB_TTL;
