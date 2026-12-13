@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import zipfile
 from pathlib import Path
 from cloud_render.scenebuilder.project_bundle import pack
+from cloud_render.scenebuilder.gpu.caption_jobs import CaptionCancelled
 
 from cloud_render.scenebuilder.gpu.worker import Handler, RenderWorker, SaladDualStackHTTPServer, WorkerError, concat_stage1_plan
 
@@ -82,17 +83,34 @@ class WorkerTests(unittest.TestCase):
             return SimpleNamespace(returncode=1)
 
         (self.worker.state / "abc.render.error").write_text("stale error", encoding="utf-8")
-        with patch("cloud_render.scenebuilder.gpu.worker.subprocess.run", side_effect=fail):
+        with patch("cloud_render.scenebuilder.gpu.worker.RenderWorker._run_cancellable", side_effect=fail):
             self.add()
             self.wait()
         self.assertEqual(self.worker.status("abc")["state"], "failed")
         self.assertEqual(self.worker.status("abc")["error"], message)
 
     def test_hybrid_exit_without_error_keeps_generic_fallback(self):
-        with patch("cloud_render.scenebuilder.gpu.worker.subprocess.run",
+        with patch("cloud_render.scenebuilder.gpu.worker.RenderWorker._run_cancellable",
                    return_value=SimpleNamespace(returncode=1)):
             with self.assertRaisesRegex(RuntimeError, "exited with code 1"):
                 self.worker._hybrid_render("abc", Path("project"), Path("output"))
+
+    def test_renderer_subprocess_is_terminated_when_cancelled(self):
+        cancel = threading.Event()
+        def request_cancel():
+            time.sleep(0.2)
+            cancel.set()
+        requester = threading.Thread(target=request_cancel, daemon=True)
+        requester.start()
+        started = time.monotonic()
+        with self.assertRaises(CaptionCancelled):
+            self.worker._run_cancellable(
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                cancel=cancel, timeout=60, capture_output=True,
+            )
+        requester.join(timeout=2)
+        self.assertFalse(requester.is_alive())
+        self.assertLess(time.monotonic() - started, 5)
 
     def test_refuse_wrong_checksum_duplicate_and_bad_ids(self):
         with self.assertRaises(WorkerError):
