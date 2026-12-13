@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Scene Builder HyperFrames Preview</title>
+  <style>
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
+    #scene-builder-hyperframes-frame { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; }
+  </style>
+</head>
+<body>
+  <iframe id="scene-builder-hyperframes-frame" src="index.html" allow="autoplay; fullscreen"></iframe>
+  <script>
+    (() => {
+      const frame = document.getElementById("scene-builder-hyperframes-frame");
+      window.__sceneBuilderSeek = async (time) => {
+        const runtime = frame && frame.contentWindow;
+        if (!runtime) throw new Error("HyperFrames composition frame is not available");
+        if (runtime.__playerReady && typeof runtime.__playerReady.then === "function") await runtime.__playerReady;
+        if (runtime.__renderReady && typeof runtime.__renderReady.then === "function") await runtime.__renderReady;
+        runtime.postMessage({ source: "hf-parent", type: "control", action: "seek", time }, "*");
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      };
+    })();
+  </script>
+</body>
+</html>
