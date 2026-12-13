@@ -84,7 +84,8 @@ def _load_bindings(project: Path):
     ]
     if not visible_visual_tracks:
         raise RuntimeError("No visible native video track is available for HyperFrames overlays")
-    topmost_track = visible_visual_tracks[-1]
+    # Timeline tracks are serialized top-to-bottom; the first visible visual lane is topmost.
+    topmost_track = visible_visual_tracks[0]
     result = []
     seen = set()
     for binding in bindings:
