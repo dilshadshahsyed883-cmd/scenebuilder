@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import subprocess
 import sys
 import tempfile
 import threading
@@ -13,10 +14,15 @@ import unittest
 import wave
 
 from cloud_render.scenebuilder.gpu.worker import Handler, RenderWorker, SaladDualStackHTTPServer
+from cloud_render.scenebuilder.gpu.hyperframes_remote import _find_browser
 from cloud_render.scenebuilder.gpu.caption_jobs import preset_template
 from cloud_render.scenebuilder.hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION
 
 expected = os.environ['EXPECTED_SOURCE_SHA']
+browser = _find_browser()
+assert "chrome-headless-shell" in browser.name, f"Expected the pinned Chrome Headless Shell, got {browser}"
+browser_version = subprocess.run([str(browser), "--version"], capture_output=True, text=True, timeout=15)
+assert browser_version.returncode == 0, "Chrome Headless Shell failed its executable smoke: " + browser_version.stderr[-1000:]
 assert os.environ['CONCAT_SOURCE_SHA'] == expected
 # Prove tests use the exact application sources actually copied into the image.
 for folder in ('hybrid', 'gpu'):
@@ -87,4 +93,5 @@ print(json.dumps({'source_sha': expected, 'render_contract': capabilities['rende
     'worker_startup': 'passed', 'authenticated_capabilities': 'passed', 'presets': 9,
     'asr_model_assets': models, 'asr_decoder_smoke': 'passed', 'runtime_versions': versions,
     'tests_run': result.testsRun, 'hardware_skips': len(result.skipped),
+    'hyperframes_browser': str(browser), 'hyperframes_browser_version': (browser_version.stdout or browser_version.stderr).strip(),
     'physical_gpu_verified': False}, indent=2))
