@@ -1111,8 +1111,14 @@ def main():
     port = int(os.getenv("PORT", "8080"))
     server = SaladDualStackHTTPServer(("::", port), Handler)
     server.worker = worker
+    def request_shutdown(signum, frame):
+        raise KeyboardInterrupt(f"GPU worker received signal {signum}")
+
+    signal.signal(signal.SIGTERM, request_shutdown)
     try:
         server.serve_forever(poll_interval=0.5)
+    except KeyboardInterrupt:
+        pass
     finally:
         server.server_close()
         worker.shutdown(cancel_active=True)
