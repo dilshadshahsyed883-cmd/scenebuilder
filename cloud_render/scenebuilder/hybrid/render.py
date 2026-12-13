@@ -820,7 +820,7 @@ def timeline_frames(plan, temporary, log, profiler=None):
                         excluded_ids=excluded_ids, excluded_cuts=excluded_cuts,
                         temporal_enabled=False)
                 sampled_frames.append((sample, weight))
-        return temporal_blend_frames(sampled_frames)
+            return temporal_blend_frames(sampled_frames)
 
 
     def render_parent_surface(group_id, sample_index, placement_index, excluded_ids,
