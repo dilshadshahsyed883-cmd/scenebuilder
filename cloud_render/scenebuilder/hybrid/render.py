@@ -982,15 +982,6 @@ def render_project(project, output, log=lambda message: print(message, file=sys.
     with tempfile.TemporaryDirectory(prefix=".concat-hybrid-", dir=output.parent) as temporary:
         temporary = Path(temporary)
         raw, result = temporary/"video.h264", temporary/"video.mp4"
-        encoder = Nvenc(WIDTH, HEIGHT, RATE)
-        settings = encoder.settings
-        log(
-            "NVENC H.264 quality: "
-            f"{settings['preset']} {settings['tuning_info']} VBR, "
-            f"{settings['target_bitrate'] / 1_000_000:.1f} Mbps target / "
-            f"{settings['max_bitrate'] / 1_000_000:.1f} Mbps peak, "
-            f"{settings['multipass']} multipass; B-frames disabled for ordered CFR output."
-        )
         written = 0
         hyperframes_capture = None
         hyperframes_report = None
@@ -1003,6 +994,15 @@ def render_project(project, output, log=lambda message: print(message, file=sys.
                 from ..gpu.hyperframes_remote import HyperFramesCapture, write_inline_receipt
                 hyperframes_capture = HyperFramesCapture(Path(project), frame_count=plan.frames, log=log)
         try:
+            encoder = Nvenc(WIDTH, HEIGHT, RATE)
+            settings = encoder.settings
+            log(
+                "NVENC H.264 quality: "
+                f"{settings['preset']} {settings['tuning_info']} VBR, "
+                f"{settings['target_bitrate'] / 1_000_000:.1f} Mbps target / "
+                f"{settings['max_bitrate'] / 1_000_000:.1f} Mbps peak, "
+                f"{settings['multipass']} multipass; B-frames disabled for ordered CFR output."
+            )
             with raw.open("wb") as handle:
                 for index, frame in enumerate(timeline_frames(plan, temporary, log, profiler, hyperframes_capture)):
                     with profiler.stage("nv12_pack", index):
@@ -1021,8 +1021,10 @@ def render_project(project, output, log=lambda message: print(message, file=sys.
                     written += 1
         finally:
             if hyperframes_capture is not None:
-                hyperframes_report = hyperframes_capture.report()
-                hyperframes_capture.close()
+                try:
+                    hyperframes_report = hyperframes_capture.report()
+                finally:
+                    hyperframes_capture.close()
         if written != plan.frames:
             raise RuntimeError(f"NVENC returned {written} frames for a {plan.frames}-frame timeline")
         with profiler.stage("audio_mix_and_mux" if plan.sounds else "mux"):
