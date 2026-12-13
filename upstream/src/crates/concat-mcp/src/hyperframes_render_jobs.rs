@@ -500,8 +500,10 @@ fn ensure_capture_session(
         if capture.child.try_wait().map_err(|error| failed(error.to_string()))?.is_none() {
             return Ok(existing.clone());
         }
+        let helper_dir = capture.helper_dir.clone();
         drop(capture);
         if let Ok(mut registry) = captures().lock() { registry.remove(&key); }
+        let _ = fs::remove_dir_all(helper_dir);
     }
 
     let cli = resolve_cli()?;
@@ -532,8 +534,13 @@ fn ensure_capture_session(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = command.spawn()
-        .map_err(|error| failed(format!("Could not start HyperFrames monitor browser: {error}")))?;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&helper_dir);
+            return Err(failed(format!("Could not start HyperFrames monitor browser: {error}")));
+        }
+    };
     let stdin = match child.stdin.take() {
         Some(stdin) => stdin,
         None => {
