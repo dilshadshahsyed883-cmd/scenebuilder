@@ -2519,6 +2519,9 @@ fn expand_hyperframes_timeline_clips(
 ) -> Result<(), String> {
     use std::path::Component;
 
+    if !clips.iter().any(|clip| clip.path.starts_with("hyperframes://")) {
+        return Ok(());
+    }
     let timeline = project.active();
     let visual_track_ids = timeline.clips.iter()
         .filter(|clip| clip.kind.is_visual())
@@ -2531,8 +2534,7 @@ fn expand_hyperframes_timeline_clips(
         .filter(|track| track.visible && visual_track_ids.contains(track.id.as_str()))
         .map(|track| track.id.as_str())
         .collect::<Vec<_>>();
-    let topmost_visual_track = *visible_visual_tracks.last()
-        .ok_or_else(|| "HyperFrames requires at least one visible native video/image track".to_owned())?;
+    let topmost_visual_track = visible_visual_tracks.last().copied();
 
     let project_root = project_dir.canonicalize()
         .map_err(|error| format!("Could not resolve project folder for HyperFrames bindings: {error}"))?;
@@ -2579,6 +2581,8 @@ fn expand_hyperframes_timeline_clips(
             expanded.push(clip);
             continue;
         }
+        let topmost_visual_track = topmost_visual_track
+            .ok_or_else(|| "HyperFrames requires at least one visible native video/image track".to_owned())?;
         let mut seen = HashSet::new();
         for binding in bindings {
             let composition_id = binding.get("compositionId").and_then(serde_json::Value::as_str)
@@ -2591,7 +2595,7 @@ fn expand_hyperframes_timeline_clips(
             {
                 return Err(format!("Invalid or duplicate HyperFrames composition ID: {composition_id}"));
             }
-            if binding.get("timelineId").and_then(serde_json::Value::as_str) != Some(&timeline.id) {
+            if binding.get("timelineId").and_then(serde_json::Value::as_str) != Some(timeline.id.as_str()) {
                 return Err(format!("HyperFrames composition {composition_id} belongs to a different native timeline"));
             }
             let source = binding.get("source").and_then(serde_json::Value::as_str)
