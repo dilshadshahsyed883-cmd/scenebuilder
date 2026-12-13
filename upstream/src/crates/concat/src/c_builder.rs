@@ -3311,3 +3311,41 @@ mod audio_json_selection_tests {
     }
 }
 
+
+
+#[cfg(test)]
+mod automatic_media_selection_fallback_tests {
+    use super::*;
+
+    fn asset(path:&str,keyword:&str,kind:&str)->Asset{
+        Asset{
+            path:path.into(),keyword:keyword.into(),kind:kind.into(),size:1,modified_ns:1,
+            duration:Some(5.0),width:Some(1920),height:Some(1080),frame_rate:Some(30.0),
+            frame_rate_fraction:Some("30/1".into()),video_codec:Some("h264".into()),
+            audio_codec:None,has_audio:false,used_count:0,
+        }
+    }
+
+    #[test]
+    fn no_keyword_matches_fall_back_to_all_available_image_and_video_groups(){
+        let mut state=State{
+            assets:vec![
+                asset("/clips/images/eagles.jpg","Eagles","image"),
+                asset("/clips/images/cowboys.jpg","Cowboys","image"),
+                asset("/clips/videos/training.mp4","Training","video"),
+                asset("/clips/videos/stadium.mp4","Stadium","video"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(state.apply_narration_alignment(crate::c_builder_intelligence::KeywordAlignment::default()).unwrap(),0);
+        let profile=concat_project::planning::Profile::from_json(&state.profile_json).unwrap();
+        let selection=profile.media_selection.unwrap();
+        assert_eq!(selection.images.len(),2);
+        assert_eq!(selection.videos.len(),2);
+        assert!(selection.videos_enabled);
+        assert!(selection.images.values().all(|row|row.selected));
+        assert!(selection.videos.values().all(|row|row.selected));
+        assert_eq!(selection.images.values().map(|row|row.weight).sum::<u32>(),100);
+        assert_eq!(selection.videos.values().map(|row|row.weight).sum::<u32>(),100);
+    }
+}
