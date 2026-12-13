@@ -792,6 +792,56 @@ fn project_color_space(view: &Value) -> &str {
 }
 
 
+fn workspace_duration(workspace: &Path) -> Result<f64, ApiError> {
+    let index = checked_workspace_file("index.html", workspace)?;
+    let source = fs::read_to_string(&index)
+        .map_err(|error| failed(format!("Could not read HyperFrames index.html: {error}")))?;
+    let (root_start, root_end, _) = find_root(&source)
+        .ok_or_else(|| failed("HyperFrames index.html has no complete #root element"))?;
+    attribute(&source[root_start..root_end], "data-duration")
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value >= 0.25 && *value <= 86400.0)
+        .ok_or_else(|| invalid("HyperFrames root must declare a valid data-duration before it can be mounted on the Scene Builder timeline"))
+}
+
+fn sync_native_source(
+    path: &str,
+    workspace: &Path,
+    view: &Value,
+    backend: &mut dyn Backend,
+) -> Result<(Option<String>, Option<String>), ApiError> {
+    if backend.describe()["mode"].as_str() != Some("live") {
+        return Ok((None, None));
+    }
+    let project = project_object(view)?;
+    let expected_revision = production::revision(project);
+    let workspace_text = workspace.to_string_lossy().into_owned();
+    let duration = workspace_duration(workspace)?;
+    let updated = backend.call(Request::HyperFramesAddSource {
+        path: path.to_owned(),
+        workspace: workspace_text.clone(),
+        expected_revision,
+        start: 0.0,
+        duration,
+        source_start: 0.0,
+        speed: 1.0,
+    })?;
+    let updated_project = project_object(&updated)?;
+    let revision = production::revision(updated_project);
+    let clip_id = active_timeline(updated_project)?
+        .get("clips")
+        .and_then(Value::as_array)
+        .and_then(|clips| clips.iter().find(|clip| {
+            clip.get("hyperframesWorkspace").and_then(Value::as_str) == Some(workspace_text.as_str())
+        }))
+        .and_then(|clip| clip.get("id").and_then(Value::as_str))
+        .map(str::to_owned);
+    if clip_id.is_none() {
+        return Err(failed("Scene Builder accepted the HyperFrames source command but did not return its timeline clip"));
+    }
+    Ok((clip_id, Some(revision)))
+}
+
 fn sync_root_settings(workspace: &Path, view: &Value) -> Result<(), ApiError> {
     let index = checked_workspace_file("index.html",workspace)?;
     let source = fs::read_to_string(&index)
@@ -1354,18 +1404,29 @@ fn add_item(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
         note = "Registry component installed. It is a reusable source snippet; include its installed file in a composition with hyperframes_compose.";
     }
     let installed_files = relative_installed_files(&payload,&workspace);
+    let (scene_builder_clip_id, scene_builder_revision) = if mounted {
+        sync_native_source(path, &workspace, &view, backend)?
+    } else {
+        (None, None)
+    };
+    let preview_session = if mounted && backend.describe()["mode"].as_str() == Some("live") {
+        render_jobs::preview_start(json!({"path":path,"port":3002,"open":false}), backend).ok()
+    } else { None };
     Ok(json!({
         "ok":true,
         "item":item_name,
         "type":item_type,
         "mounted":mounted,
         "compositionPath":composition_path,
+        "sceneBuilderClipId":scene_builder_clip_id,
+        "sceneBuilderTimelineMounted":scene_builder_clip_id.is_some(),
+        "previewSession":preview_session,
         "timelineBinding":timeline_binding,
         "bindingManifest":"scene-builder-bindings.json",
         "installedFiles":installed_files,
         "install":payload,
         "stderr":tail(&add_output.stderr,1200),
-        "projectRevision":production::revision(project),
+        "projectRevision":scene_builder_revision.unwrap_or_else(||production::revision(project)),
         "note":note
     }))
 }
@@ -1525,6 +1586,10 @@ fn compose(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     }
     let relative = format!("compositions/{composition_id}.html");
     mount_composition(&workspace,composition_id,&relative,start,duration,track_index,width,height,None)?;
+    let (scene_builder_clip_id, scene_builder_revision) = sync_native_source(path, &workspace, &view, backend)?;
+    let preview_session = if backend.describe()["mode"].as_str() == Some("live") {
+        render_jobs::preview_start(json!({"path":path,"port":3002,"open":false}), backend).ok()
+    } else { None };
     let binding = record_composition_binding(
         &workspace, timeline, composition_id, &relative, track_index,
         duration, start, args.get("timelineBinding")
@@ -1534,6 +1599,10 @@ fn compose(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
         "compositionId":composition_id,
         "compositionPath":relative,
         "mounted":true,
+        "sceneBuilderClipId":scene_builder_clip_id,
+        "sceneBuilderTimelineMounted":scene_builder_clip_id.is_some(),
+        "previewSession":preview_session,
+        "projectRevision":scene_builder_revision,
         "start":start,
         "duration":duration,
         "trackIndex":track_index,
