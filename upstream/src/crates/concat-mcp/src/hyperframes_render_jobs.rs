@@ -4,7 +4,7 @@ use super::*;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, ChildStdout};
+use std::process::{Child, ChildStdin};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, atomic::AtomicBool};
 use sha2::{Digest, Sha256};
 
@@ -644,13 +644,25 @@ fn capture_frame(
     });
     writeln!(capture.stdin, "{request}").map_err(|error| failed(format!("Could not send preview seek: {error}")))?;
     capture.stdin.flush().map_err(|error| failed(format!("Could not flush preview seek: {error}")))?;
-    let response = capture.responses.recv_timeout(Duration::from_millis(1200))
-        .map_err(|error| failed(match error {
-            mpsc::RecvTimeoutError::Timeout =>
-                "HyperFrames monitor frame capture timed out; the previous monitor frame was retained".to_owned(),
-            mpsc::RecvTimeoutError::Disconnected =>
-                "HyperFrames monitor browser disconnected".to_owned(),
-        }))?;
+    let deadline = Instant::now() + Duration::from_millis(1200);
+    let response = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(failed("HyperFrames monitor frame capture timed out; the previous monitor frame was retained"));
+        }
+        let response = capture.responses.recv_timeout(remaining)
+            .map_err(|error| failed(match error {
+                mpsc::RecvTimeoutError::Timeout =>
+                    "HyperFrames monitor frame capture timed out; the previous monitor frame was retained".to_owned(),
+                mpsc::RecvTimeoutError::Disconnected =>
+                    "HyperFrames monitor browser disconnected".to_owned(),
+            }))?;
+        if response.header.get("id").and_then(Value::as_u64) == Some(id) {
+            break response;
+        }
+        // A previous request can finish after its caller timed out. Its
+        // binary payload has already been drained by the reader thread.
+    };
     let header = response.header;
     if header.get("id").and_then(Value::as_u64) != Some(id) {
         return Err(failed("HyperFrames browser returned a stale frame response"));
@@ -676,12 +688,13 @@ fn capture_frame(
         return Err(failed("HyperFrames monitor frame metadata violates the v2 RGBA8 alpha/color-space contract"));
     }
     let bytes = response.png.ok_or_else(|| failed("HyperFrames binary frame response contained no PNG payload"))?;
+    let digest = format!("{:x}", Sha256::digest(&bytes));
     if header.get("pngBytes").and_then(Value::as_u64) != Some(bytes.len() as u64)
-        || header.get("pngSha256").and_then(Value::as_str) != Some(format!("{:x}", Sha256::digest(&bytes)).as_str())
+        || header.get("pngSha256").and_then(Value::as_str) != Some(digest.as_str())
         || bytes.len() < 33
         || bytes.len() > MAX_PREVIEW_PNG_BYTES
-        || bytes.get(0..8) != Some(b"\\x89PNG\\r\\n\\x1a\\n")
-        || bytes.get(12..16) != Some(b"IHDR")
+        || bytes.get(0..8) != Some(&b"\x89PNG\r\n\x1a\n"[..])
+        || bytes.get(12..16) != Some(&b"IHDR"[..])
         || u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]) != 1920
         || u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]) != 1080
         || bytes[24] != 8
