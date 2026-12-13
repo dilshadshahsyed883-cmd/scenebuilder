@@ -10,6 +10,7 @@ on:
       - "upstream/src/crates/concat-host/**"
       - "upstream/src/crates/concat-media/**"
       - "upstream/src/crates/concat-export/**"
+      - "upstream/src/crates/concat-effects/**"
       - "upstream/src/crates/concat-vision/**"
       - "upstream/src/Cargo.toml"
       - ".github/workflows/hyperframes-mcp-verify.yml"
@@ -111,6 +112,10 @@ jobs:
       - name: Compile Scene Builder desktop app
         working-directory: upstream/src
         run: cargo check --locked -p concat --bin concat --target x86_64-pc-windows-msvc
+
+      - name: Validate built-in effect manifests, WGSL shaders, and fixtures
+        working-directory: upstream/src
+        run: cargo test --locked -p concat-effects
 
       - name: Verify transition SFX mappings and bundled WAV payloads
         working-directory: upstream/src

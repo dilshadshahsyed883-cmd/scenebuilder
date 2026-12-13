@@ -173,6 +173,24 @@ class GpuManifestValidationTests(unittest.TestCase):
                 self.assertEqual(project.lanes[0][0].filters[0].id, ident)
                 self.assertEqual(project.lanes[0][0].filters[0].value, default)
 
+    def test_new_procedural_overlays_are_admitted_by_cuda_preflight(self):
+        packages = Path(__file__).parents[3] / "upstream/src/crates/concat-effects/packages"
+        profile = json.loads((Path(__file__).parents[1] / "hybrid/gpu_ui_capabilities.json").read_text())
+        for ident in (
+            "concat.particles-film-scratches", "concat.particles-lens-flare",
+            "concat.particles-smoke", "concat.particles-film-dirt",
+        ):
+            with self.subTest(overlay=ident):
+                self.assertIn(ident, profile["video_effects"])
+                manifest = tomllib.loads((packages / ident / "effect.toml").read_text())
+                self.assertEqual(manifest["effect"]["id"], ident)
+                self.assertEqual(manifest["effect"]["kind"], "effect")
+                document = minimal_project()
+                document["timelines"][0]["clips"][0]["videoEffects"] = [{"id": ident}]
+                validate_gpu_manifest(document)
+                project = load_fixture(document)
+                self.assertEqual(project.lanes[0][0].filters[0].id, ident)
+
     def test_native_in_out_and_sfx_use_existing_worker_contract(self):
         document = minimal_project()
         timeline = document["timelines"][0]

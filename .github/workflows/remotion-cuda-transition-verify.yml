@@ -19,6 +19,12 @@ on:
       - "upstream/src/crates/concat-effects/packages/concat.glow/**"
       - "upstream/src/crates/concat-effects/packages/concat.sharpen/**"
       - ".github/workflows/remotion-cuda-transition-verify.yml"
+      - "upstream/src/crates/concat-effects/packages/concat.particles-film-dirt/**"
+      - "upstream/src/crates/concat-effects/packages/concat.particles-smoke/**"
+      - "upstream/src/crates/concat-effects/packages/concat.particles-lens-flare/**"
+      - "upstream/src/crates/concat-effects/packages/concat.particles-film-scratches/**"
+      - "cloud_render/scenebuilder/tests/test_hybrid_particles.py"
+      - "cloud_render/scenebuilder/hybrid/particles.py"
   pull_request:
     branches: [main]
     paths:
@@ -66,11 +72,13 @@ jobs:
         run: |
           python -m compileall -q cloud_render/scenebuilder/hybrid
           python -m compileall -q cloud_render/scenebuilder/tests/test_hybrid_filters.py
+          python -m compileall -q cloud_render/scenebuilder/tests/test_hybrid_particles.py
           python -m compileall -q cloud_render/scenebuilder/tests/test_hybrid_transitions.py
           python -m compileall -q cloud_render/scenebuilder/tests/test_gpu_compat_validation.py
       - name: Run CUDA effects, transition, and preflight regressions
         run: |
           python -m unittest cloud_render.scenebuilder.tests.test_hybrid_filters -v
+          python -m unittest cloud_render.scenebuilder.tests.test_hybrid_particles -v
           python -m unittest cloud_render.scenebuilder.tests.test_hybrid_transitions -v
           python -m unittest cloud_render.scenebuilder.tests.test_gpu_compat_validation.GpuManifestValidationTests.test_remotion_inspired_transition_packages_are_admitted_by_cuda_preflight -v
           python -m unittest cloud_render.scenebuilder.tests.test_gpu_compat_validation.GpuManifestValidationTests.test_remotion_cinematic_effect_packages_are_admitted_by_cuda_preflight -v
