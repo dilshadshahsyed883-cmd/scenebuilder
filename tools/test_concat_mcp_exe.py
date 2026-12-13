@@ -67,6 +67,77 @@ def validate_schema(schema, root=None):
             validate_schema(schema[key], root)
 
 
+def run_background_powershell_lifecycle(exe, env, project):
+    process = subprocess.Popen(
+        [str(exe), "--mcp", "headless"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        cwd=exe.parent,
+        bufsize=1,
+    )
+
+    def request(request_id, method, params):
+        message = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
+        process.stdin.write(json.dumps(message) + "\n")
+        process.stdin.flush()
+        while True:
+            line = process.stdout.readline()
+            assert line, f"Packaged MCP exited before replying to {method}"
+            reply = json.loads(line)
+            if reply.get("id") == request_id:
+                return reply
+
+    try:
+        initialized = request(1, "initialize", {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "packaged-powershell-lifecycle-smoke", "version": "1"},
+        })
+        assert initialized["result"]["serverInfo"]["name"] == "concat", initialized
+        process.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+        process.stdin.flush()
+
+        args = {
+            "path": str(project),
+            "script": "Start-Sleep -Seconds 30; Write-Output 'SCENEBUILDER_BACKGROUND_SMOKE'",
+            "confirm": True,
+            "background": True,
+            "timeoutSeconds": 60,
+        }
+        first = request(2, "tools/call", {"name": "powershell_execute", "arguments": args})
+        first_job = first["result"]["structuredContent"]
+        assert first_job["phase"] == "running" and first_job["background"] is True, first_job
+
+        second = request(3, "tools/call", {"name": "powershell_execute", "arguments": args})
+        second_job = second["result"]["structuredContent"]
+        assert second_job["phase"] == "running" and second_job["background"] is True, second_job
+        assert first_job["jobId"] != second_job["jobId"], (first_job, second_job)
+
+        status = request(4, "tools/call", {"name": "powershell_status", "arguments": {
+            "path": str(project), "jobId": first_job["jobId"],
+        }})["result"]["structuredContent"]
+        assert status["phase"] == "running", status
+
+        stopped = request(5, "tools/call", {"name": "powershell_stop", "arguments": {
+            "path": str(project), "jobId": first_job["jobId"],
+        }})["result"]["structuredContent"]
+        assert stopped["phase"] == "cancelled" and stopped["cancelled"] is True, stopped
+
+        stopped_second = request(6, "tools/call", {"name": "powershell_stop", "arguments": {
+            "path": str(project), "jobId": second_job["jobId"],
+        }})["result"]["structuredContent"]
+        assert stopped_second["phase"] == "cancelled" and stopped_second["cancelled"] is True, stopped_second
+        process.stdin.close()
+        assert process.wait(timeout=15) == 0, "Packaged MCP did not exit cleanly after PowerShell cancellation"
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+
+
 def main():
     exe = Path(sys.argv[1]).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="concat-mcp-smoke-") as root:
@@ -192,6 +263,7 @@ def main():
         assert powershell["phase"] == "completed" and powershell["exitCode"] == 0, powershell
         assert "SCENEBUILDER_POWERSHELL_SMOKE_OK" in powershell["stdout"], powershell
         assert powershell["background"] is False, powershell
+        run_background_powershell_lifecycle(exe, env, powershell_project)
         # Explicit live mode must fail closed without a running opted-in GUI,
         # not silently run a headless engine or claim a project lock.
         denied = run(exe, ["--mcp", "live"], env, [])
