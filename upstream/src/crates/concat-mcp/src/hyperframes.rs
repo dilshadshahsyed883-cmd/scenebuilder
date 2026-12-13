@@ -122,7 +122,27 @@ pub fn schema(name: &str) -> Value {
                 "variables":{"type":"object","maxProperties":64},
                 "start":{"type":"number","minimum":0,"maximum":86400},
                 "duration":{"type":"number","exclusiveMinimum":0,"maximum":86400},
-                "trackIndex":{"type":"integer","minimum":0,"maximum":1024}
+                "trackIndex":{"type":"integer","minimum":0,"maximum":1024},
+                "timelineBinding":{
+                    "type":"object",
+                    "properties":{
+                        "trackId":{"type":"string","minLength":1,"maxLength":128},
+                        "start":{"type":"number","minimum":0,"maximum":86400},
+                        "duration":{"type":"number","exclusiveMinimum":0,"maximum":86400},
+                        "sourceOffset":{"type":"number","minimum":0,"maximum":86400,"default":0},
+                        "speed":{"type":"number","minimum":0.1,"maximum":4,"default":1},
+                        "opacity":{"type":"number","minimum":0,"maximum":1,"default":1},
+                        "scale":{"type":"number","minimum":0.01,"maximum":10,"default":1},
+                        "offsetX":{"type":"number","minimum":-2,"maximum":2,"default":0},
+                        "offsetY":{"type":"number","minimum":-2,"maximum":2,"default":0},
+                        "rotation":{"type":"number","minimum":-360,"maximum":360,"default":0},
+                        "flipH":{"type":"boolean","default":false},
+                        "flipV":{"type":"boolean","default":false},
+                        "blend":{"type":"string","enum":["normal","multiply","screen","add","lighten","darken"],"default":"normal"},
+                        "alpha":{"type":"boolean","default":true}
+                    },
+                    "additionalProperties":false
+                }
             },
             "required":["path","item"],
             "additionalProperties":false
@@ -1267,6 +1287,7 @@ fn add_item(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     validate_span(start, requested_duration.unwrap_or(1.0))?;
     let view = project_view(backend, path)?;
     let project = project_object(&view)?;
+    let timeline = active_timeline(project)?;
     let root = canonical_project(path)?;
     let workspace = ensure_workspace(&root, &view)?;
 
@@ -1295,6 +1316,7 @@ fn add_item(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     let is_block = item_type == "hyperframes:block";
     let mut mounted = false;
     let mut composition_path: Option<String> = None;
+    let mut timeline_binding: Option<Value> = None;
     let note;
     if is_block {
         let snippet = payload.get("snippet").and_then(Value::as_str);
@@ -1318,6 +1340,10 @@ fn add_item(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
             validate_span(start,duration)?;
             let (width,height) = project_dimensions(&view);
             mount_composition(&workspace,&composition_id,&relative,start,duration,track_index,width,height,variable_values.as_deref())?;
+            timeline_binding = Some(record_composition_binding(
+                &workspace, timeline, &composition_id, &relative, track_index,
+                duration, start, args.get("timelineBinding")
+            )?);
             mounted = true;
             composition_path = Some(relative);
             note = "Registry block installed and mounted as a native HyperFrames nested composition.";
@@ -1334,6 +1360,8 @@ fn add_item(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
         "type":item_type,
         "mounted":mounted,
         "compositionPath":composition_path,
+        "timelineBinding":timeline_binding,
+        "bindingManifest":"scene-builder-bindings.json",
         "installedFiles":installed_files,
         "install":payload,
         "stderr":tail(&add_output.stderr,1200),
