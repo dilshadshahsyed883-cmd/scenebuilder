@@ -125,6 +125,10 @@ def _load_bindings(project: Path):
             raise RuntimeError("HyperFrames index.html is missing")
         start = _number(binding, "timelineStart", 0, 86400)
         duration = _number(binding, "timelineDuration", 0.000001, 86400)
+        start_frame = math.floor(start * FPS + 0.5)
+        end_frame = math.floor((start + duration) * FPS + 0.5)
+        if end_frame <= start_frame:
+            raise RuntimeError(f"HyperFrames binding {composition_id} is shorter than one native timeline frame")
         composition_duration = _number(binding, "compositionDuration", 0.000001, 86400)
         source_offset = _number(binding, "sourceOffset", 0, 86400)
         speed = _number(binding, "speed", 0.1, 4)
@@ -166,6 +170,8 @@ def _load_bindings(project: Path):
             "sourcePath": source_path,
             "timelineStart": start,
             "timelineDuration": duration,
+            "timelineStartFrame": start_frame,
+            "timelineEndFrame": end_frame,
             "compositionDuration": composition_duration,
             "sourceOffset": source_offset,
             "speed": speed,
@@ -550,9 +556,8 @@ class HyperFramesCapture:
         self.bindings = sorted(bindings, key=lambda item: (item["trackIndex"], item["timelineStart"], item["compositionId"]))
         if type(frame_count) is not int or frame_count < 1:
             raise RuntimeError("HyperFrames capture requires a valid native timeline frame count")
-        duration = frame_count / FPS
         for binding in self.bindings:
-            if binding["timelineStart"] + binding["timelineDuration"] > duration + 1 / FPS:
+            if binding["timelineEndFrame"] > frame_count:
                 raise RuntimeError("HyperFrames binding exceeds the active native timeline: " + binding["compositionId"])
         self.binding_map = {binding["compositionId"]: binding for binding in self.bindings}
         self.log = log
@@ -872,18 +877,21 @@ class HyperFramesCapture:
         return texture
 
     def composite_frame(self, canvas, frame_index):
-        timeline_time = frame_index / FPS
+        if type(frame_index) is not int or frame_index < 0:
+            raise RuntimeError("HyperFrames composition requires a non-negative native frame index")
         layers = []
         for binding in self.bindings:
-            start = binding["timelineStart"]
-            if binding["opacity"] <= 0 or not start <= timeline_time < start + binding["timelineDuration"]:
+            if (binding["opacity"] <= 0
+                    or not binding["timelineStartFrame"] <= frame_index < binding["timelineEndFrame"]):
                 continue
             composition_id = binding["compositionId"]
             if composition_id not in self.logged_compositions:
                 self.logged_compositions.add(composition_id)
                 self.log("HyperFrames composition capture started: " + composition_id)
-            source_time = binding["sourceOffset"] + (timeline_time - start) * binding["speed"]
-            source_frame = int(round(source_time * FPS))
+            source_time = binding["sourceOffset"] + (
+                (frame_index - binding["timelineStartFrame"]) / FPS
+            ) * binding["speed"]
+            source_frame = math.floor(source_time * FPS + 0.5)
             source_frame = min(max(0, source_frame), max(0, math.ceil(binding["compositionDuration"] * FPS) - 1))
             source_time = source_frame / FPS
             layers.append(Layer(
@@ -897,9 +905,9 @@ class HyperFramesCapture:
     def report(self):
         return {
             "hyperframes_compositions": len(self.bindings),
-            "hyperframes_frames": sum(max(0, math.ceil((item["timelineStart"] + item["timelineDuration"]) * FPS)
-                                               - math.ceil(item["timelineStart"] * FPS - 1e-9))
-                                       for item in self.bindings),
+            "hyperframes_frames": sum(
+                item["timelineEndFrame"] - item["timelineStartFrame"] for item in self.bindings
+            ),
             "hyperframes_transfer_contract_version": FRAME_TRANSFER_CONTRACT_VERSION,
             "hyperframes_frame_transport": "browser-gpu-png-host-staging-cuda-h2d",
             "hyperframes_frame_transfer_verified": self.uploaded_frames > 0,
