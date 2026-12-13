@@ -40,7 +40,12 @@ const waitForComposition = async page => page.waitForFunction(() => {
   return !!(frame && frame.contentWindow && frame.contentDocument && frame.contentDocument.readyState === "complete");
 }, { timeout: 45000 });
 const pageRenderer = async page => page.evaluate(() => {
-  const canvas = document.createElement("canvas");
+  const frame = document.getElementById("scene-builder-hyperframes-frame");
+  const documentInComposition = frame && frame.contentDocument;
+  if (!documentInComposition || documentInComposition.readyState !== "complete") {
+    return { renderer: "", vendor: "" };
+  }
+  const canvas = documentInComposition.createElement("canvas");
   const gl = canvas.getContext("webgl2") || canvas.getContext("webgl");
   if (!gl) return { renderer: "", vendor: "" };
   const extension = gl.getExtension("WEBGL_debug_renderer_info");
