@@ -2224,7 +2224,19 @@ fn render_picture(
         backdrops,
         compound_paths,
         surface_ids,
+        external_sources,
     } = build_timeline(request, rate, visible, transitions);
+
+    // This legacy native export path has no browser capture session. Refuse
+    // to encode transparent placeholders for HyperFrames clips; those must
+    // pass through the authorized HyperFrames GPU worker, which captures
+    // browser frames before CUDA composition and NVENC encoding.
+    if !external_sources.is_empty() {
+        return Err(
+            "This timeline contains HyperFrames layers; render it through the HyperFrames GPU worker pipeline."
+                .to_owned(),
+        );
+    }
 
     let options = EncodeOptions {
         crf: request.crf,
