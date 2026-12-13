@@ -555,7 +555,10 @@ fn capture_frame(
 ) -> Result<Vec<u8>, ApiError> {
     use base64::Engine;
     let mut capture = session.lock().map_err(|_| failed("HyperFrames capture session unavailable"))?;
-    if capture.last_revision_check.elapsed() >= Duration::from_millis(200) {
+    let cache_candidate = capture.last_size == (width, height)
+        && (capture.last_time - time).abs() < 0.0005
+        && capture.last_transform == *transform;
+    if cache_candidate || capture.last_revision_check.elapsed() >= Duration::from_millis(200) {
         let current_revision = workspace_revision(workspace)?;
         capture.last_revision_check = Instant::now();
         if capture.last_workspace_revision != current_revision {
@@ -591,10 +594,7 @@ fn capture_frame(
             }
         }
     }
-    if capture.last_size == (width, height)
-        && (capture.last_time - time).abs() < 0.0005
-        && capture.last_transform == *transform
-    {
+    if cache_candidate {
         if let Some(frame) = capture.last_frame.as_ref() { return Ok(frame.clone()); }
     }
     let id = capture.next_id;
