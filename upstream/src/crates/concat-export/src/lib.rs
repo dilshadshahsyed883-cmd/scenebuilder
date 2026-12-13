@@ -276,6 +276,10 @@ pub struct ExportClip {
     /// Stable document identity, retained across render-only hold copies.
     #[serde(default)]
     pub id: String,
+    /// Composition identity for a synthetic, manifest-expanded HyperFrames layer.
+    /// It is never accepted from the wire format; only the Live adapter sets it.
+    #[serde(skip)]
+    pub hyperframes_composition_id: Option<String>,
     /// Parent-owned boundaries are attached once by the document flattener.
     #[serde(default)]
     pub parent_transitions: Vec<ParentTransitionSpec>,
@@ -385,6 +389,7 @@ impl ExportClip {
             reveal_map: None,
             backdrop: None,
             id: String::new(),
+            hyperframes_composition_id: None,
             parent_transitions: Vec::new(),
             compound_path: Vec::new(),
         }
@@ -3599,6 +3604,8 @@ pub struct ExternalPreviewLayer {
     pub handle: ClipId,
     /// Stable document clip identity.
     pub clip_id: String,
+    /// The mounted HyperFrames composition rendered for this native layer.
+    pub composition_id: String,
     /// The project-local HyperFrames workspace reference.
     pub path: String,
     /// Source clock resolved by the native timeline engine.
@@ -3666,6 +3673,7 @@ impl PreviewSources {
             Some(ExternalPreviewLayer {
                 handle: layer.clip.clone(),
                 clip_id: source.clip_id.clone(),
+                composition_id: source.composition_id.clone(),
                 path: source.path.clone(),
                 source_time: layer.source_time.as_f64(),
                 timeline_time: self.plan.time.as_f64(),

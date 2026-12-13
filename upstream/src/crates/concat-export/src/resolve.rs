@@ -146,6 +146,7 @@ impl StabilizeJob {
 #[derive(Clone, Debug)]
 pub(crate) struct ExternalSourceSpec {
     pub(crate) clip_id: String,
+    pub(crate) composition_id: String,
     pub(crate) path: String,
     pub(crate) hold: bool,
     pub(crate) start: f64,
@@ -383,6 +384,7 @@ pub(crate) fn build_timeline(
             if clip.path.starts_with("hyperframes://") {
                 external_sources.insert(id, ExternalSourceSpec {
                     clip_id: clip.id.clone(),
+                    composition_id: clip.hyperframes_composition_id.clone().unwrap_or_else(|| "root".to_owned()),
                     path: clip.path.clone(),
                     hold: clip.hold,
                     start: clip.start,
