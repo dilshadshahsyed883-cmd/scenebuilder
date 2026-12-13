@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -92,6 +93,70 @@ def _safe_workspace_relative(value: str) -> str:
     return value
 
 
+def _validate_hyperframes_bindings(workspace: Path, available_paths: set[str]) -> list:
+    sidecar = workspace / "scene-builder-bindings.json"
+    if not sidecar.exists():
+        return []
+    if sidecar.is_symlink() or not sidecar.is_file():
+        raise TransferError("HyperFrames binding manifest must be a regular file")
+    try:
+        document = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        raise TransferError("Invalid HyperFrames binding manifest JSON") from None
+    if (not isinstance(document, dict) or document.get("schemaVersion") != 1
+            or document.get("engine") != "HyperFrames"):
+        raise TransferError("Unsupported HyperFrames binding manifest version")
+    bindings = document.get("bindings")
+    if not isinstance(bindings, list) or len(bindings) > 5000:
+        raise TransferError("Invalid HyperFrames binding list")
+    seen = set()
+    blends = {"normal", "multiply", "screen", "add", "lighten", "darken"}
+
+    def number(record, key, low, high):
+        value = record.get(key)
+        if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
+            raise TransferError(f"Invalid HyperFrames binding value: {key}")
+        return float(value)
+
+    for binding in bindings:
+        if not isinstance(binding, dict):
+            raise TransferError("Invalid HyperFrames composition binding")
+        ident = binding.get("compositionId")
+        if not isinstance(ident, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", ident) or ident in seen:
+            raise TransferError("Invalid or duplicate HyperFrames composition binding ID")
+        seen.add(ident)
+        source = _safe_workspace_relative(binding.get("source"))
+        if source not in available_paths:
+            raise TransferError(f"HyperFrames binding source is missing: {source}")
+        timeline_id = binding.get("timelineId")
+        if not isinstance(timeline_id, str) or not timeline_id or len(timeline_id) > 128:
+            raise TransferError("Invalid native timeline ID in HyperFrames binding")
+        number(binding, "timelineStart", 0, 86400)
+        number(binding, "timelineDuration", 0.000001, 86400)
+        number(binding, "sourceOffset", 0, 86400)
+        number(binding, "speed", 0.1, 4)
+        number(binding, "opacity", 0, 1)
+        number(binding, "scale", 0.01, 10)
+        number(binding, "offsetX", -2, 2)
+        number(binding, "offsetY", -2, 2)
+        number(binding, "rotation", -360, 360)
+        track_index = binding.get("trackIndex")
+        if type(track_index) is not int or not 0 <= track_index <= 1024:
+            raise TransferError("Invalid HyperFrames composition trackIndex")
+        target_track = binding.get("targetTrackId")
+        target_policy = binding.get("targetTrackPolicy")
+        if target_track is not None and (not isinstance(target_track, str) or not target_track or len(target_track) > 128):
+            raise TransferError("Invalid HyperFrames target track ID")
+        expected_policy = "explicit" if target_track is not None else "topmost_visible_video"
+        if target_policy != expected_policy:
+            raise TransferError("HyperFrames target track policy does not match its binding")
+        if binding.get("blend") not in blends or type(binding.get("alpha")) is not bool:
+            raise TransferError("Unsupported HyperFrames alpha or blend settings")
+        if type(binding.get("flipH")) is not bool or type(binding.get("flipV")) is not bool:
+            raise TransferError("Invalid HyperFrames flip settings")
+    return bindings
+
+
 def _hyperframes_sources(root: Path):
     workspace = root / "HyperFrames"
     if workspace.is_symlink():
@@ -144,6 +209,10 @@ def _hyperframes_sources(root: Path):
             for member, _, digest, size in files
         ],
     }
+    bindings = _validate_hyperframes_bindings(
+        workspace, {member.removeprefix("hyperframes/") for member, *_ in files}
+    )
+    metadata["binding_count"] = len(bindings)
     return files, metadata
 
 
