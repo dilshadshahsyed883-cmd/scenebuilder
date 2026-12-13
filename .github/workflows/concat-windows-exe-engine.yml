@@ -167,7 +167,7 @@ jobs:
           CARGO_BUILD_JOBS: '2'
           CARGO_INCREMENTAL: '0'
         run: |
-          cargo test --locked -p concat-host --lib workspace::tests:: --target x86_64-pc-windows-msvc
+          cargo test --locked --target x86_64-pc-windows-msvc -p concat-host --lib workspace::tests::
           if ($LASTEXITCODE -ne 0) { throw "Windows workspace file-operation regression tests failed" }
       - name: Package portable edited Concat EXE and required DLLs
         shell: pwsh
