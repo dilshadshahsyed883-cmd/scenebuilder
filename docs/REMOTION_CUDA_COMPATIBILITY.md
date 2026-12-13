@@ -86,8 +86,11 @@ unblurred.
 The sample count controls integration quality. Neighbor-frame weights are aggregated,
 so each affected render scope needs at most three distinct timeline-frame surfaces
 (current frame plus at most two neighbors), rather than one complete scene render per
-sample. The effect is disabled by default. It applies to the complete owning render scope;
-simultaneous transitions in that scope share the strongest active shutter setting.
+sample. The effect is disabled by default. In the hybrid CUDA worker it applies to the
+complete owning render scope; simultaneous transitions in that scope share the strongest
+active shutter setting. The WGPU monitor preview currently accumulates the full preview
+frame using the strongest active shutter across that frame; nested-scope equivalence with
+CUDA remains part of visual acceptance.
 
 The hybrid CUDA worker and desktop WGPU monitor preview source implementations and
 regression tests are committed, but tests/builds have not been executed under the
