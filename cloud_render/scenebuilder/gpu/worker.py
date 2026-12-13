@@ -262,12 +262,13 @@ class RenderWorker:
             except (OSError, ValueError):
                 continue
 
-    def shutdown(self):
-        # Ask active and queued render jobs to stop before joining producers.
-        # SIGINT lets renderer finally blocks close the job-owned browser.
-        with self.lock:
-            for cancel in self.cancellations.values():
-                cancel.set()
+    def shutdown(self, *, cancel_active=False):
+        # Normal callers may use shutdown as a join after queued work. The
+        # service's process-exit path opts into cancellation explicitly.
+        if cancel_active:
+            with self.lock:
+                for cancel in self.cancellations.values():
+                    cancel.set()
         self.pool.shutdown(wait=True)
         self.delivery_pool.shutdown(wait=True)
 
@@ -1114,8 +1115,7 @@ def main():
         server.serve_forever(poll_interval=0.5)
     finally:
         server.server_close()
-        worker.pool.shutdown(wait=True, cancel_futures=True)
-        worker.delivery_pool.shutdown(wait=True)
+        worker.shutdown(cancel_active=True)
 
 
 if __name__ == "__main__":
