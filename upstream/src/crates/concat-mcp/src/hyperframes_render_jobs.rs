@@ -294,7 +294,7 @@ fn workspace_revision(workspace: &Path) -> Result<u64, ApiError> {
             let file_type = entry.file_type()
                 .map_err(|error| failed(format!("Could not inspect HyperFrames preview dependency: {error}")))?;
             if matches!(folded.as_str(), "node_modules" | ".git" | ".cache" | "cache"
-                | "renders" | "render" | "tmp" | "temp" | "dist" | "build" | "output")
+                | "renders" | "render" | "tmp" | "temp")
                 && (file_type.is_dir() || file_type.is_symlink())
             {
                 continue;
@@ -461,7 +461,6 @@ fn ensure_capture_session(
     root: &Path,
     workspace: &Path,
     server_url: &str,
-    workspace_revision: u64,
 ) -> Result<Arc<Mutex<CaptureSession>>, ApiError> {
     let key = root.to_string_lossy().into_owned();
     if let Some(existing) = captures().lock()
@@ -489,6 +488,7 @@ fn ensure_capture_session(
     if !wrapper.exists() || fs::read_to_string(&wrapper).ok().as_deref() != Some(PREVIEW_WRAPPER_HTML) {
         write_atomic(&wrapper, PREVIEW_WRAPPER_HTML)?;
     }
+    let workspace_revision = workspace_revision(workspace)?;
     let preview_url = format!("{}/scene-builder-preview.html", server_url.trim_end_matches('/'));
     let mut command = Command::new(node);
     command.arg(&helper)
@@ -547,35 +547,35 @@ fn capture_frame(
         capture.last_revision_check = Instant::now();
         if capture.last_workspace_revision != current_revision {
             let id = capture.next_id;
-        capture.next_id = capture.next_id.saturating_add(1);
-        writeln!(capture.stdin, "{}", json!({"cmd":"reload","id":id}))
-            .map_err(|error| failed(format!("Could not reload edited HyperFrames preview: {error}")))?;
-        capture.stdin.flush()
-            .map_err(|error| failed(format!("Could not flush HyperFrames preview reload: {error}")))?;
-        let deadline = Instant::now() + Duration::from_secs(45);
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(failed("Edited HyperFrames preview did not reload within 45 seconds"));
+            capture.next_id = capture.next_id.saturating_add(1);
+            writeln!(capture.stdin, "{}", json!({"cmd":"reload","id":id}))
+                .map_err(|error| failed(format!("Could not reload edited HyperFrames preview: {error}")))?;
+            capture.stdin.flush()
+                .map_err(|error| failed(format!("Could not flush HyperFrames preview reload: {error}")))?;
+            let deadline = Instant::now() + Duration::from_secs(45);
+            loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(failed("Edited HyperFrames preview did not reload within 45 seconds"));
+                }
+                let line = capture.responses.recv_timeout(remaining)
+                    .map_err(|error| failed(format!("Could not complete HyperFrames preview reload: {error}")))?;
+                let response: Value = serde_json::from_str(&line)
+                    .map_err(|error| failed(format!("Invalid HyperFrames preview reload response: {error}")))?;
+                if response.get("id").and_then(Value::as_u64) != Some(id) {
+                    continue;
+                }
+                if response.get("ok").and_then(Value::as_bool) != Some(true) {
+                    return Err(failed(response.get("error").and_then(Value::as_str)
+                        .unwrap_or("HyperFrames preview reload failed")));
+                }
+                capture.last_workspace_revision = current_revision;
+                capture.last_frame = None;
+                capture.last_time = f64::NAN;
+                capture.last_size = (0, 0);
+                capture.last_transform = Value::Null;
+                break;
             }
-            let line = capture.responses.recv_timeout(remaining)
-                .map_err(|error| failed(format!("Could not complete HyperFrames preview reload: {error}")))?;
-            let response: Value = serde_json::from_str(&line)
-                .map_err(|error| failed(format!("Invalid HyperFrames preview reload response: {error}")))?;
-            if response.get("id").and_then(Value::as_u64) != Some(id) {
-                continue;
-            }
-            if response.get("ok").and_then(Value::as_bool) != Some(true) {
-                return Err(failed(response.get("error").and_then(Value::as_str)
-                    .unwrap_or("HyperFrames preview reload failed")));
-            }
-            capture.last_workspace_revision = current_revision;
-            capture.last_frame = None;
-            capture.last_time = f64::NAN;
-            capture.last_size = (0, 0);
-            capture.last_transform = Value::Null;
-            break;
-        }
         }
     }
     if capture.last_size == (width, height)
@@ -671,8 +671,7 @@ pub(super) fn preview_frame(
     }
     let preview = ensure_preview_server(&root, &workspace)?;
     let server_url = preview.server_url.unwrap_or_else(|| format!("http://127.0.0.1:{}", preview.port));
-    let workspace_revision = workspace_revision(&workspace)?;
-    let capture = ensure_capture_session(&root, &workspace, &server_url, workspace_revision)?;
+    let capture = ensure_capture_session(&root, &workspace, &server_url)?;
     capture_frame(&capture, &workspace, time, width, height, &transform)
 }
 
