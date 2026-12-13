@@ -49,10 +49,10 @@ same curve without changing existing linear projects. The Scene Builder MCP
 `clip_update` tool exposes this as `patch.transitionIn.timing`, with the same
 six values listed above.
 
-The hybrid CUDA worker and desktop WGPU monitor preview now have opt-in,
-shutter-angle/sample-based temporal accumulation. Real CUDA execution and visual
-preview/export parity remain unverified; cut-relative overlay placement is still a
-separate implementation gap.
+The hybrid CUDA worker, desktop WGPU monitor preview and local WGPU export now have
+opt-in shutter-angle/sample-based temporal accumulation. Real CUDA execution and
+visual preview/export parity remain unverified; cut-relative overlay placement is
+still a separate implementation gap.
 
 ### Transition-wide temporal shutter
 
@@ -88,14 +88,14 @@ so each affected render scope needs at most three distinct timeline-frame surfac
 (current frame plus at most two neighbors), rather than one complete scene render per
 sample. The effect is disabled by default. In the hybrid CUDA worker it applies to the
 complete owning render scope; simultaneous transitions in that scope share the strongest
-active shutter setting. The WGPU monitor preview currently accumulates the full preview
-frame using the strongest active shutter across that frame; nested-scope equivalence with
-CUDA remains part of visual acceptance.
+active shutter setting. The WGPU monitor preview and local WGPU export currently accumulate the full output
+frame using the strongest active shutter across that frame; nested-scope equivalence
+with CUDA remains part of visual acceptance.
 
-The hybrid CUDA worker and desktop WGPU monitor preview source implementations and
-regression tests are committed, but tests/builds have not been executed under the
-repository's verification rules. Real NVIDIA execution, visual preview acceptance and
-final local WGPU export parity are still pending.
+The hybrid CUDA worker, desktop WGPU monitor preview and local WGPU export source
+implementations and regression tests are committed, but tests/builds have not been
+executed under the repository's verification rules. Real NVIDIA execution, visual
+preview/export acceptance and nested-scope equivalence are still pending.
 
 ## 2. Clip effects
 
@@ -217,10 +217,10 @@ timing, overlay or motion-blur APIs are implemented.
 
 ### Implementation order
 
-1. **Temporal shutter source implementation:** committed on the hybrid CUDA worker
-   and desktop WGPU monitor preview. Implement the final local WGPU export path, then
-   execute the authorized verification suite and complete real-NVIDIA/preview/export
-   parity acceptance before marking this item done.
+1. **Temporal shutter source implementation:** committed on the hybrid CUDA worker,
+   desktop WGPU monitor preview and local WGPU export path. Execute the authorized
+   verification suite and complete real-NVIDIA/preview/export parity acceptance before
+   marking this item done.
 2. Add a cut-relative overlay placement helper that preserves the underlying clip
    durations and validates the overlay against the adjacent scene boundaries.
 3. Audit the remaining Remotion presentations against the native catalogue and add
