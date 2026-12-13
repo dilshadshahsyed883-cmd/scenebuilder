@@ -11,7 +11,7 @@ from .creative_transitions import CREATIVE_IDS, CREATIVE_KINDS, render_creative_
 
 
 TRANSITION_TIMINGS = frozenset(("linear", "easeIn", "easeOut", "easeInOut", "smoothstep", "spring"))
-DEFAULT_SHUTTER_SAMPLES = 8
+DEFAULT_SHUTTER_SAMPLES = 16
 MIN_SHUTTER_SAMPLES = 2
 MAX_SHUTTER_SAMPLES = 16
 MAX_SHUTTER_ANGLE = 360.0
