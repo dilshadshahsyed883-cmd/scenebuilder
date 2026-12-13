@@ -755,7 +755,7 @@ pub(crate) fn live_request(
         }
         Request::EditApply { path, command } if matches!(command.as_ref(), concat_project::Command::ApplySpeechDucking { .. }) => {
             let snapshot = match live_request(Request::ProjectGet { path: path.clone() }, grant.clone())? {
-                concat_api::concat_api::Reply::View(view) => view.project.clone(),
+                concat_api::Reply::View(view) => view.project.clone(),
                 _ => return Err(ApiError::failed("Live project snapshot unavailable")),
             };
             check_live_generation(initial_grant, grant.load(Ordering::Acquire))?;
@@ -818,7 +818,7 @@ pub(crate) fn live_request(
             let snapshot = live_request(Request::ProjectGet { path: path.clone() }, grant.clone())?;
             check_live_generation(initial_grant, grant.load(Ordering::Acquire))?;
             let view = match &snapshot {
-                Reply::View(view) => view.as_ref(),
+                concat_api::Reply::View(view) => view.as_ref(),
                 _ => return Err(ApiError::failed("Could not inspect the project before HyperFrames import")),
             };
             let project_value = serde_json::to_value(&view.project)
