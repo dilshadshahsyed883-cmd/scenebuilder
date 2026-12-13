@@ -290,6 +290,8 @@ struct CaptureSession {
     last_transform: Value,
     /// Isolated browser profile and helper files, removed when capture stops.
     helper_dir: PathBuf,
+    /// Last project-local source revision successfully loaded in the page.
+    last_workspace_revision: u64,
 }
 
 /// Cheap, deterministic workspace revision for invalidating a live browser
@@ -358,12 +360,17 @@ pub(super) fn preview_revision(project_root: &str) -> Result<u64, ApiError> {
 /// A failed reload drops the capture session; the next preview starts cleanly.
 pub(super) fn preview_invalidate(project_root: &str) {
     let Ok(root) = canonical_project(project_root) else { return; };
-    if reload_capture(&root).is_err() {
+    let workspace = root.join(WORKSPACE_NAME);
+    if reload_capture_if_changed(&root, &workspace).is_err() {
         stop_capture(&root);
     }
 }
 
-fn reload_capture(root: &Path) -> Result<(), ApiError> {
+/// Reloads only when the workspace revision differs from the revision the
+/// persistent page last acknowledged. Used both by the GUI watcher and by
+/// direct Live MCP frame requests, which may have no active monitor watcher.
+fn reload_capture_if_changed(root: &Path, workspace: &Path) -> Result<(), ApiError> {
+    let current_revision = workspace_revision(workspace)?;
     let key = root.to_string_lossy().into_owned();
     let Some(session) = captures().lock()
         .map_err(|_| failed("HyperFrames capture registry unavailable"))?
@@ -373,6 +380,9 @@ fn reload_capture(root: &Path) -> Result<(), ApiError> {
     };
     let mut capture = session.lock()
         .map_err(|_| failed("HyperFrames capture session unavailable"))?;
+    if capture.last_workspace_revision == current_revision {
+        return Ok(());
+    }
     if capture.child.try_wait()
         .map_err(|error| failed(format!("Could not inspect HyperFrames browser: {error}")))?
         .is_some()
@@ -407,6 +417,7 @@ fn reload_capture(root: &Path) -> Result<(), ApiError> {
         capture.last_time = f64::NAN;
         capture.last_size = (0, 0);
         capture.last_transform = Value::Null;
+        capture.last_workspace_revision = current_revision;
         return Ok(());
     }
 }
@@ -549,6 +560,7 @@ fn ensure_capture_session(
     server_url: &str,
 ) -> Result<Arc<Mutex<CaptureSession>>, ApiError> {
     let key = root.to_string_lossy().into_owned();
+    let source_revision = workspace_revision(workspace)?;
     if let Some(existing) = captures().lock()
         .map_err(|_| failed("HyperFrames capture registry unavailable"))?
         .get(&key).cloned()
@@ -664,6 +676,7 @@ fn ensure_capture_session(
         child, stdin, responses, next_id: 1, last_frame: None,
         last_time: f64::NAN, last_size: (0, 0), last_transform: Value::Null,
         helper_dir,
+        last_workspace_revision: source_revision,
     }));
     captures().lock().map_err(|_| failed("HyperFrames capture registry unavailable"))?
         .insert(key, session.clone());
@@ -841,6 +854,7 @@ pub(super) fn preview_frame(
     let preview = ensure_preview_server(&root, &workspace)?;
     let server_url = preview.server_url.unwrap_or_else(|| format!("http://127.0.0.1:{}", preview.port));
     let capture = ensure_capture_session(&root, &workspace, &server_url)?;
+    reload_capture_if_changed(&root, &workspace)?;
     capture_frame(&capture, time, width, height, &transform)
 }
 
