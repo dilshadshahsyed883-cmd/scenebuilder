@@ -118,7 +118,7 @@ class TransferTests(unittest.TestCase):
             self.assertEqual(
                 len([name for name in archive.namelist() if name.startswith("media/")]), 1
             )
-            self.assertFalse(any(name.endswith("HyperFrames/media/clip.mp4") for name in archive.namelist()))
+            self.assertFalse(any(name.endswith("hyperframes/media/clip.mp4") for name in archive.namelist()))
 
         restored = self.root / "worker"
         result = restore(self.bundle, restored)
