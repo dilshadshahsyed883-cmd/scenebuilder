@@ -833,18 +833,16 @@ fn capture_frame(
             let Some(evicted) = capture.frame_cache.pop_front() else { break; };
             capture.frame_cache_bytes = capture.frame_cache_bytes.saturating_sub(evicted.png.len());
         }
-        if bytes.len() <= MAX_PREVIEW_FRAME_CACHE_BYTES {
-            capture.frame_cache_bytes = capture.frame_cache_bytes.saturating_add(bytes.len());
-            capture.frame_cache.push_back(CachedPreviewFrame {
-                composition_id: composition_id.to_owned(),
-                frame_index,
-                frame_rate_bits,
-                width,
-                height,
-                transform: transform.clone(),
-                png: bytes.clone(),
-            });
-        }
+        capture.frame_cache_bytes = capture.frame_cache_bytes.saturating_add(bytes.len());
+        capture.frame_cache.push_back(CachedPreviewFrame {
+            composition_id: composition_id.to_owned(),
+            frame_index,
+            frame_rate_bits,
+            width,
+            height,
+            transform: transform.clone(),
+            png: bytes.clone(),
+        });
     }
     Ok(bytes)
 }
