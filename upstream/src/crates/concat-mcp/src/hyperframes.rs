@@ -3311,6 +3311,39 @@ mod tests {
     }
 
     #[test]
+    fn fresh_workspace_removes_starter_title_and_adds_transparent_root_once() {
+        let temp = tempdir().unwrap();
+        let index = temp.path().join("index.html");
+        fs::write(&index, r#"<!doctype html><html><head></head><body>
+            <div id="root"><h1 id="title">Starter</h1><h1 id="authored">Keep me</h1></div>
+        </body></html>"#).unwrap();
+
+        prepare_fresh_workspace(temp.path(), true).unwrap();
+        let prepared = fs::read_to_string(&index).unwrap();
+        assert!(!prepared.contains("Starter"));
+        assert!(prepared.contains(r#"<h1 id="authored">Keep me</h1>"#));
+        assert!(prepared.contains("background:transparent!important"));
+        assert_eq!(prepared.matches("scene-builder-hyperframes-overlay-root").count(), 1);
+
+        prepare_fresh_workspace(temp.path(), true).unwrap();
+        assert_eq!(fs::read_to_string(&index).unwrap(), prepared);
+    }
+
+    #[test]
+    fn reopening_existing_workspace_preserves_authored_title() {
+        let temp = tempdir().unwrap();
+        let index = temp.path().join("index.html");
+        fs::write(&index, r#"<!doctype html><html><head></head><body>
+            <div id="root"><h1 id="title">Authored title</h1></div>
+        </body></html>"#).unwrap();
+
+        sync_root_settings(temp.path(), &json!({})).unwrap();
+        let reopened = fs::read_to_string(&index).unwrap();
+        assert!(reopened.contains("Authored title"));
+        assert!(!reopened.contains("scene-builder-hyperframes-overlay-root"));
+    }
+
+    #[test]
     fn registry_catalog_can_list_without_query_or_tag() {
         let args = json!({"path":"C:/SceneBuilderProject"});
         let contract = schema("hyperframes_catalog");
