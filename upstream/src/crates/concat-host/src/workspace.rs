@@ -285,8 +285,10 @@ fn rename_handle(
     if destination.parent()!=Some(destination_parent.path.as_path()) {
         return Err(refused("Destination is not inside the pinned workspace directory"));
     }
-    let component=destination.file_name().ok_or_else(||refused("Destination filename is missing"))?;
-    let name:Vec<u16>=component.encode_wide().chain(std::iter::once(0)).collect();
+    // Use the documented fully-qualified-name form with a NULL RootDirectory.
+    // The destination parent and its ancestors remain pinned for this operation,
+    // so the absolute path cannot be redirected by a concurrent directory swap.
+    let name:Vec<u16>=destination.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     if name.len()<=1 || name.len()>2048 || name.iter().take(name.len()-1).any(|unit|*unit==0) {
         return Err(refused("Destination filename is invalid or too long"));
     }
@@ -305,7 +307,7 @@ fn rename_handle(
     let info=storage.as_mut_ptr().cast::<RenameInfo>();
     unsafe{
         (*info).replace=u32::from(replace);
-        (*info).root=destination_parent.file().as_raw_handle();
+        (*info).root=std::ptr::null_mut();
         (*info).len=((name.len()-1)*std::mem::size_of::<u16>()) as u32;
         std::ptr::copy_nonoverlapping(name.as_ptr(),std::ptr::addr_of_mut!((*info).name).cast::<u16>(),name.len());
     }
