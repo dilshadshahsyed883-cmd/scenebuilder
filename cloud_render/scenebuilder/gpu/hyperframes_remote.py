@@ -13,6 +13,7 @@ import re
 import select
 import shutil
 import signal
+import socket
 import subprocess
 import time
 from pathlib import Path, PurePosixPath
@@ -299,342 +300,40 @@ def _run(command, cwd: Path, timeout: int, cancel, status, stage: str, compositi
     return "\n".join(logs)
 
 
-def _probe_base(path: Path):
-    if path.is_symlink() or not path.is_file():
-        raise RuntimeError("Native base render is missing or unsafe")
-    result = subprocess.run(
-        [
-            "ffprobe", "-v", "error", "-show_entries",
-            "format=duration:stream=codec_type,width,height,avg_frame_rate",
-            "-of", "json", str(path),
-        ],
-        capture_output=True, text=True, timeout=30,
-    )
-    if result.returncode:
-        raise RuntimeError("Could not inspect native base render: " + result.stderr[-2000:])
-    try:
-        document = json.loads(result.stdout)
-        video = next(stream for stream in document.get("streams", []) if stream.get("codec_type") == "video")
-        duration = float(document.get("format", {}).get("duration", 0))
-        width, height = int(video["width"]), int(video["height"])
-        rate = video.get("avg_frame_rate", "0/1")
-        numerator, denominator = (int(part) for part in rate.split("/", 1))
-        fps = numerator / denominator if denominator else 0
-    except (ValueError, TypeError, KeyError, StopIteration):
-        raise RuntimeError("Native base render has incomplete video metadata") from None
-    if width != 1920 or height != 1080 or abs(fps - 30.0) > 0.01 or not math.isfinite(duration) or duration <= 0:
-        raise RuntimeError(f"HyperFrames CUDA overlay requires 1920x1080 at 30fps; found {width}x{height} at {fps:g}fps")
-    return {"duration": duration, "width": width, "height": height, "fps": fps}
+def prepare_overlay_streams(project: Path, attempt_dir: Path, *, status=None, cancel=None):
+    """Capture only bound HyperFrames intervals as PNG frame streams.
 
-
-def _node_runtime(cli: str):
-    node = shutil.which("node")
-    if not node:
-        raise RuntimeError("Node.js 22.19.0 or newer is required for GPU HyperFrames frame capture")
-    version = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=10)
-    match = re.search(r"v?(\\d+)\\.(\\d+)\\.(\\d+)", version.stdout or "")
-    if version.returncode or not match or tuple(map(int, match.groups())) < (22, 19, 0):
-        raise RuntimeError(f"HyperFrames GPU capture requires Node.js >=22.19.0; found {(version.stdout or '').strip() or 'unknown'}")
-    entrypoint = Path(cli).resolve()
-    if entrypoint.suffix.lower() not in (".mjs", ".js", ".cjs"):
-        candidates = (
-            Path("/opt/node/lib/node_modules/hyperframes/bin/hyperframes.mjs"),
-            Path("/opt/node/lib/node_modules/hyperframes/dist/cli.js"),
-            Path("/usr/local/lib/node_modules/hyperframes/bin/hyperframes.mjs"),
-            Path("/usr/local/lib/node_modules/@hyperframes/cli/bin/hyperframes.mjs"),
-        )
-        entrypoint = next((item for item in candidates if item.is_file()), entrypoint)
-    if entrypoint.suffix.lower() not in (".mjs", ".js", ".cjs") or not entrypoint.is_file():
-        raise RuntimeError("Could not resolve the installed HyperFrames CLI entrypoint for puppeteer-core")
-    return node, entrypoint
-
-
-def _browser_executable() -> str:
-    for name in ("google-chrome", "chromium", "chromium-browser", "microsoft-edge", "chrome"):
-        candidate = shutil.which(name)
-        if candidate:
-            return candidate
-    cache = Path(os.getenv("PUPPETEER_CACHE_DIR", "/worker/.cache/puppeteer"))
-    if cache.is_dir() and not cache.is_symlink():
-        for candidate in cache.rglob("chrome"):
-            if candidate.is_file() and not candidate.is_symlink() and os.access(candidate, os.X_OK):
-                return str(candidate)
-    raise RuntimeError("HyperFrames GPU browser is unavailable after browser preparation; no Chrome executable was found")
-
-
-def _require_cuda_overlay():
-    command = [
-        "ffmpeg", "-hide_banner", "-v", "error",
-        "-init_hw_device", "cuda=scene_builder_cuda:0",
-        "-filter_hw_device", "scene_builder_cuda",
-        "-f", "lavfi", "-i", "color=c=black:s=64x64:r=30:d=0.1,format=yuv420p",
-        "-f", "lavfi", "-i", "color=c=red@0.5:s=64x64:r=30:d=0.1,format=yuva420p",
-        "-filter_complex",
-        "[0:v]hwupload_cuda[base];[1:v]hwupload_cuda[overlay];"
-        "[base][overlay]overlay_cuda=eof_action=pass:shortest=0:repeatlast=0[out]",
-        "-map", "[out]", "-frames:v", "1", "-f", "null", "-",
-    ]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=60)
-    if result.returncode:
-        raise RuntimeError(
-            "GPU worker lacks a verified CUDA alpha-overlay path (YUVA420P -> overlay_cuda). "
-            "No CPU compositor fallback is permitted: " + (result.stderr or result.stdout)[-2400:]
-        )
-
-
-def _preview_server(cli: str, workspace: Path, cancel, status) -> str:
-    wrapper_source = Path(__file__).with_name("scene-builder-preview.html")
-    if not wrapper_source.is_file() or wrapper_source.is_symlink():
-        raise RuntimeError("Bundled HyperFrames preview wrapper is missing or unsafe")
-    wrapper = workspace / "scene-builder-preview.html"
-    if wrapper.is_symlink():
-        raise RuntimeError("HyperFrames preview wrapper must not be a symlink")
-    wrapper.write_text(wrapper_source.read_text(encoding="utf-8"), encoding="utf-8")
-    _status(status, hyperframes_state="starting_preview_server")
-    output = _run(
-        [cli, "preview", "--background", "--port", "3002", "--json", "--no-open"],
-        workspace, 180, cancel, status, "preview server start",
-    )
-    response = None
-    for line in reversed(output.splitlines()):
-        try:
-            candidate = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(candidate, dict) and ("result" in candidate or "serverUrl" in candidate):
-            response = candidate
-            break
-    if not isinstance(response, dict) or response.get("ok") is False:
-        raise RuntimeError("HyperFrames preview server did not return a valid local URL: " + output[-2400:])
-    result = response.get("result") if isinstance(response.get("result"), dict) else response
-    url = result.get("serverUrl") or result.get("url")
-    if not isinstance(url, str) or not url.startswith(("http://127.0.0.1:", "http://localhost:", "http://[::1]:")):
-        port = result.get("port", 3002)
-        if type(port) is not int or not 1 <= port <= 65535:
-            port = 3002
-        url = f"http://127.0.0.1:{port}"
-    return url.rstrip("/") + "/scene-builder-preview.html"
-
-
-class _BrowserCapture:
-    def __init__(self, workspace: Path, preview_url: str, cli: str, cancel, status):
-        node, entrypoint = _node_runtime(cli)
-        browser = _browser_executable()
-        helper = Path(__file__).with_name("preview_capture.mjs")
-        if not helper.is_file() or helper.is_symlink():
-            raise RuntimeError("Bundled HyperFrames frame-capture helper is missing or unsafe")
-        env = os.environ.copy()
-        env.update({
-            "HYPERFRAMES_ENTRYPOINT": str(entrypoint),
-            "HYPERFRAMES_BROWSER_PATH": browser,
-            "HYPERFRAMES_PREVIEW_URL": preview_url,
-            "HYPERFRAMES_REQUIRE_GPU": "1",
-            "HYPERFRAMES_REQUIRE_NVIDIA": "1",
-            "PRODUCER_BROWSER_GPU_MODE": "hardware",
-            "HYPERFRAMES_NO_TELEMETRY": "1",
-            "DO_NOT_TRACK": "1",
-            "NO_COLOR": "1",
-        })
-        self.process = subprocess.Popen(
-            [node, str(helper)], cwd=workspace, env=env,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, bufsize=1, start_new_session=True,
-        )
-        self.next_id = 1
-        try:
-            ready = self._read_response(90, cancel)
-            if ready.get("ready") is not True:
-                raise RuntimeError("HyperFrames browser GPU capture failed: " + str(ready.get("error", "unknown startup error")))
-            renderer = str(ready.get("gpuRenderer") or "")
-            vendor = str(ready.get("gpuVendor") or "")
-            if not re.search(r"nvidia", renderer + " " + vendor, re.I) or re.search(r"swiftshader|llvmpipe|softpipe|software rasterizer", renderer, re.I):
-                raise RuntimeError(f"HyperFrames browser did not activate an NVIDIA GPU renderer: {renderer or 'unknown'}")
-            _status(status, hyperframes_state="browser_gpu_ready", hyperframes_gpu_renderer=renderer[:300])
-        except Exception:
-            self.close()
-            raise
-
-    def _read_response(self, timeout: float, cancel=None, expected_id=None):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if cancel is not None and cancel.is_set():
-                raise HyperFramesCancelled("HyperFrames GPU frame capture cancelled; source bundle retained")
-            if self.process.poll() is not None:
-                raise RuntimeError("HyperFrames GPU browser exited unexpectedly")
-            ready, _, _ = select.select([self.process.stdout], [], [], min(0.25, max(0.0, deadline - time.monotonic())))
-            if not ready:
-                continue
-            line = self.process.stdout.readline()
-            if not line:
-                raise RuntimeError("HyperFrames GPU browser closed its response stream")
-            try:
-                response = json.loads(line)
-            except ValueError:
-                continue
-            if expected_id is None or response.get("id") == expected_id:
-                return response
-        raise RuntimeError("Timed out waiting for a HyperFrames GPU browser frame")
-
-    def _send(self, request: dict, timeout: float, cancel=None):
-        request_id = self.next_id
-        self.next_id += 1
-        request["id"] = request_id
-        self.process.stdin.write(json.dumps(request, separators=(",", ":")) + "\\n")
-        self.process.stdin.flush()
-        response = self._read_response(timeout, cancel, request_id)
-        if response.get("ok") is not True:
-            raise RuntimeError(str(response.get("error", "HyperFrames browser capture request failed")))
-        return response
-
-    def reload(self, cancel=None):
-        self._send({"cmd": "reload"}, 60, cancel)
-
-    def frame(self, time_seconds: float, transform: dict, cancel=None) -> bytes:
-        response = self._send({
-            "cmd": "frame", "time": time_seconds, "width": 1920, "height": 1080,
-            "transform": transform,
-        }, 15, cancel)
-        encoded = response.get("png")
-        if not isinstance(encoded, str):
-            raise RuntimeError("HyperFrames browser returned no PNG frame data")
-        try:
-            return base64.b64decode(encoded, validate=True)
-        except (ValueError, base64.binascii.Error):
-            raise RuntimeError("HyperFrames browser returned invalid PNG frame data") from None
-
-    def close(self):
-        process = getattr(self, "process", None)
-        if process is None or process.poll() is not None:
-            return
-        try:
-            process.stdin.write(json.dumps({"cmd": "stop"}) + "\\n")
-            process.stdin.flush()
-            self._read_response(5)
-            process.wait(timeout=5)
-        except Exception:
-            _terminate(process)
-
-
-def _capture_one(capture: _BrowserCapture, workspace: Path, binding: dict, output: Path, cancel, status):
-    index = workspace / "index.html"
-    if index.is_symlink() or not index.is_file():
-        raise RuntimeError("HyperFrames index.html is missing or unsafe")
-    original = index.read_text(encoding="utf-8")
-    frame_rate = 30
-    frame_count = max(1, math.ceil(binding["timelineDuration"] * frame_rate - 1e-9))
-    transform = {
-        "scale": binding["scale"],
-        "offsetX": binding["offsetX"],
-        "offsetY": binding["offsetY"],
-        "rotation": binding["rotation"],
-        "opacity": binding["opacity"],
-        "flipH": binding["flipH"],
-        "flipV": binding["flipV"],
-    }
-    try:
-        index.write_text(_filtered_index(original, binding), encoding="utf-8")
-        capture.reload(cancel)
-        with output.open("wb") as stream:
-            for frame_index in range(frame_count):
-                if cancel is not None and cancel.is_set():
-                    raise HyperFramesCancelled("HyperFrames frame capture cancelled; source bundle retained")
-                local_time = binding["sourceOffset"] + (frame_index / frame_rate) * binding["speed"]
-                stream.write(capture.frame(local_time, transform, cancel))
-                if frame_index % frame_rate == 0 or frame_index + 1 == frame_count:
-                    _status(
-                        status,
-                        hyperframes_state="capturing_frames",
-                        hyperframes_composition_id=binding["compositionId"],
-                        hyperframes_compositions_completed=frame_index + 1,
-                        hyperframes_compositions_total=frame_count,
-                        hyperframes_progress={
-                            "stage": "capturing_frames",
-                            "framesCompleted": frame_index + 1,
-                            "framesTotal": frame_count,
-                            "percent": min(100, (frame_index + 1) * 100 // frame_count),
-                        },
-                    )
-        if not output.is_file() or output.is_symlink() or output.stat().st_size < 1024:
-            raise RuntimeError(f"HyperFrames produced no usable transparent frame stream for {binding['compositionId']}")
-    finally:
-        index.write_text(original, encoding="utf-8")
-    return output
-
-
-def _composite_cuda(base: Path, overlays: list[tuple[Path, dict]], output: Path, cancel, status):
-    filters = ["[0:v]scale_cuda=format=yuv420p[base]"]
-    current = "[base]"
-    command = [
-        "ffmpeg", "-hide_banner", "-y",
-        "-init_hw_device", "cuda=scene_builder_cuda:0",
-        "-filter_hw_device", "scene_builder_cuda",
-        "-filter_complex_threads", "1",
-        "-hwaccel", "cuda", "-hwaccel_output_format", "cuda",
-        "-i", str(base),
-    ]
-    for index, (stream, binding) in enumerate(overlays):
-        if cancel is not None and cancel.is_set():
-            raise HyperFramesCancelled("HyperFrames CUDA compositing cancelled; source bundle retained")
-        command.extend([
-            "-f", "image2pipe", "-vcodec", "png", "-framerate", "30",
-            "-i", str(stream),
-        ])
-        input_index = index + 1
-        overlay_label = f"[hfov{index}]"
-        filters.append(
-            f"[{input_index}:v]setpts=PTS+{binding['timelineStart']:.6f}/TB,"
-            f"format=yuva420p,hwupload_cuda{overlay_label}"
-        )
-        next_label = f"[hfout{index}]"
-        filters.append(
-            f"{current}{overlay_label}overlay_cuda=eof_action=pass:shortest=0:repeatlast=0{next_label}"
-        )
-        current = next_label
-        _status(
-            status,
-            hyperframes_state="compositing",
-            hyperframes_compositions_completed=index,
-            hyperframes_compositions_total=len(overlays),
-            hyperframes_composition_id=binding["compositionId"],
-        )
-    command.extend([
-        "-filter_complex", ";".join(filters),
-        "-map", current, "-map", "0:a?", "-map_metadata", "0",
-        "-c:v", "h264_nvenc", "-preset", "p5", "-cq", "19",
-        "-pix_fmt", "yuv420p", "-r", "30", "-fps_mode", "cfr",
-        "-c:a", "copy", "-movflags", "+faststart",
-        "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
-        str(output),
-    ])
-    _status(status, hyperframes_state="compositing_cuda", hyperframes_progress=None)
-    _run(command, base.parent, 7200, cancel, status, "CUDA timeline compositing")
-    if not output.is_file() or output.is_symlink() or output.stat().st_size < 12:
-        raise RuntimeError("HyperFrames CUDA compositor did not produce a final MP4")
-    return output
-
-
-def render_and_composite(project: Path, base_video: Path, attempt_dir: Path, *, status=None, cancel=None):
+    The native CUDA renderer consumes these frames before NV12 packing and
+    NVENC. No per-composition MOV/MP4 is encoded and no intermediate video is
+    decoded or composited after the native timeline render.
+    """
     cli = shutil.which("hyperframes")
     if not cli:
         raise RuntimeError("HyperFrames CLI is missing from the GPU worker image")
     workspace, bindings = _load_bindings(project)
-    base_info = _probe_base(base_video)
-    frame_tolerance = 1.0 / 30.0
-    for binding in bindings:
-        if binding["timelineStart"] + binding["timelineDuration"] > base_info["duration"] + frame_tolerance:
-            raise RuntimeError(f"HyperFrames binding {binding['compositionId']} exceeds native timeline duration")
+    if not bindings:
+        raise RuntimeError("HyperFrames source package contains no explicit timeline bindings")
+    if attempt_dir.is_symlink() or not attempt_dir.is_dir():
+        raise RuntimeError("HyperFrames capture destination must be a private render-attempt directory")
 
-    _status(status, hyperframes_state="checking_gpu_pipeline", hyperframes_bindings=len(bindings))
-    _require_cuda_overlay()
+    _status(
+        status,
+        hyperframes_state="preparing_browser",
+        hyperframes_bindings=len(bindings),
+        hyperframes_compositions_completed=0,
+        hyperframes_compositions_total=len(bindings),
+        hyperframes_intermediate_video_encodes=0,
+    )
     _run(
         [cli, "check", "--json", "--browser-gpu"],
         workspace, 1800, cancel, status, "browser GPU preparation",
     )
     preview_url = _preview_server(cli, workspace, cancel, status)
     capture = None
-    overlays = []
+    records = []
     try:
         capture = _BrowserCapture(workspace, preview_url, cli, cancel, status)
+        total_frames = 0
         for index, binding in enumerate(bindings):
             if cancel is not None and cancel.is_set():
                 raise HyperFramesCancelled("HyperFrames render cancelled; source bundle retained")
@@ -642,20 +341,45 @@ def render_and_composite(project: Path, base_video: Path, attempt_dir: Path, *, 
             _status(
                 status,
                 hyperframes_state="capturing_frames",
+                hyperframes_composition_id=binding["compositionId"],
                 hyperframes_compositions_completed=index,
                 hyperframes_compositions_total=len(bindings),
-                hyperframes_composition_id=binding["compositionId"],
             )
             _capture_one(capture, workspace, binding, stream, cancel, status)
-            overlays.append((stream, binding))
-        composite = attempt_dir / (base_video.stem + ".hyperframes.mp4")
-        _composite_cuda(base_video, overlays, composite, cancel, status)
-        return composite, {
+            start_frame = round(binding["timelineStart"] * 30)
+            frame_count = max(1, math.ceil(binding["timelineDuration"] * 30 - 1e-9))
+            records.append({
+                **binding,
+                "stream": str(stream),
+                "startFrame": start_frame,
+                "frameCount": frame_count,
+            })
+            total_frames += frame_count
+            _status(
+                status,
+                hyperframes_state="composition_captured",
+                hyperframes_composition_id=binding["compositionId"],
+                hyperframes_compositions_completed=index + 1,
+                hyperframes_compositions_total=len(bindings),
+                hyperframes_frames_total=total_frames,
+            )
+        manifest_path = attempt_dir / "hyperframes-streams.json"
+        manifest = {
+            "version": 1,
+            "width": 1920,
+            "height": 1080,
+            "fps": 30,
+            "bindings": records,
+        }
+        manifest_path.write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")
+        return manifest_path, {
             "hyperframes_compositions": len(bindings),
-            "hyperframes_frame_transport": "browser-png-rgba-to-yuva420p",
-            "hyperframes_compositor": "overlay_cuda",
-            "hyperframes_encoder": "h264_nvenc",
+            "hyperframes_frames": total_frames,
+            "hyperframes_frame_transport": "browser-png-rgba-to-cupy-cuda",
+            "hyperframes_compositor": "cupy-cuda",
+            "hyperframes_encoder": "nvenc-h264-final-only",
             "hyperframes_intermediate_video_encodes": 0,
+            "hyperframes_final_video_encodes": 1,
             "hyperframes_browser_gpu": "nvidia-hardware-required",
         }
     finally:
@@ -668,4 +392,3 @@ def render_and_composite(project: Path, base_video: Path, attempt_dir: Path, *, 
             )
         except Exception:
             pass
-
