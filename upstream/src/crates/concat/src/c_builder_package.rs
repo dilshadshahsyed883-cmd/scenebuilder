@@ -148,7 +148,7 @@ fn parse_text_placements(value:&Value,field:&str,total_duration:f64,caption:bool
         if caption{
             style.font_family="\"Hanken Grotesk\"".into();
             style.font_size=0.04;
-            style.font_weight=600;
+            style.font_weight=600.0;
         }
         if let Some(style_value)=row.get("style"){
             reject_unknown(style_value,TEXT_STYLE_FIELDS)?;
@@ -950,6 +950,7 @@ mod timeline_instruction_tests {
         assert!((typography[0].style.font_size-0.08).abs()<0.0001);
         assert_eq!(captions.len(),1);
         assert_eq!(captions[0].style.font_family,"\"Hanken Grotesk\"");
+        assert_eq!(captions[0].style.font_weight,600.0);
         assert!((captions[0].offset_y-0.35).abs()<0.0001);
     }
     #[test]
