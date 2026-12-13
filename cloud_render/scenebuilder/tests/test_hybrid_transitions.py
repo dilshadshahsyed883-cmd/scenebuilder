@@ -111,6 +111,10 @@ class TransitionTimingTests(unittest.TestCase):
             Transition("fade", (0, 2))
         with self.assertRaises(ValueError):
             Transition("fade", FrameSpan(0, 2), timing="bounce-unknown")
+        with self.assertRaises(ValueError):
+            Transition("fade", FrameSpan(0, 2), timing={"unknown": True})
+        with self.assertRaises(ValueError):
+            apply_timing([], 0.5)
         for invalid in (-1, 1.5, True):
             with self.subTest(frame=invalid), self.assertRaises(ValueError):
                 Transition("zoom", FrameSpan(0, 3)).progress(invalid)

@@ -146,6 +146,11 @@ class GpuManifestValidationTests(unittest.TestCase):
                     "transitionIn": {"id": ident, "duration": 0.5, "params": params},
                 })
                 validate_gpu_manifest(document)
+        document["timelines"][0]["clips"][1]["transitionIn"]["timing"] = "easeInOut"
+        validate_gpu_manifest(document)
+        document["timelines"][0]["clips"][1]["transitionIn"]["timing"] = {"not": "a string"}
+        with self.assertRaises(ValueError):
+            validate_gpu_manifest(document)
                 with tempfile.TemporaryDirectory() as directory:
                     root = Path(directory)
                     (root / "concat.json").write_text(json.dumps(document))

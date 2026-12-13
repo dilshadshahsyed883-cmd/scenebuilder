@@ -15,7 +15,7 @@ TRANSITION_TIMINGS = frozenset(("linear", "easeIn", "easeOut", "easeInOut", "smo
 
 def apply_timing(timing, progress):
     """Apply a deterministic, endpoint-exact transition timing curve."""
-    if timing not in TRANSITION_TIMINGS:
+    if type(timing) is not str or timing not in TRANSITION_TIMINGS:
         raise ValueError("Unknown transition timing")
     t = min(1.0, max(0.0, float(progress)))
     if timing == "linear":
