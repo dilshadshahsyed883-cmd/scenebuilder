@@ -44,7 +44,7 @@ documented defaults of 180 degrees and 16 samples.
 
 The hybrid CUDA worker now implements opt-in temporal accumulation through the
 transition's generic `params`: `shutter_angle` (0–360 degrees, default 0/off) and
-`shutter_samples` (2–16, default 8). It uses deterministic symmetric subframe samples,
+`shutter_samples` (2–16, default 16). It uses deterministic symmetric subframe samples,
 linear reconstruction from neighboring integer-frame renders and alpha-aware CUDA
 accumulation. A scope needs at most three unique timeline-frame surfaces per affected
 output frame. The complete owning scope is exposed; simultaneous transitions share the
