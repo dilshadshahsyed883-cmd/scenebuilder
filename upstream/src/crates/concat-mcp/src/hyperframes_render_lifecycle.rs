@@ -953,8 +953,11 @@ fn find_existing_clip(
     let media_item = matching_media[0];
     let media_id = media_item["id"].as_str().filter(|id| !id.is_empty())
         .ok_or_else(|| ApiError::failed("Existing HyperFrames media item has no ID"))?;
-    if media_item["kind"].as_str().is_some_and(|kind| kind != "video") {
-        return Err(ApiError::new(ErrorCode::Refused, "The existing media item for this render is not a video."));
+    if media_item["kind"].as_str() != Some("video") {
+        return Err(ApiError::new(
+            ErrorCode::Refused,
+            "The existing media item for this render is not verified as a video.",
+        ));
     }
     let digest = concat_host::media::sha256_file(&output).map_err(ApiError::failed)?;
     if let Some(recorded) = media_item.pointer("/provenance/recorded/contentSha256").and_then(Value::as_str) {
