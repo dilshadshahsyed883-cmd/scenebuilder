@@ -809,8 +809,16 @@ fn run_cli_resolved(cli: &CliCommand, arguments: &[String], cwd: &Path, timeout_
     let stem = format!("hf-{}",unique_token());
     let stdout_path = log_dir.join(format!("{stem}.out"));
     let stderr_path = log_dir.join(format!("{stem}.err"));
-    let stdout_file = File::create(&stdout_path).map_err(|error| failed(format!("Could not create HyperFrames stdout log: {error}")))?;
-    let stderr_file = File::create(&stderr_path).map_err(|error| failed(format!("Could not create HyperFrames stderr log: {error}")))?;
+    let stdout_file = File::create(&stdout_path)
+        .map_err(|error| failed(format!("Could not create HyperFrames stdout log: {error}")))?;
+    let stderr_file = match File::create(&stderr_path) {
+        Ok(file) => file,
+        Err(error) => {
+            drop(stdout_file);
+            let _ = fs::remove_file(&stdout_path);
+            return Err(failed(format!("Could not create HyperFrames stderr log: {error}")));
+        }
+    };
 
     let mut command = Command::new(&cli.program);
     command
@@ -824,12 +832,18 @@ fn run_cli_resolved(cli: &CliCommand, arguments: &[String], cwd: &Path, timeout_
 
     #[cfg(unix)]
     { use std::os::unix::process::CommandExt; command.process_group(0); }
-    let mut child = command
-        .spawn()
-        .map_err(|error| refused(format!(
-            "Could not start HyperFrames executable {} (resolved from {}): {error}",
-            cli.program.display(), cli.source
-        )))?;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            drop(command);
+            let _ = fs::remove_file(&stdout_path);
+            let _ = fs::remove_file(&stderr_path);
+            return Err(refused(format!(
+                "Could not start HyperFrames executable {} (resolved from {}): {error}",
+                cli.program.display(), cli.source
+            )));
+        }
+    };
     let deadline = Instant::now() + Duration::from_secs(timeout_seconds.max(1));
     let status = loop {
         if let Some(control) = control {
