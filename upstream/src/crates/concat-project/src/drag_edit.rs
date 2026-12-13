@@ -1279,6 +1279,7 @@ mod seam_tests {
             duration: 0.5,
             intensity: Some(0.7),
             params: Default::default(),
+                            timing: Default::default(),
         });
         p
     }
