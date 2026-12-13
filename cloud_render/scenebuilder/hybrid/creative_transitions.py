@@ -69,7 +69,7 @@ def ripple_offset(u, v, progress, width, height, intensity=.7, params=None):
         return 0.0, 0.0
     phase = (radius - p * .55) * cfg["frequency"] * 2.0 * pi
     envelope = (1.0 - p) * exp(-radius * cfg["decay"] * 2.0)
-    displacement = sin(phase) * cfg["amplitude"] * _sat(intensity) * envelope
+    displacement = sin(phase) * cfg["amplitude"] * _sat(intensity * cfg["roughness"]) * envelope
     return (rx / radius * displacement / (height * aspect),
             ry / radius * displacement / height)
 
