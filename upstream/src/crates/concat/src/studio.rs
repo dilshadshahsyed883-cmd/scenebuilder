@@ -3357,7 +3357,7 @@ impl Studio {
                                 image::imageops::FilterType::Lanczos3,
                             );
                         }
-                        let frame = concat_core::frame::Frame::from_rgba(
+                        let frame = concat_core::frame::Frame::from_srgb_rgba(
                             frame_width,
                             frame_height,
                             overlay.into_raw(),

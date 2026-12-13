@@ -425,7 +425,7 @@ impl MonitorPane {
                                         &overlay, width, height, image::imageops::FilterType::Lanczos3
                                     );
                                 }
-                                let frame = concat_core::frame::Frame::from_rgba(
+                                let frame = concat_core::frame::Frame::from_srgb_rgba(
                                     width, height, overlay.into_raw()
                                 ).ok_or_else(|| "HyperFrames PNG did not match the monitor dimensions".to_owned())?;
                                 sources.set_external_layer_frame(

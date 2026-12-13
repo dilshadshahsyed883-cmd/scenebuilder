@@ -167,6 +167,32 @@ impl Frame {
         })
     }
 
+    /// Wraps an sRGB RGBA8 image, converting its RGB channels to the
+    /// gamma-encoded Rec. 709 signal used by ordinary engine frames.
+    /// Alpha remains straight and is copied without a transfer conversion.
+    pub fn from_srgb_rgba(width: u32, height: u32, mut pixels: Vec<u8>) -> Option<Self> {
+        if pixels.len() != Self::byte_len(width, height) {
+            return None;
+        }
+        for pixel in pixels.chunks_exact_mut(BYTES_PER_PIXEL) {
+            for channel in &mut pixel[..3] {
+                let srgb = f32::from(*channel) / 255.0;
+                let linear = if srgb <= 0.04045 {
+                    srgb / 12.92
+                } else {
+                    ((srgb + 0.055) / 1.055).powf(2.4)
+                };
+                let bt709 = if linear < 0.018 {
+                    4.5 * linear
+                } else {
+                    1.099 * linear.powf(0.45) - 0.099
+                };
+                *channel = (bt709.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+        Self::from_rgba(width, height, pixels)
+    }
+
     /// Wraps a deep buffer: little-endian `u16` RGBA, exactly `width *
     /// height * 8` bytes, in `signal`. `None` if the size is wrong.
     pub fn from_rgba64(width: u32, height: u32, pixels: Vec<u8>, signal: Signal) -> Option<Self> {
