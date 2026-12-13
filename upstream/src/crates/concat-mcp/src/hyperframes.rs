@@ -562,6 +562,10 @@ fn npm_executable() -> Option<PathBuf> {
     }
 }
 
+fn node_executable() -> Result<PathBuf, ApiError> {
+    resolve_node_runtime().map(|runtime| runtime.executable)
+}
+
 fn parse_node_version(value: &str) -> Option<(u32,u32,u32)> {
     let version = value.trim().trim_start_matches('v');
     let core = version.split(|character|character == '-' || character == '+').next()?;
