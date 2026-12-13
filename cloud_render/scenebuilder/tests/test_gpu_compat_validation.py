@@ -15,6 +15,7 @@ from cloud_render.scenebuilder.hybrid.contract import FrameRate
 from cloud_render.scenebuilder.hybrid.project import NativeColorEffect, load_project, validate_gpu_manifest
 from cloud_render.scenebuilder.hybrid.filters import CINEMATIC_EFFECT_PARAMS
 from cloud_render.scenebuilder.hybrid.transitions import NATIVE_PRESET_IDS
+from cloud_render.scenebuilder.hybrid.presentation_transitions import PRESENTATION_IDS
 
 
 def minimal_project():
@@ -580,8 +581,18 @@ class GpuManifestValidationTests(unittest.TestCase):
         from cloud_render.scenebuilder.hybrid.creative_transitions import CREATIVE_IDS
         self.assertEqual(set(capabilities["transitions"]),
                          {"concat.fade-black", "concat.fade-white", *CAPCUT_IDS, *CREATIVE_IDS,
+                          *NATIVE_PRESET_IDS, *PRESENTATION_IDS,
                           "concat.cross-dissolve", "concat.dip-to-color", "concat.smooth-zoom",
                           "concat.motion-blur-slide", "concat.blur-dissolve"})
+        for native_id in PRESENTATION_IDS:
+            with self.subTest(transition=native_id):
+                document = minimal_project()
+                document["timelines"][0]["clips"].append({
+                    "id": "photo2", "kind": "image", "trackId": "video", "mediaId": "photo",
+                    "start": 1, "duration": 1,
+                    "transitionIn": {"id": native_id, "duration": 0.4},
+                })
+                validate_gpu_manifest(document)
         for native_id in ("concat.dissolve", "concat.zoom-transition"):
             with self.subTest(transition=native_id):
                 document = minimal_project()

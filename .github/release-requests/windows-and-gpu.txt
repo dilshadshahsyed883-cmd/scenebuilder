@@ -1,5 +1,4 @@
 Approved SceneBuilder Windows EXE and matching GPU candidate build.
-Requested source: e34b6e66006297da05de9527e7201c699930141c
-2026-12-04
-Scope: latest main, including flattened Filters Looks library.
+Requested source: main commit based on 65e76bffdcf34b57414ebcd1351b8ddb89d8c69a.
+Scope: fix GPU transition capability preflight expectations; preserve implemented CUDA transition support.
 Require exact-SHA compatibility gate; candidate only, no production deployment.
