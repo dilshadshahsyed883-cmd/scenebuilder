@@ -9,7 +9,7 @@ import unittest
 
 from cloud_render.scenebuilder.hybrid.contract import cuda
 from cloud_render.scenebuilder.hybrid.particles import (
-    PARTICLE_IDS, defaults, parse_effect, sample_reference, apply,
+    PARTICLE_IDS, BOUNDS, defaults, parse_effect, sample_reference, apply,
 )
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -42,6 +42,15 @@ class ProceduralOverlayContractTests(unittest.TestCase):
                 effect = parse_effect({"id": ident}, 0.0, 2.0)
                 self.assertEqual(effect.id, ident)
                 self.assertEqual(len(effect.params), 19)
+                expected = defaults(ident)
+                metadata = {item["key"]: item for item in manifest["param"]}
+                self.assertEqual(set(metadata), set(expected))
+                for key, value in expected.items():
+                    with self.subTest(overlay=ident, parameter=key):
+                        self.assertAlmostEqual(metadata[key]["default"], value)
+                        self.assertEqual(
+                            (metadata[key]["min"], metadata[key]["max"]), BOUNDS[key]
+                        )
 
     def test_new_overlay_reference_is_deterministic_and_bounded(self):
         for ident in NEW_OVERLAYS:
