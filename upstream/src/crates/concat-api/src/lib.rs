@@ -519,7 +519,8 @@ impl Api {
                 view(updated)
             }
             Request::LiveBulk { .. } | Request::LiveInspect { .. } | Request::HyperFramesImport { .. }
-            | Request::HyperFramesMediaProbe { .. } | Request::HyperFramesMediaFilmstrip { .. } =>
+            | Request::HyperFramesMediaProbe { .. } | Request::HyperFramesMediaFilmstrip { .. }
+            | Request::HyperFramesAddSource { .. } =>
                 Err(ApiError::new(ErrorCode::Refused, "Production operation requires live GUI mode")),
             Request::EditUndo { path } => {
                 let updated = self.session_mut(&path)?.undo();

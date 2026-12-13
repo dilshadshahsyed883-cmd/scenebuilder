@@ -518,7 +518,8 @@ fn check_live_access(state: u64, request: &concat_api::Request) -> Result<(), co
         Request::ProjectDelete { .. } | Request::ProjectRemoveFromRecent { .. } |
         Request::ProjectSave { name: None, .. } | Request::ProjectSetVideo { .. } |
         Request::EditApply { .. } | Request::LiveBulk { .. } | Request::EditUndo { .. } | Request::EditRedo { .. } |
-        Request::MediaImport { .. } | Request::HyperFramesImport { .. } if level == LIVE_EDIT => Ok(()),
+        Request::MediaImport { .. } | Request::HyperFramesImport { .. }
+        | Request::HyperFramesAddSource { .. } if level == LIVE_EDIT => Ok(()),
         _ if level == LIVE_READ => Err(denied("Read-only AI access: enable Allow AI editing in Automation to make changes")),
         _ => Err(denied("This operation is outside live AI access; use the Concat GUI")),
     }
@@ -632,6 +633,43 @@ fn validate_hyperframes_render_path(
     Ok(canonical)
 }
 
+fn validate_hyperframes_workspace(
+    project_path: &str,
+    workspace_path: &str,
+) -> Result<std::path::PathBuf, concat_api::ApiError> {
+    use concat_api::{ApiError, ErrorCode};
+    let project_root = std::path::Path::new(project_path).canonicalize()
+        .map_err(|error| ApiError::failed(format!("Could not resolve the open project: {error}")))?;
+    let requested = std::path::Path::new(workspace_path);
+    if !local_media_path(requested) {
+        return Err(ApiError::new(ErrorCode::Refused, "HyperFrames source requires an absolute project-local workspace path"));
+    }
+    let requested_meta = std::fs::symlink_metadata(requested)
+        .map_err(|_| ApiError::new(ErrorCode::Refused, "HyperFrames workspace is unavailable"))?;
+    if requested_meta.file_type().is_symlink() || !requested_meta.is_dir() {
+        return Err(ApiError::new(ErrorCode::Refused, "HyperFrames workspace must be a regular directory"));
+    }
+    let canonical = requested.canonicalize()
+        .map_err(|error| ApiError::failed(format!("Could not resolve HyperFrames workspace: {error}")))?;
+    let expected = project_root.join("HyperFrames").canonicalize()
+        .map_err(|_| ApiError::new(ErrorCode::Refused, "Project HyperFrames workspace is unavailable"))?;
+    if canonical != expected || !canonical.starts_with(&project_root) {
+        return Err(ApiError::new(ErrorCode::Refused, "HyperFrames source must reference this project's HyperFrames workspace"));
+    }
+    let index = canonical.join("index.html");
+    let index_meta = std::fs::symlink_metadata(&index)
+        .map_err(|_| ApiError::new(ErrorCode::Refused, "HyperFrames index.html is unavailable"))?;
+    if index_meta.file_type().is_symlink() || !index_meta.is_file() {
+        return Err(ApiError::new(ErrorCode::Refused, "HyperFrames index.html must be a regular file"));
+    }
+    let index_canonical = index.canonicalize()
+        .map_err(|error| ApiError::failed(format!("Could not resolve HyperFrames index.html: {error}")))?;
+    if !index_canonical.starts_with(&canonical) {
+        return Err(ApiError::new(ErrorCode::Refused, "HyperFrames index.html resolves outside its workspace"));
+    }
+    Ok(canonical)
+}
+
 fn local_media_path(path: &std::path::Path) -> bool {
     if !path.is_absolute() { return false; }
     #[cfg(windows)]
@@ -726,6 +764,36 @@ pub(crate) fn live_request(
             }
             prepared_speech = Some(concat_host::session::PreparedSpeechDucking::prepare(path.clone(), snapshot, (*command).clone()).map_err(ApiError::failed)?);
             Request::EditApply { path, command }
+        }
+        Request::HyperFramesAddSource { path, workspace, expected_revision, start, duration, source_start, speed } => {
+            live_request(Request::ProjectOpen { path: path.clone() }, grant.clone())?;
+            check_live_generation(initial_grant, grant.load(Ordering::Acquire))?;
+            if expected_revision.trim().is_empty() || expected_revision.len() > 128 {
+                return Err(ApiError::invalid("HyperFrames source insertion requires a valid expectedRevision"));
+            }
+            if !start.is_finite() || start < 0.0 || !duration.is_finite() || duration < 0.25
+                || !source_start.is_finite() || source_start < 0.0
+                || !speed.is_finite() || !(0.05..=16.0).contains(&speed)
+            {
+                return Err(ApiError::invalid("Invalid HyperFrames source timing or speed"));
+            }
+            let canonical_workspace = validate_hyperframes_workspace(&path, &workspace)?;
+            prepared_hyperframes = Some(concat_project::Command::AddHyperFramesClip {
+                workspace: canonical_workspace.to_string_lossy().into_owned(),
+                start,
+                duration,
+                source_start,
+                speed,
+            });
+            Request::HyperFramesAddSource {
+                path,
+                workspace: canonical_workspace.to_string_lossy().into_owned(),
+                expected_revision,
+                start,
+                duration,
+                source_start,
+                speed,
+            }
         }
         Request::HyperFramesImport { path, file, expected_revision, job_id } => {
             live_request(Request::ProjectOpen { path: path.clone() }, grant.clone())?;

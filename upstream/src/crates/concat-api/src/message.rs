@@ -237,6 +237,17 @@ pub enum Request {
         count: u32,
         height: u32,
     },
+    /// Add or reuse a native timeline clip backed by the project's HyperFrames HTML workspace.
+    #[serde(rename = "hyperframes.addSource")]
+    HyperFramesAddSource {
+        path: String,
+        workspace: String,
+        expected_revision: String,
+        start: f64,
+        duration: f64,
+        source_start: f64,
+        speed: f64,
+    },
 
     /// Every effect package the build knows, with its parameters, so a
     /// caller can build a valid chain without reading a manifest.

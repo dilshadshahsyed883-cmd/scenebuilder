@@ -3263,6 +3263,7 @@ impl Studio {
             Request::ProjectDocument { path } | Request::ProjectSave { path, .. } |
             Request::ProjectSetVideo { path, .. } | Request::EditApply { path, .. } | Request::LiveBulk { path, .. } |
             Request::MediaImport { path, .. } | Request::HyperFramesImport { path, .. } |
+            Request::HyperFramesAddSource { path, .. } |
             Request::EditUndo { path } | Request::EditRedo { path } |
             Request::PreviewFrame { path, .. } | Request::PreviewFramesStart { path, .. } |
             Request::PreviewFramesStatus { path, .. } | Request::PreviewFramesCancel { path, .. } |
@@ -3311,7 +3312,8 @@ impl Studio {
                 return Err(ApiError::new(ErrorCode::Busy, reason));
             }
         }
-        if let Request::HyperFramesImport { expected_revision, .. } = &request {
+        if let Request::HyperFramesImport { expected_revision, .. }
+            | Request::HyperFramesAddSource { expected_revision, .. } = &request {
             let snapshot = serde_json::to_value(self.project())
                 .map_err(|error| ApiError::failed(format!("Could not inspect current project revision: {error}")))?;
             let current_revision = concat_mcp::production::revision(&snapshot);
@@ -3358,6 +3360,13 @@ impl Studio {
             Request::HyperFramesImport { .. } => {
                 let command = prepared_hyperframes.ok_or_else(|| ApiError::failed(
                     "The verified HyperFrames media command was not prepared"
+                ))?;
+                self.apply_result(command)
+                    .map(|view| Reply::View(Box::new(view))).map_err(refusal)
+            }
+            Request::HyperFramesAddSource { .. } => {
+                let command = prepared_hyperframes.ok_or_else(|| ApiError::failed(
+                    "The validated HyperFrames source command was not prepared"
                 ))?;
                 self.apply_result(command)
                     .map(|view| Reply::View(Box::new(view))).map_err(refusal)
