@@ -149,6 +149,51 @@ fn remove_metadata(job_id: &str) {
     }
 }
 
+fn validate_job_output(root: &Path, job_id: &str, status: &Value) -> Result<PathBuf, ApiError> {
+    let render = status["render"]
+        .as_str()
+        .filter(|path| !path.trim().is_empty())
+        .ok_or_else(|| ApiError::failed("Completed render status has no output path"))?;
+    let output = Path::new(render)
+        .canonicalize()
+        .map_err(|error| ApiError::failed(format!("Could not resolve completed render output: {error}")))?;
+    let renders = root
+        .join("HyperFrames")
+        .join("renders")
+        .canonicalize()
+        .map_err(|error| ApiError::failed(format!("Could not resolve project-owned render folder: {error}")))?;
+    if output.parent() != Some(renders.as_path()) {
+        return Err(ApiError::new(
+            ErrorCode::Refused,
+            "Render output is not directly inside the project-owned HyperFrames/renders folder.",
+        ));
+    }
+    let expected_prefix = format!("scene-builder-{job_id}.");
+    let file_name = output.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    if !file_name.starts_with(&expected_prefix) {
+        return Err(ApiError::new(
+            ErrorCode::Refused,
+            "Render output filename does not match its session-owned job ID.",
+        ));
+    }
+    let extension = output.extension().and_then(|value| value.to_str()).unwrap_or("");
+    if !matches!(extension.to_ascii_lowercase().as_str(), "mp4" | "mov") {
+        return Err(ApiError::new(
+            ErrorCode::Refused,
+            "Render output has an unsupported or missing container extension.",
+        ));
+    }
+    let metadata = std::fs::metadata(&output)
+        .map_err(|error| ApiError::failed(format!("Could not inspect completed render output: {error}")))?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err(ApiError::new(
+            ErrorCode::Refused,
+            "Completed render output is not a non-empty regular file.",
+        ));
+    }
+    Ok(output)
+}
+
 fn active_phase(phase: &str) -> bool {
     matches!(
         phase,
@@ -261,11 +306,13 @@ fn reap_stale_jobs(backend: &mut dyn Backend) -> Result<(), ApiError> {
             continue;
         }
         let expired = meta.started.elapsed() >= JOB_TTL;
-        let stale = match workspace_state(&path, &meta.project, &meta, &phase) {
+        let workspace_stale = match workspace_state(&path, &meta.project, &meta, &phase) {
             Ok((stale, _, _)) => stale,
             Err(_) => true,
         };
-        if (expired || stale) && active_phase(&phase) {
+        let output_stale = phase == "ready"
+            && validate_job_output(&meta.project, &job_id, &status).is_err();
+        if (expired || workspace_stale || output_stale) && active_phase(&phase) {
             let stopped = cancel_and_wait(&path, &job_id, backend)?;
             remember_phase(&job_id, stopped["phase"].as_str().unwrap_or("cancelled"));
         }
@@ -379,6 +426,21 @@ fn status(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
             }
         }
     }
+    let output_error = if matches!(raw_phase.as_str(), "ready" | "imported") {
+        validate_job_output(&meta.project, job_id, &result)
+            .err()
+            .map(|error| error.message)
+    } else {
+        None
+    };
+    let output_available = matches!(raw_phase.as_str(), "ready" | "imported")
+        && output_error.is_none();
+    if raw_phase == "ready" && !output_available {
+        stale = true;
+        if stale_reason.is_none() {
+            stale_reason = output_error.clone();
+        }
+    }
 
     if let Some(receipt) = meta.receipt.as_ref() {
         result["phase"] = json!("imported");
@@ -399,12 +461,23 @@ fn status(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     result["timelineRevisionAtStart"] = json!(meta.expected_revision);
     result["workspaceCheckDeferred"] = json!(deferred);
     result["stale"] = json!(stale);
-    result["outputVerified"] = json!(matches!(effective_phase, "ready" | "imported"));
+    result["renderOutputAvailable"] = json!(output_available);
+    result["outputVerified"] = json!(
+        matches!(effective_phase, "ready" | "imported") && output_available
+    );
+    if let Some(error) = output_error {
+        result["renderOutputError"] = json!(error);
+    }
     if let Some(reason) = stale_reason {
         result["staleReason"] = json!(reason);
     }
-    result["canImport"] = json!(effective_phase == "ready" && !stale && meta.receipt.is_none());
-    result["canRestartRender"] = json!(matches!(effective_phase, "failed" | "cancelled"));
+    result["canImport"] = json!(
+        effective_phase == "ready" && !stale && output_available && meta.receipt.is_none()
+    );
+    result["canRestartRender"] = json!(
+        matches!(effective_phase, "failed" | "cancelled")
+            || (effective_phase == "ready" && !output_available)
+    );
 
     if matches!(effective_phase, "ready" | "imported") {
         if let Ok(view) = backend.call(Request::ProjectGet { path: path.to_owned() }) {
@@ -479,6 +552,14 @@ fn import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
         return Err(ApiError::new(
             ErrorCode::Refused,
             format!("Render job is not ready to import (phase: {phase}). Failed or cancelled renders require a new start job."),
+        ));
+    }
+    if let Err(error) = validate_job_output(&meta.project, job_id, &raw_status) {
+        let _ = cancel_and_wait(path, job_id, backend);
+        remember_phase(job_id, "cancelled");
+        return Err(ApiError::new(
+            ErrorCode::Refused,
+            format!("Completed render output failed ownership/integrity checks and was cancelled: {}", error.message),
         ));
     }
 
@@ -688,20 +769,7 @@ fn find_existing_clip(
     status: &Value,
     view: &Value,
 ) -> Result<Option<ExistingClip>, ApiError> {
-    let render = status["render"].as_str()
-        .ok_or_else(|| ApiError::failed("Completed render status has no output path"))?;
-    let output = Path::new(render).canonicalize()
-        .map_err(|error| ApiError::failed(format!("Could not resolve render output: {error}")))?;
-    let renders = root.join("HyperFrames").join("renders").canonicalize()
-        .map_err(|error| ApiError::failed(format!("Could not resolve HyperFrames render folder: {error}")))?;
-    if !output.starts_with(&renders) {
-        return Err(ApiError::new(ErrorCode::Refused, "Render output is outside the project-owned HyperFrames/renders folder."));
-    }
-    let expected_prefix = format!("scene-builder-{job_id}.");
-    let file_name = output.file_name().and_then(|name| name.to_str()).unwrap_or("");
-    if !file_name.starts_with(&expected_prefix) {
-        return Err(ApiError::new(ErrorCode::Refused, "Render output filename does not match its session-owned job ID."));
-    }
+    let output = validate_job_output(root, job_id, status)?;
 
     let project = &view["project"];
     let media = project["media"].as_array()
