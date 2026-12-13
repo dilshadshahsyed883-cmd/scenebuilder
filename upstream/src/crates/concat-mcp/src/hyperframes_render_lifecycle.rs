@@ -96,6 +96,9 @@ fn render_request_fingerprint(args: &Value) -> Result<String, ApiError> {
     ] {
         object.entry(key.to_owned()).or_insert(default);
     }
+    if let Some(start) = object.get("start").and_then(Value::as_f64) {
+        object.insert("start".into(), json!(start));
+    }
     serde_json::to_string(&normalized)
         .map_err(|error| ApiError::failed(format!("Could not fingerprint render request: {error}")))
 }
@@ -428,6 +431,7 @@ fn start(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     result["outputVerification"] = json!("ffprobe validation completes before phase=ready");
     result["outputVerified"] = json!(false);
     result["retryPolicy"] = json!({
+        "start":"Repeating identical start arguments returns the existing session-owned jobId; changed arguments are refused while it is active.",
         "failedOrCancelledRender":"Start a new render job.",
         "import":"Retry with the same jobId; a completed insertion replays its mediaId and clipId."
     });
