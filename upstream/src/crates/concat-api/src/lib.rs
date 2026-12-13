@@ -518,7 +518,9 @@ impl Api {
                 self.preview_jobs.invalidate(self.session(&path)?)?;
                 view(updated)
             }
-            Request::LiveBulk { .. } | Request::LiveInspect { .. } | Request::HyperFramesImport { .. } => Err(ApiError::new(ErrorCode::Refused, "Production operation requires live GUI mode")),
+            Request::LiveBulk { .. } | Request::LiveInspect { .. } | Request::HyperFramesImport { .. }
+            | Request::HyperFramesMediaProbe { .. } | Request::HyperFramesMediaFilmstrip { .. } =>
+                Err(ApiError::new(ErrorCode::Refused, "Production operation requires live GUI mode")),
             Request::EditUndo { path } => {
                 let updated = self.session_mut(&path)?.undo();
                 self.preview_jobs.invalidate(self.session(&path)?)?;
@@ -1364,7 +1366,7 @@ fn composite_session_pixels(session: &Session, titles: &Titles, monitor: &Monito
     Ok((width,height,pixels))
 }
 
-fn picture_from_pixels(width:u32,height:u32,pixels:&[u8])->Result<Picture,ApiError>{
+pub fn picture_from_pixels(width:u32,height:u32,pixels:&[u8])->Result<Picture,ApiError>{
     let mut png=Vec::new();
     encode_png(&mut png,width,height,pixels)
         .map_err(|error|ApiError::failed(format!("could not encode the frame: {error}")))?;

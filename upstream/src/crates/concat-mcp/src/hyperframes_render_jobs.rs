@@ -90,6 +90,23 @@ fn frame_progress(line: &str) -> Option<(u64,u64,Option<u64>)> {
     Some((done,total,percent))
 }
 
+pub(super) fn owned_render_for_file(project_root: &str, file: &str) -> Result<String, ApiError> {
+    let root = canonical_project(project_root)?;
+    let requested = Path::new(file).canonicalize()
+        .map_err(|_| refused("Live inspection requires a completed render owned by this MCP session"))?;
+    let registry = jobs().lock().map_err(|_| failed("Render job registry unavailable"))?;
+    for (id, control) in registry.iter() {
+        if control.path != root { continue; }
+        let state = control.state.lock().map_err(|_| failed("Render job state unavailable"))?;
+        if !matches!(state.phase.as_str(), "ready" | "imported") { continue; }
+        let Some(output) = state.output.as_ref() else { continue; };
+        if output.canonicalize().ok().as_deref() == Some(requested.as_path()) {
+            return Ok(id.clone());
+        }
+    }
+    Err(refused("Only completed HyperFrames renders created in this MCP session can be inspected in Live mode"))
+}
+
 fn jobs() -> &'static Mutex<HashMap<String, Arc<Control>>> {
     static JOBS: OnceLock<Mutex<HashMap<String,Arc<Control>>>> = OnceLock::new();
     JOBS.get_or_init(|| Mutex::new(HashMap::new()))

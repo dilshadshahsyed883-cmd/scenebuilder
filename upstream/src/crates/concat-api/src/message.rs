@@ -221,6 +221,22 @@ pub enum Request {
         /// The session-scoped HyperFrames render job identifier.
         job_id: String,
     },
+    /// Read metadata from a completed render owned by this HyperFrames MCP session.
+    #[serde(rename = "hyperframes.mediaProbe")]
+    HyperFramesMediaProbe {
+        path: String,
+        file: String,
+        job_id: String,
+    },
+    /// Read sampled frames from a completed render owned by this HyperFrames MCP session.
+    #[serde(rename = "hyperframes.mediaFilmstrip")]
+    HyperFramesMediaFilmstrip {
+        path: String,
+        file: String,
+        job_id: String,
+        count: u32,
+        height: u32,
+    },
 
     /// Every effect package the build knows, with its parameters, so a
     /// caller can build a valid chain without reading a manifest.

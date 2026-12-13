@@ -31,6 +31,10 @@ const DEFAULT_CATALOG_LIMIT: usize = 50;
 #[path = "hyperframes_render_jobs.rs"]
 mod render_jobs;
 
+pub fn owned_render_job(project_root: &str, file: &str) -> Result<String, ApiError> {
+    render_jobs::owned_render_for_file(project_root, file)
+}
+
 #[path = "hyperframes_captions.rs"]
 mod captions;
 #[path = "hyperframes_media_audit.rs"]
