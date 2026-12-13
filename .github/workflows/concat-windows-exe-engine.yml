@@ -159,6 +159,16 @@ jobs:
         run: |
           cargo --config 'profile.quick.package.concat.codegen-units=64' build --locked --profile quick -p concat --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "Native Concat GUI build failed" }
+      - name: Verify Windows workspace write and move handle lifetimes
+        working-directory: upstream/src
+        timeout-minutes: 20
+        shell: pwsh
+        env:
+          CARGO_BUILD_JOBS: '2'
+          CARGO_INCREMENTAL: '0'
+        run: |
+          cargo test --locked -p concat-host --lib workspace::tests:: --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "Windows workspace file-operation regression tests failed" }
       - name: Package portable edited Concat EXE and required DLLs
         shell: pwsh
         run: |
