@@ -453,6 +453,7 @@ fn start(
             result["reusedExistingJob"] = json!(true);
             result["retryPolicy"] = json!({
                 "start":"Repeating the same start request returns this existing session-owned job.",
+                "sync":"Repeating an identical sync request replays its completed import receipt instead of rendering and importing again.",
                 "failedOrCancelledRender":"Start a new render job.",
                 "import":"Retry with the same jobId; a completed insertion replays its mediaId and clipId."
             });
@@ -537,6 +538,7 @@ fn start(
     result["outputVerified"] = json!(false);
     result["retryPolicy"] = json!({
         "start":"Repeating identical start arguments returns the existing session-owned jobId; changed arguments are refused while it is active.",
+        "sync":"Repeating an identical sync request replays its completed import receipt instead of rendering and importing again.",
         "failedOrCancelledRender":"Start a new render job.",
         "import":"Retry with the same jobId; a completed insertion replays its mediaId and clipId."
     });
