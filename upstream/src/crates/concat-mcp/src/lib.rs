@@ -25,6 +25,7 @@ pub mod capabilities;
 mod headless_production;
 mod filesystem;
 mod hyperframes;
+mod powershell;
 pub mod protocol;
 pub mod production;
 pub mod schema;

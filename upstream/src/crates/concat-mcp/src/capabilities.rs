@@ -163,6 +163,13 @@ fn policy(name: &str) -> Option<Policy> {
             "Checks local HyperFrames prerequisites without changing project state.",
             "environment_metadata_only", "not_applicable", "not_applicable"
         ),
+        "powershell_execute" | "powershell_status" | "powershell_stop" => policy!(
+            LIVE_HEADLESS, NO_BATCH, NO_TARGETS,
+            "Runs a caller-confirmed local PowerShell script as the existing Windows user, restricted to a Scene Builder project working directory. Jobs are session-scoped, bounded and explicitly cancellable; no elevation or global environment changes.",
+            "process_status_and_bounded_output_only",
+            "not_applicable",
+            "not_applicable"
+        ),
         "hyperframes_project" | "hyperframes_context" | "hyperframes_media_audit"
         | "hyperframes_prepare_sources" | "hyperframes_catalog" | "hyperframes_add"
         | "hyperframes_compose" | "hyperframes_motion_assert" | "hyperframes_check"

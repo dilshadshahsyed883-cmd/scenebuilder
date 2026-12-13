@@ -983,6 +983,7 @@ fn schema_with_units(name: &str, mut schema: Value) -> Value {
 
 pub fn schema(name: &str) -> Value {
     if crate::hyperframes::is_action(name) { return crate::hyperframes::schema(name); }
+    if crate::powershell::is_action(name) { return crate::powershell::schema(name); }
     if name == "compositing_inspect" {
         return schema_with_units(
             name,
@@ -3489,6 +3490,11 @@ pub fn run(name: &str, args: Value, backend: &mut dyn Backend) -> Result<Value, 
         let contract = crate::hyperframes::schema(name);
         crate::schema::check(&contract, &args, &contract, name).map_err(ApiError::invalid)?;
         return crate::hyperframes::run(name, args, backend);
+    }
+    if crate::powershell::is_action(name) {
+        let contract = crate::powershell::schema(name);
+        crate::schema::check(&contract, &args, &contract, name).map_err(ApiError::invalid)?;
+        return crate::powershell::run(name, args);
     }
     let request = build_request(name, args.clone())?;
     if name == "editor_readiness" && mode == "live" {

@@ -144,6 +144,7 @@ pub fn serve(
         server.handle(incoming, backend.as_mut());
     }
     crate::hyperframes::shutdown();
+    crate::powershell::shutdown();
     backend.finish();
 }
 
