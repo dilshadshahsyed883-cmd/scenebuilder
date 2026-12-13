@@ -349,7 +349,7 @@ impl MonitorPane {
                     if baseline.is_empty() {
                         cancel.store(false, Ordering::Release);
                     } else {
-                        std::thread::spawn(move || {
+                        let _ = std::thread::spawn(move || {
                             while cancel.load(Ordering::Acquire) {
                                 std::thread::sleep(Duration::from_millis(500));
                                 if !cancel.load(Ordering::Acquire) {
