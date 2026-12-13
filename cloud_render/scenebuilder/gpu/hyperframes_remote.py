@@ -21,7 +21,7 @@ import socket
 import subprocess
 import time
 from collections import OrderedDict
-from functools import partial
+from functools import cache, partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 
