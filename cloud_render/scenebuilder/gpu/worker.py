@@ -295,7 +295,7 @@ class RenderWorker:
         # Renderers run in their own session. SIGINT gives Python a chance to
         # execute finally blocks (including HyperFramesCapture.close); only
         # escalate when the process does not cooperate.
-        for signum, grace in ((signal.SIGINT, 5), (signal.SIGTERM, 2), (signal.SIGKILL, 5)):
+        for signum, grace in ((signal.SIGINT, 15), (signal.SIGTERM, 3), (signal.SIGKILL, 5)):
             try:
                 os.killpg(process.pid, signum)
             except ProcessLookupError:
