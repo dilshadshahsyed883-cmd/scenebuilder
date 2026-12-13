@@ -5,12 +5,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import stat
 import tempfile
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 # Works both as a Python module and when invoked directly as an offline CLI.
 try:
@@ -27,6 +28,23 @@ LIMIT = 500 * 1024 ** 3
 MAX_PROJECT_MANIFEST_BYTES = 128 * 1024 * 1024
 # Match the Windows offline verifier's bounded control manifest.
 MAX_CONTROL_BYTES = 16 * 1024 * 1024
+MAX_HYPERFRAMES_FILES = 10000
+MAX_HYPERFRAMES_BYTES = 100 * 1024 ** 3
+HYPERFRAMES_EXCLUDED_DIRS = {
+    ".git", "node_modules", ".cache", "cache", "renders", "render",
+    "tmp", "temp", ".browser", "browser", ".playwright", "playwright",
+    "screenshots", "reports", "logs",
+}
+HYPERFRAMES_EXTENSIONS = {
+    ".html", ".htm", ".css", ".js", ".mjs", ".cjs", ".json", ".svg",
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif",
+    ".mp4", ".mov", ".webm", ".m4v", ".wav", ".mp3", ".ogg", ".flac",
+    ".ttf", ".otf", ".woff", ".woff2",
+}
+HYPERFRAMES_SECRET_SUFFIXES = {
+    ".env", ".pem", ".key", ".p12", ".pfx", ".crt", ".log", ".tmp",
+    ".bak", ".db", ".sqlite", ".zip", ".exe", ".dll", ".node",
+}
 
 
 class TransferError(ValueError):
@@ -57,6 +75,68 @@ def _load_project(root: Path):
                 raise TransferError("Invalid Concat project media list")
             return filename, doc, raw
     raise TransferError("No concat.json or legacy wolfcut.json found")
+
+
+def _safe_workspace_relative(value: str) -> str:
+    if (not isinstance(value, str) or not value or "\\" in value
+            or value.startswith("/") or re.match(r"^[A-Za-z]:", value)):
+        raise TransferError("Unsafe HyperFrames workspace path")
+    path = PurePosixPath(value)
+    if any(part in ("", ".", "..") for part in path.parts) or path.as_posix() != value:
+        raise TransferError("Unsafe HyperFrames workspace path")
+    return value
+
+
+def _hyperframes_sources(root: Path):
+    workspace = root / "HyperFrames"
+    if not workspace.exists():
+        return [], None
+    if workspace.is_symlink() or not workspace.is_dir():
+        raise TransferError("HyperFrames workspace must be a real project-local directory")
+    canonical_workspace = workspace.resolve(strict=True)
+    if not canonical_workspace.is_relative_to(root):
+        raise TransferError("HyperFrames workspace resolves outside the project")
+    files = []
+    total = 0
+    for directory, subdirs, filenames in os.walk(workspace, followlinks=False):
+        current = Path(directory)
+        for name in list(subdirs):
+            candidate = current / name
+            if candidate.is_symlink():
+                raise TransferError("HyperFrames workspace contains a symlink")
+            if name.lower() in HYPERFRAMES_EXCLUDED_DIRS:
+                subdirs.remove(name)
+        for name in filenames:
+            source = current / name
+            if source.is_symlink():
+                raise TransferError("HyperFrames workspace contains a symlink")
+            suffix = source.suffix.lower()
+            if suffix in HYPERFRAMES_SECRET_SUFFIXES or suffix not in HYPERFRAMES_EXTENSIONS:
+                continue
+            relative = _safe_workspace_relative(source.relative_to(workspace).as_posix())
+            resolved = source.resolve(strict=True)
+            if not resolved.is_relative_to(canonical_workspace) or not resolved.is_file():
+                raise TransferError("HyperFrames source resolves outside its workspace")
+            size = resolved.stat().st_size
+            total += size
+            if total > MAX_HYPERFRAMES_BYTES:
+                raise TransferError("HyperFrames source package exceeds 100 GiB")
+            files.append(("hyperframes/" + relative, resolved, sha256(resolved), size))
+            if len(files) > MAX_HYPERFRAMES_FILES:
+                raise TransferError("HyperFrames workspace exceeds 10000 source files")
+    if not any(member == "hyperframes/index.html" for member, *_ in files):
+        raise TransferError("HyperFrames workspace exists but index.html is missing or unsupported")
+    files.sort(key=lambda item: item[0])
+    metadata = {
+        "version": 1,
+        "workspace": "HyperFrames",
+        "files": [
+            {"path": member.removeprefix("hyperframes/"), "member": member,
+             "sha256": digest, "size": size}
+            for member, _, digest, size in files
+        ],
+    }
+    return files, metadata
 
 
 def requires_compound_renderer(project: dict) -> bool:
@@ -116,6 +196,7 @@ def pack(root: Path, destination: Path) -> dict:
     manifest_name, project, manifest_bytes = _load_project(root)
     has_projection = "transitionSfxRender" in project
     project = project_transition_audio(project, available=lambda item: local_sfx_available(root, item))
+    hyperframes_files, hyperframes_manifest = _hyperframes_sources(root)
     media = project.get("media", [])
     if len(media) > 20000:
         raise TransferError("Too many media entries")
@@ -148,6 +229,8 @@ def pack(root: Path, destination: Path) -> dict:
         references.append({"index": index, "member": member, "sha256": digest, "size": size})
     control = {"version": 1, "project_file": manifest_name, "references": references,
                "render_contract": {"id": RENDER_CONTRACT_ID, "version": COMPOUND_TIMING_BUNDLE_CONTRACT_VERSION if requires_compound_timing_renderer(project) else MASK_BUNDLE_CONTRACT_VERSION if requires_mask_renderer(project) else COMPOUND_BUNDLE_CONTRACT_VERSION if requires_compound_renderer(project) else RENDER_CONTRACT_VERSION}}
+    if hyperframes_manifest is not None:
+        control["hyperframes"] = hyperframes_manifest
     destination.parent.mkdir(parents=True, exist_ok=True)
     # Acquire exclusive ownership before the cleanup handler. If another
     # writer already created the destination, never unlink its archive.
@@ -177,10 +260,29 @@ def pack(root: Path, destination: Path) -> dict:
                         writer.write(part)
                 if written != size or checksum.hexdigest() != digest:
                     raise TransferError("Media changed while preparing bundle")
+            # Editable HyperFrames source and local assets travel with the native
+            # project. Verify the archived bytes again so a concurrent edit cannot
+            # silently produce a partial or internally inconsistent source package.
+            for member, source, digest, size in hyperframes_files:
+                written = 0
+                checksum = hashlib.sha256()
+                with source.open("rb") as reader, bundle.open(member, "w", force_zip64=True) as writer:
+                    for part in iter(lambda: reader.read(1024 * 1024), b""):
+                        written += len(part)
+                        if written > size:
+                            raise TransferError("HyperFrames source changed while preparing bundle")
+                        checksum.update(part)
+                        writer.write(part)
+                if written != size or checksum.hexdigest() != digest:
+                    raise TransferError("HyperFrames source changed while preparing bundle")
     except BaseException:
         destination.unlink(missing_ok=True)
         raise
-    return {"files": len(seen), "references": len(references), "bytes": total}
+    return {
+        "files": len(seen), "references": len(references), "bytes": total,
+        "hyperframes_files": len(hyperframes_files),
+        "hyperframes_bytes": sum(item[3] for item in hyperframes_files),
+    }
 
 
 def restore(archive: Path, destination: Path) -> dict:
@@ -233,8 +335,36 @@ def restore(archive: Path, destination: Path) -> dict:
                 if item["size"] < 0 or (member in members and members[member] != (digest, item["size"])):
                     raise TransferError("Conflicting media reference")
                 members[member] = (digest, item["size"])
+            hyperframes = control.get("hyperframes")
+            hyperframes_members = {}
+            if hyperframes is not None:
+                if (not isinstance(hyperframes, dict) or hyperframes.get("version") != 1
+                        or hyperframes.get("workspace") != "HyperFrames"):
+                    raise TransferError("Unsupported HyperFrames workspace package")
+                source_files = hyperframes.get("files")
+                if not isinstance(source_files, list) or not 0 < len(source_files) <= MAX_HYPERFRAMES_FILES:
+                    raise TransferError("Invalid HyperFrames source file list")
+                total_hyperframes = 0
+                for item in source_files:
+                    if not isinstance(item, dict):
+                        raise TransferError("Invalid HyperFrames source reference")
+                    relative = _safe_workspace_relative(item.get("path"))
+                    member = item.get("member")
+                    if member != "hyperframes/" + relative or member in hyperframes_members:
+                        raise TransferError("Invalid or duplicate HyperFrames archive member")
+                    digest = item.get("sha256")
+                    size = item.get("size")
+                    if (not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)
+                            or type(size) is not int or size < 0):
+                        raise TransferError("Invalid HyperFrames source checksum or size")
+                    total_hyperframes += size
+                    if total_hyperframes > MAX_HYPERFRAMES_BYTES:
+                        raise TransferError("HyperFrames source package exceeds 100 GiB")
+                    hyperframes_members[member] = (relative, digest, size)
+                if "hyperframes/index.html" not in hyperframes_members:
+                    raise TransferError("HyperFrames package is missing index.html")
             original_entry = "project/" + project_name
-            if set(names) != {"bundle.json", original_entry, *members}:
+            if set(names) != {"bundle.json", original_entry, *members, *hyperframes_members}:
                 raise TransferError("Archive has missing or unexpected files")
             project_bytes = bundle.getinfo(original_entry).file_size
             if not 0 < project_bytes <= MAX_PROJECT_MANIFEST_BYTES:
@@ -278,10 +408,23 @@ def restore(archive: Path, destination: Path) -> dict:
                     shutil.copyfileobj(reader, writer)
                 if target.stat().st_size != size or sha256(target) != digest:
                     raise TransferError("Media checksum mismatch")
+            for member, (relative, digest, size) in hyperframes_members.items():
+                if bundle.getinfo(member).file_size != size:
+                    raise TransferError("HyperFrames archive size differs from its reference")
+                target = staging / "HyperFrames" / PurePosixPath(relative)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with bundle.open(member) as reader, target.open("xb") as writer:
+                    shutil.copyfileobj(reader, writer)
+                if target.stat().st_size != size or sha256(target) != digest:
+                    raise TransferError("HyperFrames source checksum mismatch")
             (staging / (project_name + ".original")).write_bytes(original)
             (staging / project_name).write_text(json.dumps(project, ensure_ascii=False, indent=2), encoding="utf-8")
         staging.rename(destination)
-        return {"files": len(members), "references": len(refs), "project": str(destination / project_name)}
+        return {
+            "files": len(members), "references": len(refs),
+            "hyperframes_files": len(hyperframes_members),
+            "project": str(destination / project_name),
+        }
     finally:
         if staging.exists():
             shutil.rmtree(staging)

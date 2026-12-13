@@ -501,7 +501,13 @@ class RenderWorker:
                     if extracted.is_symlink():
                         raise ValueError("Restored project must not be a symlink")
                     shutil.rmtree(extracted)
-                restore(archive, extracted)
+                restore_report = restore(archive, extracted)
+                if restore_report.get("hyperframes_files", 0):
+                    self._change(job, hyperframes_state="source_packaged", hyperframes_files=restore_report["hyperframes_files"])
+                    raise RuntimeError(
+                        "This worker image can restore editable HyperFrames sources but does not yet render and composite them. "
+                        "Refusing to export a video that would silently omit the HyperFrames graphics; source bundle retained."
+                    )
             # Friendly names are metadata only; retained ZIP/output paths remain job-ID based.
             self._change(job, **read_project_names(extracted, fallback=job))
             caption_result = self.caption_engine.run(extracted,
