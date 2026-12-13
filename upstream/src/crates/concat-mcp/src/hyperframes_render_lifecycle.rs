@@ -138,7 +138,7 @@ fn cancel_raw(path: &str, job_id: &str, backend: &mut dyn Backend) -> Result<Val
 }
 
 fn metadata_for(job_id: &str, path: &str) -> Result<Option<JobMeta>, ApiError> {
-    let root = canonical_project(path)?;
+    let root = canonical_project(&path)?;
     let jobs = registry()
         .lock()
         .map_err(|_| ApiError::failed("Render lifecycle metadata is unavailable"))?;
@@ -427,14 +427,14 @@ fn start(
     backend: &mut dyn Backend,
     replay_completed_sync: bool,
 ) -> Result<Value, ApiError> {
-    let path = required_string(&args, "path")?;
+    let path = required_string(&args, "path")?.to_owned();
     let expected_revision = required_string(&args, "expectedRevision")?.to_owned();
     let root = canonical_project(path)?;
     let mut fingerprint_args = args.clone();
     fingerprint_args["path"] = json!(root.to_string_lossy().to_string());
     let request_fingerprint = render_request_fingerprint(&fingerprint_args)?;
 
-    reap_stale_jobs(path, &root, backend)?;
+    reap_stale_jobs(&path, &root, backend)?;
     let existing = {
         let jobs = registry()
             .lock()
@@ -449,7 +449,7 @@ fn start(
         if meta.expected_revision == expected_revision
             && meta.request_fingerprint == request_fingerprint
         {
-            let mut result = status(status_args(path, &job_id), backend)?;
+            let mut result = status(status_args(&path, &job_id), backend)?;
             result["reusedExistingJob"] = json!(true);
             result["retryPolicy"] = json!({
                 "start":"Repeating the same start request returns this existing session-owned job.",
@@ -486,8 +486,8 @@ fn start(
             return Ok(replay);
         }
     }
-    crate::hyperframes::run("hyperframes_project", json!({"path":path}), backend)?;
-    let workspace_revision = crate::hyperframes::preview_revision(path)?;
+    crate::hyperframes::run("hyperframes_project", json!({"path":path.clone()}), backend)?;
+    let workspace_revision = crate::hyperframes::preview_revision(&path)?;
 
     let mut result = crate::hyperframes::run("hyperframes_render", args, backend)?;
     let job_id = result["jobId"]
@@ -498,7 +498,7 @@ fn start(
     let mut jobs = match registry().lock() {
         Ok(jobs) => jobs,
         Err(_) => {
-            let _ = cancel_and_wait(path, &job_id, backend);
+            let _ = cancel_and_wait(&path, &job_id, backend);
             return Err(ApiError::failed(
                 "Render lifecycle metadata could not be stored; the new render was cancelled.",
             ));
@@ -546,10 +546,10 @@ fn start(
 }
 
 fn status(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
-    let path = required_string(&args, "path")?;
-    let job_id = required_string(&args, "jobId")?;
+    let path = required_string(&args, "path")?.to_owned();
+    let job_id = required_string(&args, "jobId")?.to_owned();
     let mut result = crate::hyperframes::run("hyperframes_render_status", args, backend)?;
-    let Some(meta) = metadata_for(job_id, path)? else {
+    let Some(meta) = metadata_for(&job_id, &path)? else {
         result["workspaceRevisionPinned"] = json!(false);
         result["readyToImport"] = json!(false);
         result["stale"] = json!(true);
@@ -563,7 +563,7 @@ fn status(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     let mut deferred = false;
     let mut stale_reason = None;
     if meta.receipt.is_none() {
-        match workspace_state(path, &meta.project, &meta, &raw_phase) {
+        match workspace_state(&path, &meta.project, &meta, &raw_phase) {
             Ok((is_stale, is_deferred, reason)) => {
                 stale = is_stale;
                 deferred = is_deferred;
@@ -581,7 +581,7 @@ fn status(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     let mut timeline_revision_verified = false;
     let mut timeline_revision_error = None;
     if matches!(raw_phase.as_str(), "ready" | "imported") {
-        match backend.call(Request::ProjectGet { path: path.to_owned() }) {
+        match backend.call(Request::ProjectGet { path: path.clone() }) {
             Ok(view) => {
                 let current = super::revision(&view["project"]);
                 timeline_revision_changed = current != meta.expected_revision;
@@ -607,7 +607,7 @@ fn status(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     }
 
     let output_error = if matches!(raw_phase.as_str(), "ready" | "imported") {
-        validate_job_output(&meta.project, job_id, &result)
+        validate_job_output(&meta.project, &job_id, &result)
             .err()
             .map(|error| error.message)
     } else {
