@@ -341,7 +341,8 @@ fn workspace_revision(workspace: &Path) -> Result<u64, ApiError> {
             } else if file_type.is_file() {
                 let metadata = entry.metadata()
                     .map_err(|error| failed(format!("Could not read HyperFrames preview dependency metadata: {error}")))?;
-                let relative = entry.path().strip_prefix(workspace)
+                let entry_path = entry.path();
+                let relative = entry_path.strip_prefix(workspace)
                     .map_err(|_| refused("HyperFrames preview dependency escaped its workspace"))?;
                 relative.to_string_lossy().hash(&mut hasher);
                 metadata.len().hash(&mut hasher);
