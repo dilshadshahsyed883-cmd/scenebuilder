@@ -346,7 +346,9 @@ fn reap_stale_jobs(
                 path: current_path.to_owned(),
             }) {
                 Ok(view) => super::revision(&view["project"]) != meta.expected_revision,
-                Err(_) => true,
+                // A transient GUI-busy response is not proof of timeline drift.
+                // Import remains fail-closed when it can perform the revision check.
+                Err(_) => false,
             }
         } else {
             false
