@@ -112,6 +112,7 @@ pub fn flatten_timeline_in(
                     .and_then(|value| value.as_str());
                 return Some(ExportClip {
                     id: clip.id.clone(),
+                    hyperframes_composition_id: None,
                     path: hyperframes_workspace
                         .map(|workspace| format!("hyperframes://{workspace}"))
                         .unwrap_or_default(),
@@ -177,6 +178,7 @@ pub fn flatten_timeline_in(
             };
             Some(ExportClip {
                 id: clip.id.clone(),
+                hyperframes_composition_id: None,
                 path: media.path.clone(),
                 compound_path: concat_project::compound::render_path(clip,&compound_specs),
                 audio_stream: clip.audio_stream,
