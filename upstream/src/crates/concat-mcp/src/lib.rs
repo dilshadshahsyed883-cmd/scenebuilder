@@ -50,6 +50,11 @@ pub fn hyperframes_preview_revision(project_root: &str) -> Result<u64, concat_ap
     hyperframes::preview_revision(project_root)
 }
 
+/// Forces the next capture to reload after the monitor detects a source edit.
+pub fn hyperframes_preview_invalidate(project_root: &str) {
+    hyperframes::preview_invalidate(project_root);
+}
+
 /// Called by the GUI after a project has been saved and released.
 pub fn project_closed(path: &str) {
     powershell::project_closed(path);
