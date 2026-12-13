@@ -162,9 +162,18 @@ fn refused(message:&str)->String {message.into()}
         let mut handles=Vec::with_capacity(chain.len());
         let mut final_metadata=None;
         for (i,p) in chain.iter().enumerate(){
-            let share_mode=if i+1==chain.len(){7}else{1};
-            let file=OpenOptions::new().read(true).share_mode(share_mode)
-                .custom_flags(0x02000000|0x00200000).open(p).map_err(io_error)?;
+            let last=i+1==chain.len();
+            // The destination directory handle is the rename root. Grant only
+            // the directory operations used by this module; keep ancestors
+            // pinned without write/delete sharing so the authorized root
+            // cannot be swapped while a file is being published.
+            let file=if last {
+                OpenOptions::new().access_mode(0x80000046).share_mode(7)
+                    .custom_flags(0x02000000|0x00200000).open(p).map_err(io_error)?
+            } else {
+                OpenOptions::new().read(true).share_mode(1)
+                    .custom_flags(0x02000000|0x00200000).open(p).map_err(io_error)?
+            };
             let metadata=file.metadata().map_err(io_error)?;
             if !safe_metadata(&metadata)||(i+1<chain.len()&&!metadata.is_dir()){
                 return Err(refused("Symbolic links, junctions, offline placeholders and special files are refused"));
@@ -240,21 +249,38 @@ fn token()->String{
 // after authorization. The destination parent and its ancestors stay pinned.
 #[repr(C)]
 struct RenameInfo{replace:u32,root:*mut c_void,len:u32,name:[u16;1]}
-fn rename_handle(file:&File,destination:&Path,replace:bool)->Result<(),String>{
+fn rename_handle(file:&File,destination_parent:&Pinned,destination:&Path,replace:bool)->Result<(),String>{
+    // Use the already-pinned destination directory as RootDirectory and pass
+    // only the final component. This avoids resolving an absolute destination
+    // path again inside the kernel and keeps rename/create bound to the
+    // directory whose identity was authorized above.
+    if destination.parent()!=Some(destination_parent.path.as_path()) {
+        return Err(refused("Destination is not inside the pinned workspace directory"));
+    }
+    let component=destination.file_name().ok_or_else(||refused("Destination filename is missing"))?;
+    let name:Vec<u16>=component.encode_wide().chain(std::iter::once(0)).collect();
+    if name.len()<=1 || name.len()>2048 || name.iter().take(name.len()-1).any(|unit|*unit==0) {
+        return Err(refused("Destination filename is invalid or too long"));
+    }
     // FILE_RENAME_INFO requires a terminated UTF-16 name in its buffer;
     // FileNameLength excludes the terminator. Include it in the API size.
-    let name:Vec<u16>=destination.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     let off=std::mem::offset_of!(RenameInfo,name);
     let bytes=(off+name.len()*std::mem::size_of::<u16>()).max(std::mem::size_of::<RenameInfo>());
     let mut storage=vec![0usize;bytes.div_ceil(std::mem::size_of::<usize>())];
     let info=storage.as_mut_ptr().cast::<RenameInfo>();
     unsafe{
         (*info).replace=u32::from(replace);
-        (*info).root=std::ptr::null_mut();
+        (*info).root=destination_parent.file().as_raw_handle();
         (*info).len=((name.len()-1)*std::mem::size_of::<u16>()) as u32;
         std::ptr::copy_nonoverlapping(name.as_ptr(),std::ptr::addr_of_mut!((*info).name).cast::<u16>(),name.len());
         if SetFileInformationByHandle(file.as_raw_handle(),3,info.cast(),bytes as u32)==0{
-            return Err(format!("SetFileInformationByHandle(FileRenameInfo): {}",io_error(std::io::Error::last_os_error())));
+            let error=std::io::Error::last_os_error();
+            let detail=if error.raw_os_error()==Some(32) {
+                "The file is open without delete-sharing by another process. Close the application or preview holding it, then retry.".to_owned()
+            } else {
+                io_error(error)
+            };
+            return Err(format!("SetFileInformationByHandle(FileRenameInfo): {detail}"));
         }
     }
     Ok(())
@@ -294,7 +320,7 @@ fn publish(parent:&Pinned,dest:&Path,source:&mut dyn Read,replace:bool,cancel:&A
     let digest=format!("{:x}",h.finalize());
     if hash(&temp.file,cancel)?!=digest{return Err(refused("Copy verification failed"));}
     if cancel.load(Ordering::Relaxed){return Err(refused("Filesystem operation cancelled"));}
-    rename_handle(&temp.file,dest,replace)?;
+    rename_handle(&temp.file,parent,dest,replace)?;
     temp.committed=true;
     Ok((size,digest))
 }
@@ -342,8 +368,8 @@ pub fn move_file(root:&Path,src:&str,dst:&str)->Result<(),String>{
     // Keep the exact opened source file, but release its ancestor directory
     // handles before opening the destination parent for mutation.
     let file=source.into_file();
-    let _dst_parent=parent(root,&dst)?;
-    rename_handle(&file,&dst,false)
+    let dst_parent=parent(root,&dst)?;
+    rename_handle(&file,&dst_parent,&dst,false)
 }
 pub fn trash(root:&Path,src:&str)->Result<PathBuf,String>{
     let source=scoped_path(root,src)?;
