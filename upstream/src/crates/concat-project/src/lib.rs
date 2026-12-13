@@ -1492,7 +1492,7 @@ mod tests {
             id: "cross-fade".into(),
             duration: 0.4,
             intensity: None,
-                    params: Default::default(),
+                    params: Default::default(), timing: Default::default(),
         });
         assert!(
             crate::consolidation_clips(
@@ -1975,7 +1975,7 @@ mod tests {
                     id: "cross-fade".to_owned(),
                     duration: f64::NAN,
                     intensity: None,
-                    params: Default::default(),
+                    params: Default::default(), timing: Default::default(),
                 })),
                 ..Default::default()
             },
@@ -2982,7 +2982,7 @@ mod tests {
                         id: "cross-fade".to_owned(),
                         duration: 1.5,
                         intensity: None,
-                    params: Default::default(),
+                    params: Default::default(), timing: Default::default(),
                     })),
                     ..ClipPatch::default()
                 },

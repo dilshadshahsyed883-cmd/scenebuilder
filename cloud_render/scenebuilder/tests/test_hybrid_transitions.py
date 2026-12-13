@@ -7,7 +7,7 @@ from cloud_render.scenebuilder.hybrid.project import NativeCut, Picture
 from cloud_render.scenebuilder.hybrid.render import native_transition_frame
 from cloud_render.scenebuilder.hybrid.transitions import (Transition, render_transition,
     PROFESSIONAL_IDS, professional_controls, NATIVE_PRESET_IDS, NATIVE_PRESET_KINDS,
-    native_preset_controls, NATIVE_TRANSITIONS)
+    native_preset_controls, NATIVE_TRANSITIONS, TRANSITION_TIMINGS, apply_timing)
 
 
 class TransitionTimingTests(unittest.TestCase):
@@ -19,6 +19,27 @@ class TransitionTimingTests(unittest.TestCase):
     def test_single_frame_overlap_is_a_cut(self):
         transition = Transition("wipe", FrameSpan(7, 8), "up")
         self.assertEqual([transition.progress(i) for i in range(6, 9)], [0, 1, 1])
+
+    def test_timing_curves_are_bounded_monotonic_and_endpoint_exact(self):
+        for timing in TRANSITION_TIMINGS:
+            with self.subTest(timing=timing):
+                values = [apply_timing(timing, frame / 100) for frame in range(101)]
+                self.assertEqual(values[0], 0.0)
+                self.assertEqual(values[-1], 1.0)
+                self.assertTrue(all(0.0 <= value <= 1.0 for value in values))
+                self.assertTrue(all(a <= b for a, b in zip(values, values[1:])))
+        self.assertEqual(apply_timing("easeIn", 0.5), 0.25)
+        self.assertEqual(apply_timing("easeOut", 0.5), 0.75)
+        self.assertEqual(apply_timing("easeInOut", 0.25), 0.125)
+        self.assertEqual(apply_timing("smoothstep", 0.25), 0.15625)
+
+    def test_optional_timing_does_not_change_the_legacy_clock(self):
+        linear = Transition("dissolve", FrameSpan(10, 15))
+        eased = Transition("dissolve", FrameSpan(10, 15), timing="easeIn")
+        self.assertEqual(linear.progress(12), 0.5)
+        self.assertEqual(eased.progress(12), 0.25)
+        self.assertEqual(eased.progress(9), 0.0)
+        self.assertEqual(eased.progress(14), 1.0)
 
     def test_packaged_fade_progress_matches_half_open_native_span(self):
         for kind in ("native-fade-black", "native-fade-white"):
@@ -88,6 +109,8 @@ class TransitionTimingTests(unittest.TestCase):
             Transition("slide", FrameSpan(0, 2), "diagonal")
         with self.assertRaises(TypeError):
             Transition("fade", (0, 2))
+        with self.assertRaises(ValueError):
+            Transition("fade", FrameSpan(0, 2), timing="bounce-unknown")
         for invalid in (-1, 1.5, True):
             with self.subTest(frame=invalid), self.assertRaises(ValueError):
                 Transition("zoom", FrameSpan(0, 3)).progress(invalid)
@@ -134,6 +157,9 @@ class TransitionGpuTests(unittest.TestCase):
         dissolve = Transition("cross-dissolve", FrameSpan(10, 14))
         cp.testing.assert_allclose(render_transition(self.a, self.b, dissolve, 12)[0, 0],
                                    cp.asarray([.5, 0, .5, 1]), atol=1e-6)
+        eased = Transition("cross-dissolve", FrameSpan(10, 14), timing="easeIn")
+        cp.testing.assert_allclose(render_transition(self.a, self.b, eased, 12)[0, 0],
+                                   cp.asarray([.75, 0, .25, 1]), atol=1e-6)
         dip = Transition("dip-to-color", FrameSpan(10, 14), params=(("dip_green", 1.),))
         cp.testing.assert_allclose(render_transition(self.a, self.b, dip, 12)[0, 0],
                                    cp.asarray([0, 1, 0, 1]), atol=1e-6)

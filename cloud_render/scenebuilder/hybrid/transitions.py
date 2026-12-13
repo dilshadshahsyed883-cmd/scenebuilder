@@ -3,11 +3,37 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cache
-from math import isfinite
+from math import exp, isfinite
 
 from .contract import FrameSpan, cuda, rgba
 from .capcut_transitions import CAPCUT_IDS, CAPCUT_KINDS, render_capcut_transition
 from .creative_transitions import CREATIVE_IDS, CREATIVE_KINDS, render_creative_transition
+
+
+TRANSITION_TIMINGS = frozenset(("linear", "easeIn", "easeOut", "easeInOut", "smoothstep", "spring"))
+
+
+def apply_timing(timing, progress):
+    """Apply a deterministic, endpoint-exact transition timing curve."""
+    if timing not in TRANSITION_TIMINGS:
+        raise ValueError("Unknown transition timing")
+    t = min(1.0, max(0.0, float(progress)))
+    if timing == "linear":
+        return t
+    if timing == "easeIn":
+        return t * t
+    if timing == "easeOut":
+        return 1.0 - (1.0 - t) * (1.0 - t)
+    if timing == "easeInOut":
+        return 2.0 * t * t if t < 0.5 else 1.0 - ((-2.0 * t + 2.0) ** 2) / 2.0
+    if timing == "smoothstep":
+        return t * t * (3.0 - 2.0 * t)
+    # Unit-mass critically damped spring response, normalized at t=1.
+    # It stays monotonic and cannot overshoot beyond either source image.
+    omega = 5.0
+    denominator = 1.0 - (1.0 + omega) * exp(-omega)
+    response = 1.0 - (1.0 + omega * t) * exp(-omega * t)
+    return min(1.0, max(0.0, response / denominator)) if denominator > 1e-12 else t
 
 
 _KINDS = {"dissolve": 0, "fade": 1, "wipe": 2, "slide": 3, "zoom": 4,
@@ -89,10 +115,13 @@ class Transition:
     direction: str = "left"
     intensity: float | None = None
     params: tuple = ()
+    timing: str = "linear"
 
     def __post_init__(self) -> None:
         if type(self.kind) is not str or self.kind not in _KINDS:
             raise ValueError("Unknown transition kind")
+        if type(self.timing) is not str or self.timing not in TRANSITION_TIMINGS:
+            raise ValueError("Unknown transition timing")
         if self.kind in PROFESSIONAL_KINDS:
             professional_controls(self.kind, dict(self.params))
         elif self.kind in NATIVE_PRESET_KINDS:
@@ -119,19 +148,19 @@ class Transition:
             raise ValueError("Transition intensity must be finite and in [0, 1]")
 
     def progress(self, frame_index: int) -> float:
-        """Native packages divide elapsed frames by their full half-open span."""
+        """Apply the selected curve to the existing half-open/legacy frame clock."""
         if type(frame_index) is not int or frame_index < 0:
             raise ValueError("Frame index must be a nonnegative integer")
         if frame_index < self.span.start:
-            return 0.0
-        if (self.kind in NATIVE_FADES.values() or self.kind in ("native-push", "native-linear-wipe")
-                or self.kind in CREATIVE_KINDS or self.kind in PROFESSIONAL_KINDS
-                or self.kind in NATIVE_PRESET_KINDS):
-            return min((frame_index - self.span.start) / (self.span.end - self.span.start), 1.0)
-        last = self.span.end - 1
-        if frame_index >= last:
-            return 1.0
-        return (frame_index - self.span.start) / (last - self.span.start)
+            raw = 0.0
+        elif (self.kind in NATIVE_FADES.values() or self.kind in ("native-push", "native-linear-wipe")
+              or self.kind in CREATIVE_KINDS or self.kind in PROFESSIONAL_KINDS
+              or self.kind in NATIVE_PRESET_KINDS):
+            raw = min((frame_index - self.span.start) / (self.span.end - self.span.start), 1.0)
+        else:
+            last = self.span.end - 1
+            raw = 1.0 if frame_index >= last else (frame_index - self.span.start) / (last - self.span.start)
+        return apply_timing(self.timing, raw)
 
 
 _KERNEL_SOURCE = r"""
