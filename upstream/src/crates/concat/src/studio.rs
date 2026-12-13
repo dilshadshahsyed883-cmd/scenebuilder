@@ -2590,7 +2590,19 @@ fn expand_hyperframes_timeline_clips(
             continue;
         }
         let mut seen = HashSet::new();
-        for binding in bindings {
+        let mut ordered_bindings = bindings.iter().collect::<Vec<_>>();
+        ordered_bindings.sort_by(|left, right| {
+            let left_track = left.get("trackIndex").and_then(serde_json::Value::as_u64).unwrap_or(u64::MAX);
+            let right_track = right.get("trackIndex").and_then(serde_json::Value::as_u64).unwrap_or(u64::MAX);
+            let left_start = left.get("timelineStart").and_then(serde_json::Value::as_f64).unwrap_or(f64::INFINITY);
+            let right_start = right.get("timelineStart").and_then(serde_json::Value::as_f64).unwrap_or(f64::INFINITY);
+            let left_id = left.get("compositionId").and_then(serde_json::Value::as_str).unwrap_or("");
+            let right_id = right.get("compositionId").and_then(serde_json::Value::as_str).unwrap_or("");
+            left_track.cmp(&right_track)
+                .then_with(|| left_start.total_cmp(&right_start))
+                .then_with(|| left_id.cmp(right_id))
+        });
+        for binding in ordered_bindings {
             let composition_id = binding.get("compositionId").and_then(serde_json::Value::as_str)
                 .ok_or_else(|| "HyperFrames binding is missing its compositionId".to_owned())?;
             let bytes = composition_id.as_bytes();
