@@ -14,6 +14,8 @@ pub struct Section {
     pub analysis: Option<intelligence::NarrationAnalysis>,
 }
 #[derive(Clone, Debug)]
+struct VideoSpeedRule { path:PathBuf, speed:f64 }
+#[derive(Clone, Debug)]
 pub struct ProjectPackage {
     /// None for a manually selected transcript outside a project package.
     pub root: Option<PathBuf>,
@@ -26,6 +28,7 @@ pub struct ProjectPackage {
     pub supporting_folder: Option<PathBuf>,
     pub placements: Vec<cb::SupportingPlacement>,
     pub planning: Option<String>,
+    video_speeds: Vec<VideoSpeedRule>,
     identities: Vec<(PathBuf,(u64,u64),Option<String>)>,
 }
 fn stamp(path:&Path)->Result<(u64,u64),String>{
@@ -182,7 +185,7 @@ impl ProjectPackage {
         if self.placements.is_empty(){Ok(None)}else{cb::assemble_supporting_clips(shots,self.duration(),&self.placements).map(Some)}
     }
     fn empty(root:Option<PathBuf>,name:String)->Self{Self{root,clips_folder:None,name,manifest:None,sections:Vec::new(),analysis:None,
-        supporting_folder:None,placements:Vec::new(),planning:None,identities:Vec::new()}}
+        supporting_folder:None,placements:Vec::new(),planning:None,video_speeds:Vec::new(),identities:Vec::new()}}
     fn add_section(&mut self,id:String,audio:PathBuf,transcript:Option<PathBuf>,script_text:Option<&str>)->Result<(),String>{
         if !is_audio(&audio){return Err("Section audio must be a supported audio file".into());}
         let before=stamp(&audio)?;
@@ -228,7 +231,7 @@ impl ProjectPackage {
         if let Some(path)=manifest.as_ref(){package.remember(path,true)?;package.manifest=Some(path.clone());}
         let narration_files=files(&narration)?;
         if let Some(value)=value.as_ref().filter(|value|value.get("schema").and_then(Value::as_str)==Some(SCHEMA)) {
-            reject_unknown(value,&["schema","version","project","sections","supportingClips","planning"])?;
+            reject_unknown(value,&["schema","version","project","sections","supportingClips","planning","videoSpeeds"])?;
             if value["version"].as_u64()!=Some(1){return Err("Unsupported project JSON version".into());}
             if let Some(project)=value.get("project") {
                 reject_unknown(project,&["name"])?;
@@ -254,7 +257,7 @@ impl ProjectPackage {
             }
         }else{
             if let Some(value)=value.as_ref().filter(|v|!crate::c_builder_input::is_v2(v)){
-                reject_unknown(value,&["supportingClipsVersion","supportingClips","segments","cues","sourceSegments","words","title","topic","subject","description","language"])?;
+                reject_unknown(value,&["supportingClipsVersion","supportingClips","segments","cues","sourceSegments","words","title","topic","subject","description","language","videoSpeeds"])?;
             }
             if value.as_ref().is_some_and(|v|v.get("sections").is_some()||v.get("schema").and_then(Value::as_str).is_some_and(|s|s!=crate::c_builder_input::INPUT_SCHEMA)) {
                 return Err("Unsupported main project schema; use concat.cbuilder.project version 1".into());
@@ -265,7 +268,7 @@ impl ProjectPackage {
         }
         package.finish_analysis();
         package.supporting_folder=cb::direct_child_dir_case_insensitive(&root,"Supporting clips")?;
-        if let Some(value)=value.as_ref(){package.resolve_placements(value,cache)?;}
+        if let Some(value)=value.as_ref(){package.resolve_placements(value,cache)?;package.resolve_video_speeds(value)?;}
         else if let Some(transcript)=package.sections[0].transcript.as_ref(){
             let transcript_value=read_json(transcript)?.0;package.resolve_placements(&transcript_value,cache)?;
         }
@@ -282,7 +285,45 @@ impl ProjectPackage {
         let mut package=Self::empty(None,audio.file_stem().unwrap_or_default().to_string_lossy().into_owned());
         package.add_section("S1".into(),audio,Some(path),None)?;package.finish_analysis();Ok(package)
     }
+    fn resolve_video_speeds(&mut self,value:&Value)->Result<(),String>{
+        let Some(rows)=value.get("videoSpeeds") else{return Ok(());};
+        let rows=rows.as_array().ok_or("videoSpeeds must be an array")?;
+        if rows.len()>1000{return Err("At most 1000 video speed rules are allowed".into());}
+        let clips=self.clips_folder.as_ref().ok_or("Video speed rules require a project Clips/ folder")?;
+        let mut seen=BTreeSet::new();
+        for row in rows{
+            reject_unknown(row,&["mediaFilename","speed"])?;
+            let filename=str_field(row,"mediaFilename")?;
+            let path=reference(clips,filename)?;
+            let speed=number(row,"speed")?;
+            if !(0.0625..=16.0).contains(&speed){return Err(format!("Video speed for {filename} must be between 0.0625x and 16x"));}
+            if !seen.insert(path.clone()){return Err(format!("Duplicate video speed rule for {filename}"));}
+            self.video_speeds.push(VideoSpeedRule{path,speed});
+        }
+        Ok(())
+    }
+    pub fn apply_video_speeds(&self,shots:&mut [cb::Shot],inventory:&[cb::Asset])->Result<(),String>{
+        for rule in &self.video_speeds{
+            let filename=rule.path.file_name().unwrap_or_default().to_string_lossy();
+            let asset=inventory.iter().find(|asset|Path::new(&asset.path)==rule.path)
+                .ok_or_else(||format!("videoSpeeds references media not present in the selected Clips/: {filename}"))?;
+            if asset.kind!="video"{return Err(format!("videoSpeeds can only target video files: {filename}"));}
+        }
+        for shot in shots{
+            if let Some(rule)=self.video_speeds.iter().find(|rule|Path::new(&shot.asset.path)==rule.path){
+                shot.speed=rule.speed;
+            }
+        }
+        let total=shots.last().map(cb::Shot::end_us).unwrap_or(0);
+        cb::validate(shots,total)
+    }
+    pub fn video_speed_signature(&self)->String{
+        format!("{:x}",Sha256::digest(format!("{:?}",self.video_speeds).as_bytes()))
+    }
     fn resolve_placements(&mut self,value:&Value,cache:&Path)->Result<(),String>{
+        let mut clean=value.clone();
+        if let Some(object)=clean.as_object_mut(){object.remove("videoSpeeds");}
+        let value=&clean;
         let wants=crate::c_builder_input::is_v2(value)||value.get("supportingClips").is_some_and(|v|v.as_array().is_none_or(|r|!r.is_empty()));
         if !wants{return Ok(());}
         let folder=self.supporting_folder.as_ref().ok_or("Project requires Supporting clips/")?;
@@ -341,7 +382,7 @@ fn is_manifest_value(path:&Path,value:&Value)->Result<bool,String>{
     if value.get("schema").and_then(Value::as_str)==Some(SCHEMA)||value.get("sections").is_some(){return Ok(true);}
     let root_layout=path.parent().map(|parent|cb::direct_child_dir_case_insensitive(parent,"Narration")).transpose()?.flatten().is_some();
     Ok(root_layout&&(crate::c_builder_input::is_v2(value)||value.get("supportingClips").is_some()
-        ||value.get("supportingClipsVersion").is_some()||value.get("schema").is_some()))
+        ||value.get("supportingClipsVersion").is_some()||value.get("videoSpeeds").is_some()||value.get("schema").is_some()))
 }
 fn manifest_priority(path:&Path,project_name:&str)->u8{
     let stem=path.file_stem().unwrap_or_default().to_string_lossy();
@@ -474,7 +515,7 @@ mod ordered_section_tests {
     #[test]
     fn ordered_boundary_clips_preserve_audio_and_json_order_on_expanded_timeline(){
         let sections=[section("N1",0,4_000_000),section("N2",4_000_000,6_000_000)];
-        let body=cb::Shot{asset:asset("body.jpg","image",None),start_us:0,duration_us:10_000_000,trim_us:0};
+        let body=cb::Shot{asset:asset("body.jpg","image",None),start_us:0,duration_us:10_000_000,speed:1.0,trim_us:0};
         let mut placements=Vec::new();
         for (order,(index,kind,name,length)) in [(0,"after_section","S1C1.mp4",3.0),(1,"before_section","S1C2.mp4",2.0),(1,"after_section","S2C1.mp4",1.5)].iter().enumerate(){
             let section=&sections[*index];let media=asset(name,"video",Some(*length));
