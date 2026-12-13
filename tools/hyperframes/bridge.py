@@ -179,7 +179,13 @@ def init_project(path: Path, resolution: str = "landscape") -> Path:
         cwd=project.parent,
         timeout=300,
     )
-    return require_project(project)
+    project = require_project(project)
+    index = project / "index.html"
+    original = index.read_text(encoding="utf-8")
+    prepared = _transparent_root(_clear_blank_title(original))
+    if prepared != original:
+        write_atomic(index, prepared)
+    return project
 
 
 def _format_seconds(value: float) -> str:
@@ -254,6 +260,21 @@ def _clear_blank_title(source: str) -> str:
         count=1,
         flags=re.IGNORECASE | re.DOTALL,
     )
+
+
+def _transparent_root(source: str) -> str:
+    marker = "scene-builder-hyperframes-overlay-root"
+    if marker in source:
+        return source
+    style = (
+        '<style id="scene-builder-hyperframes-overlay-root">'
+        'html,body,#root{background:transparent!important;'
+        'background-color:transparent!important}'
+        'html,body{margin:0;padding:0}</style>'
+    )
+    if re.search(r"</head>", source, flags=re.IGNORECASE):
+        return re.sub(r"</head>", style + "</head>", source, count=1, flags=re.IGNORECASE)
+    return style + source
 
 
 def _decorate_mount(

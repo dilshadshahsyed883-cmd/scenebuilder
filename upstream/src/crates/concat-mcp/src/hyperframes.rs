@@ -738,6 +738,53 @@ fn sync_root_settings(workspace: &Path, view: &Value) -> Result<(), ApiError> {
     Ok(())
 }
 
+fn remove_starter_title(source: &str) -> String {
+    let Some((_, root_end, root_close)) = find_root(source) else { return source.to_owned(); };
+    let lower = source.to_ascii_lowercase();
+    let mut cursor = root_end;
+    while cursor < root_close {
+        let Some(relative) = lower[cursor..root_close].find("<h1") else { break; };
+        let open = cursor + relative;
+        if !lower.as_bytes().get(open + 3).is_some_and(|byte| byte.is_ascii_whitespace() || *byte == b'>') {
+            cursor = open + 3;
+            continue;
+        }
+        let Some(end) = tag_end(source, open) else { break; };
+        if attribute(&source[open..end], "id").as_deref() == Some("title") {
+            if let Some(close) = lower[end..root_close].find("</h1>") {
+                let after = end + close + 5;
+                return format!("{}{}", &source[..open], &source[after..]);
+            }
+        }
+        cursor = end;
+    }
+    source.to_owned()
+}
+
+fn transparent_root_style(source: &str) -> String {
+    const MARKER: &str = "scene-builder-hyperframes-overlay-root";
+    const STYLE: &str = "<style id=\"scene-builder-hyperframes-overlay-root\">html,body,#root{background:transparent!important;background-color:transparent!important}html,body{margin:0;padding:0}</style>";
+    let lower = source.to_ascii_lowercase();
+    if lower.contains(MARKER) { return source.to_owned(); }
+    if let Some(position) = lower.find("</head>") {
+        format!("{}{}{}", &source[..position], STYLE, &source[position..])
+    } else {
+        format!("{}{}", STYLE, source)
+    }
+}
+
+fn prepare_fresh_overlay_workspace(workspace: &Path) -> Result<(), ApiError> {
+    let index = checked_workspace_file("index.html", workspace)?;
+    let source = fs::read_to_string(&index)
+        .map_err(|error| failed(format!("Could not read fresh HyperFrames index.html: {error}")))?;
+    let without_title = remove_starter_title(&source);
+    let prepared = transparent_root_style(&without_title);
+    if prepared != source {
+        write_atomic(&index, &prepared)?;
+    }
+    Ok(())
+}
+
 fn resolution_name(width: u32, height: u32) -> &'static str {
     if width >= 3840 && height >= 2160 {
         if width >= height { "landscape-4k" } else { "portrait-4k" }
@@ -836,6 +883,7 @@ fn ensure_workspace(project_root: &Path, view: &Value) -> Result<PathBuf, ApiErr
             workspace.display()
         )));
     }
+    prepare_fresh_overlay_workspace(&workspace)?;
     let workspace = workspace_path(project_root)?;
     sync_root_settings(&workspace,view)?;
     Ok(workspace)
@@ -1871,7 +1919,13 @@ fn render_scene(args: &Value, view: &Value, workspace: &Path,
     let format = args["format"].as_str().unwrap_or("mp4");
     let encoder = args["encoder"].as_str().unwrap_or("gpu");
     let quality = args["quality"].as_str().unwrap_or("delivery");
-    let output = checked_workspace_dir("renders",workspace)?.join(format!("scene-builder-{}.{}",unique_token(),format));
+    let job_id = string_arg(args, "jobId")?;
+    if job_id.is_empty() || job_id.len() > 128
+        || !job_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return Err(invalid("Invalid HyperFrames render job ID"));
+    }
+    let output = checked_workspace_dir("renders",workspace)?.join(format!("scene-builder-{job_id}.{format}"));
     let mut arguments = cli_args(&["render", "--browser-gpu", "--format", format, "--quality", quality, "--fps", &project_fps(view), "--output", &output.to_string_lossy()]);
     if encoder == "gpu" { arguments.push("--gpu".into()); }
     arguments.push(if project_color_space(view) == "sdr" { "--sdr" } else { "--hdr" }.into());
@@ -1934,7 +1988,10 @@ fn render_import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiErr
     import_render(args, backend, None)
 }
 
-fn import_render(args: Value, backend: &mut dyn Backend, prepared: Option<(PathBuf, CliOutput)>) -> Result<Value, ApiError> {
+fn import_render(mut args: Value, backend: &mut dyn Backend, prepared: Option<(PathBuf, CliOutput)>) -> Result<Value, ApiError> {
+    if prepared.is_none() {
+        args["jobId"] = json!(format!("hf-{}", unique_token()));
+    }
     let path = string_arg(&args,"path")?;
     let mut owned_media: Option<String> = None;
     let mut owned_track: Option<String> = None;
@@ -1967,14 +2024,24 @@ fn import_render(args: Value, backend: &mut dyn Backend, prepared: Option<(PathB
 
         let after_render = project_view(backend,path)?;
         require_revision(&after_render,&expected_revision)?;
-        let imported = backend.call(Request::MediaImport {
-            path: path.to_owned(),
-            file: output.to_string_lossy().into_owned(),
-            // The render output already lives in the project's managed workspace.
-            // Keep its workspace path; do not create a duplicate media-folder copy.
-            copy_to_project: false,
-            provenance: None,
-        })?;
+        let job_id = string_arg(&args, "jobId")?.to_owned();
+        let imported = if backend.describe()["mode"].as_str() == Some("live") {
+            backend.call(Request::HyperFramesImport {
+                path: path.to_owned(),
+                file: output.to_string_lossy().into_owned(),
+                expected_revision: expected_revision.to_owned(),
+                job_id,
+            })?
+        } else {
+            backend.call(Request::MediaImport {
+                path: path.to_owned(),
+                file: output.to_string_lossy().into_owned(),
+                // The render output already lives in the project's managed workspace.
+                // Keep its workspace path; do not create a duplicate media-folder copy.
+                copy_to_project: false,
+                provenance: None,
+            })?
+        };
         let after_import = imported.clone();
         let imported_media_id = imported.get("createdId").and_then(Value::as_str).map(str::to_owned);
         owned_media = imported_media_id.clone();
