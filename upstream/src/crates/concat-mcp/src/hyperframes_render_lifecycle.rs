@@ -23,6 +23,7 @@ struct JobMeta {
     project: PathBuf,
     workspace_revision: u64,
     expected_revision: String,
+    request_fingerprint: String,
     started: Instant,
     phase: String,
     receipt: Option<Value>,
@@ -77,6 +78,26 @@ pub(super) fn run(
         }
         _ => crate::hyperframes::run(name, args, backend),
     }
+}
+
+fn render_request_fingerprint(args: &Value) -> Result<String, ApiError> {
+    let mut normalized = args.clone();
+    let object = normalized
+        .as_object_mut()
+        .ok_or_else(|| ApiError::invalid("Render arguments must be an object"))?;
+    object.remove("mode");
+    object.remove("jobId");
+    for (key, default) in [
+        ("start", json!(0.0)),
+        ("allowOverlap", json!(false)),
+        ("format", json!("mp4")),
+        ("encoder", json!("gpu")),
+        ("quality", json!("delivery")),
+    ] {
+        object.entry(key.to_owned()).or_insert(default);
+    }
+    serde_json::to_string(&normalized)
+        .map_err(|error| ApiError::failed(format!("Could not fingerprint render request: {error}")))
 }
 
 fn required_string<'a>(args: &'a Value, key: &str) -> Result<&'a str, ApiError> {
@@ -324,21 +345,37 @@ fn reap_stale_jobs(backend: &mut dyn Backend) -> Result<(), ApiError> {
 fn start(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     let path = required_string(&args, "path")?;
     let expected_revision = required_string(&args, "expectedRevision")?.to_owned();
+    let request_fingerprint = render_request_fingerprint(&args)?;
     let root = canonical_project(path)?;
 
     reap_stale_jobs(backend)?;
-    {
+    let existing = {
         let jobs = registry()
             .lock()
             .map_err(|_| ApiError::failed("Render lifecycle metadata is unavailable"))?;
-        if let Some((job_id, meta)) = jobs.iter().find(|(_, meta)| {
-            meta.project.as_path() == root.as_path() && active_phase(&meta.phase)
-        }) {
-            return Err(ApiError::new(
-                ErrorCode::Busy,
-                format!("Render job {job_id} is still {}. Import it or cancel it before starting another render for this project.", meta.phase),
-            ));
+        jobs.iter()
+            .find(|(_, meta)| {
+                meta.project.as_path() == root.as_path() && active_phase(&meta.phase)
+            })
+            .map(|(job_id, meta)| (job_id.clone(), meta.clone()))
+    };
+    if let Some((job_id, meta)) = existing {
+        if meta.expected_revision == expected_revision
+            && meta.request_fingerprint == request_fingerprint
+        {
+            let mut result = status(status_args(path, &job_id), backend)?;
+            result["reusedExistingJob"] = json!(true);
+            result["retryPolicy"] = json!({
+                "start":"Repeating the same start request returns this existing session-owned job.",
+                "failedOrCancelledRender":"Start a new render job.",
+                "import":"Retry with the same jobId; a completed insertion replays its mediaId and clipId."
+            });
+            return Ok(result);
         }
+        return Err(ApiError::new(
+            ErrorCode::Busy,
+            format!("Render job {job_id} is still {} with different render arguments or a different pinned timeline revision. Import or cancel it before starting another render for this project.", meta.phase),
+        ));
     }
     crate::hyperframes::run("hyperframes_project", json!({"path":path}), backend)?;
     let workspace_revision = crate::hyperframes::preview_revision(path)?;
@@ -373,6 +410,7 @@ fn start(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
             project: root,
             workspace_revision,
             expected_revision: expected_revision.clone(),
+            request_fingerprint,
             started: Instant::now(),
             phase: "queued".into(),
             receipt: None,
