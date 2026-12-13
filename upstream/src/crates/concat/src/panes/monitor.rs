@@ -23,7 +23,6 @@ use std::sync::Arc;
 use concat_core::animate::{Animation, Ease, Key, Track};
 use concat_core::timeline::Transform;
 use concat_host::preview::FrameSpec;
-use serde_json::json;
 use concat_project::model::Project;
 
 use crate::host::{spawn_detached, spawn_frame};
@@ -279,7 +278,7 @@ impl MonitorPane {
                 // On the window's device the frame stays a texture; without
                 // one it comes back as pixels and is uploaded here.
                 let frame = if !hyperframes_clips.is_empty() {
-                    monitor.frame(Arc::clone(&base_clips), &settings, spec).and_then(|mut bytes| {
+                    monitor.frame_sources(Arc::clone(&base_clips), &settings, spec).and_then(|mut sources| {
                         for clip in &hyperframes_clips {
                             if clip.hidden || spec.time < clip.start || spec.time >= clip.start + clip.duration {
                                 continue;
@@ -289,22 +288,47 @@ impl MonitorPane {
                                 return Err("HyperFrames workspace has no project root".to_owned());
                             };
                             let source_time = hyperframes_source_time(clip, spec.time);
-                            let transform = hyperframes_transform(clip, spec.time);
                             let png = concat_mcp::hyperframes_preview_frame(
                                 &project_root.to_string_lossy(),
                                 source_time,
                                 width,
                                 height,
-                                transform,
+                                serde_json::Value::Null,
                             ).map_err(|error| error.to_string())?;
+                            let mut overlay = image::load_from_memory(&png)
+                                .map_err(|error| format!("HyperFrames PNG decode: {error}"))?
+                                .to_rgba8();
+                            if overlay.dimensions() != (width, height) {
+                                overlay = image::imageops::resize(
+                                    &overlay, width, height, image::imageops::FilterType::Lanczos3
+                                );
+                            }
+                            let frame = concat_core::frame::Frame::from_rgba(
+                                width, height, overlay.into_raw()
+                            ).ok_or_else(|| "HyperFrames PNG did not match the monitor dimensions".to_owned())?;
+                            let (transform, animated_opacity) = hyperframes_transform(clip, spec.time);
                             let elapsed = (spec.time - clip.start).clamp(0.0, clip.duration.max(0.0));
-                            let mut opacity = clip.opacity.clamp(0.0, 1.0);
+                            let mut opacity = clip.opacity.clamp(0.0, 1.0)
+                                * f64::from(animated_opacity);
                             if clip.video_fade_in > 0.0 {
                                 opacity *= (elapsed / clip.video_fade_in).clamp(0.0, 1.0);
                             }
-                            composite_hyperframes_png(&mut bytes, &png, width, height, opacity)?;
+                            let mut layer = concat_render::PlannedLayer::picture(
+                                concat_render::detached_clip(),
+                                Arc::new(frame),
+                            );
+                            layer.track = clip.track;
+                            layer.transform = transform;
+                            layer.flip_h = clip.flip_h;
+                            layer.flip_v = clip.flip_v;
+                            layer.opacity = opacity.clamp(0.0, 1.0) as f32;
+                            sources.add_external_layer(layer)?;
                         }
-                        Ok(Picture::Pixels(bytes, width, height))
+                        if monitor.has_gpu() {
+                            Ok(Picture::Sources(sources))
+                        } else {
+                            sources.pixels().map(|bytes| Picture::Pixels(bytes, width, height))
+                        }
                     })
                 } else if monitor.has_gpu() {
                     monitor
@@ -344,7 +368,7 @@ impl MonitorPane {
 fn hyperframes_transform(
     clip: &concat_export::ExportClip,
     timeline_time: f64,
-) -> serde_json::Value {
+) -> (Transform, f32) {
     // Match the engine's clip-local animation clock and easing rather than
     // approximating keyframes in the browser.
     let fraction = if clip.duration.is_finite() && clip.duration > 0.0 && timeline_time.is_finite() {
@@ -393,20 +417,7 @@ fn hyperframes_transform(
         },
         fraction,
     );
-
-    json!({
-        "scale": transform.scale,
-        "stretchX": transform.stretch_x,
-        "stretchY": transform.stretch_y,
-        "offsetX": transform.offset_x,
-        "offsetY": transform.offset_y,
-        "rotation": transform.rotation,
-        // Base opacity is applied once by native alpha compositing; only the
-        // animated multiplier belongs in the captured PNG's alpha.
-        "opacity": animation.opacity_at(1.0, fraction),
-        "flipH": clip.flip_h,
-        "flipV": clip.flip_v
-    })
+    (transform, animation.opacity_at(1.0, fraction))
 }
 
 fn hyperframes_source_time(clip: &concat_export::ExportClip, timeline_time: f64) -> f64 {
@@ -445,40 +456,6 @@ fn hyperframes_source_time(clip: &concat_export::ExportClip, timeline_time: f64)
         cursor = next;
     }
     clip.source_start + clip.duration * consumed
-}
-
-fn composite_hyperframes_png(
-    base: &mut [u8],
-    png: &[u8],
-    width: u32,
-    height: u32,
-    opacity: f64,
-) -> Result<(), String> {
-    let expected = width as usize * height as usize * 4;
-    if base.len() != expected {
-        return Err("Native monitor frame is not RGBA".to_owned());
-    }
-    let decoded = image::load_from_memory(png)
-        .map_err(|error| format!("HyperFrames PNG decode: {error}"))?;
-    let mut overlay = decoded.to_rgba8();
-    if overlay.dimensions() != (width, height) {
-        overlay = image::imageops::resize(
-            &overlay, width, height, image::imageops::FilterType::Lanczos3
-        );
-    }
-    let opacity = opacity.clamp(0.0, 1.0);
-    for (destination, source) in base.chunks_exact_mut(4).zip(overlay.as_raw().chunks_exact(4)) {
-        let alpha = (f64::from(source[3]) / 255.0) * opacity;
-        let inverse = 1.0 - alpha;
-        for channel in 0..3 {
-            destination[channel] = (
-                f64::from(source[channel]) * alpha
-                    + f64::from(destination[channel]) * inverse
-            ).round().clamp(0.0, 255.0) as u8;
-        }
-        destination[3] = 255;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
