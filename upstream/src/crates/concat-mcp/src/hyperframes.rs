@@ -28,8 +28,6 @@ const MAX_MOTION_SELECTOR_BYTES: usize = 512;
 const DEFAULT_PAGE_SIZE: usize = 100;
 const DEFAULT_CATALOG_LIMIT: usize = 50;
 
-#[path = "hyperframes_scene_plan.rs"]
-mod scene_plan;
 #[path = "hyperframes_captions.rs"]
 mod captions;
 #[path = "hyperframes_media_audit.rs"]
@@ -51,24 +49,12 @@ pub fn is_action(name: &str) -> bool {
             | "hyperframes_captions"
             | "hyperframes_media_audit"
             | "hyperframes_render"
-            | "hyperframes_scene_plan"
     )
 }
 
 pub fn schema(name: &str) -> Value {
     let path = json!({"type":"string","minLength":1,"maxLength":4096});
     match name {
-        "hyperframes_scene_plan" => json!({
-            "type":"object",
-            "properties":{
-                "script":{"type":"string","minLength":1,"maxLength":100000,
-                    "description":"Complete documentary narration or script. Paragraph breaks are preferred scene boundaries. Full narration text and ranked visual alternatives are returned; keyword signals are guidance for AI editorial judgment, not factual verification."},
-                "maxScenes":{"type":"integer","minimum":1,"maximum":80},
-                "style":{"type":"string","enum":["balanced","cinematic","minimal"]}
-            },
-            "required":["script"],
-            "additionalProperties":false
-        }),
         "hyperframes_doctor" => json!({
             "type":"object","properties":{},"additionalProperties":false
         }),
@@ -231,7 +217,6 @@ pub fn run(
         "hyperframes_captions" => captions::run(args, backend),
         "hyperframes_media_audit" => media_audit::run(args, backend),
         "hyperframes_render" => render_import(args, backend),
-        "hyperframes_scene_plan" => scene_plan::analyze(&args),
         _ => Err(ApiError::invalid(format!("unknown HyperFrames action {name:?}"))),
     }
 }
@@ -3036,25 +3021,4 @@ mod tests {
         assert!(!track_obscured_by_above(&clips,&tracks,"T1",2.5,1.0));
         assert!(track_accepts_render(&clips,&tracks,"T1",2.5,1.0,false));
     }
-
-    #[test]
-    fn scene_planner_action_is_exposed_with_bounded_script_input() {
-        assert!(is_action("hyperframes_scene_plan"));
-        let contract = schema("hyperframes_scene_plan");
-        assert_eq!(contract["required"][0], "script");
-        assert_eq!(contract["properties"]["maxScenes"]["maximum"], 80);
-        assert_eq!(contract["additionalProperties"], false);
-    }
-
-    #[test]
-    fn scene_planner_returns_an_ordered_read_only_plan() {
-        let plan = scene_plan::analyze(&json!({
-            "script":"In 1947, the first event took place. Later, the second event followed in 1948."
-        })).unwrap();
-        assert!(plan["readOnly"].as_bool().unwrap());
-        assert_eq!(plan["sceneCount"], 1);
-        assert_eq!(plan["scenes"][0]["sceneIndex"], 1);
-        assert_eq!(plan["scenes"][0]["primaryVisual"], "timeline");
-    }
-
 }

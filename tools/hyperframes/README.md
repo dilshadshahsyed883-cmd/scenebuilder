@@ -5,20 +5,19 @@ HyperFrames is integrated into the existing Scene Builder MCP. There is **no sec
 ## Final workflow
 
 1. Read the open Scene Builder timeline with hyperframes_context.
-2. Analyze the complete documentary narration with hyperframes_scene_plan. It returns ordered visual recommendations, evidence requirements and registry search terms; it does not invent sources or alter the timeline.
-3. Run hyperframes_media_audit before selecting supporting footage. It reports usage/repetition, unused sources, duplicate paths, resolution and aspect-ratio warnings; it does not inspect frames or decide what a shot depicts.
-4. Copy only the selected source footage into HyperFrames/assets with hyperframes_prepare_sources. The originals are never moved or modified. The returned relativePath values are relative to the HyperFrames workspace and can be used directly in composition HTML.
-5. Search or list the official HyperFrames registry with hyperframes_catalog.
-6. Install blocks/components with hyperframes_add. Blocks are mounted using HyperFrames' native data-composition-src nested-composition contract; the MCP does not create ordinary iframes. Optional variables are passed to the official CLI and mounted as data-variable-values.
-7. Or author an editable HTML/CSS/JavaScript composition with hyperframes_compose. The supplied HTML must wrap its div#root with data-composition-id inside a template element, as required by HyperFrames for external nested compositions.
-8. Transcribe narration locally with hyperframes_media (operation=transcribe). Request format=vtt or format=srt when a subtitle file is needed for captions; the model and language remain selectable.
-9. Generate a transparent synchronized caption composition with hyperframes_captions. It groups words into readable phrases, preserves word-level timings when present, and explicitly reports when subtitle-cue timing had to be estimated.
-10. Declare motion requirements with hyperframes_motion_assert after the compositions are authored. It writes the project-level index.motion.json sidecar with verified selectors and expectations for entrances, stagger order, safe framing and required movement. Supply the complete project assertion set; replacing an existing sidecar requires replaceExisting=true.
-11. Validate with hyperframes_check. This runs HyperFrames' browser, layout, motion, contrast and runtime checks. It automatically discovers index.motion.json and evaluates its assertions against the seeked browser timeline. The CLI may write a check report and browser-compatible proxy media into the workspace; the tool is non-read-only and non-idempotent. Its JSON report is returned even when the CLI exits with a findings status.
-12. Render and insert with hyperframes_render. It runs the quality gate with browser GPU capture enabled, renders an H.264 MP4 with --browser-gpu (Chrome/WebGL GPU capture) and --gpu (GPU video encoding), imports the file through Scene Builder's normal MediaImport API, verifies the imported resolution/frame rate/duration, and places a muted clip on a free topmost visible editable track. If no free track exists, it creates a new top track. A caller may supply trackId; allowOverlap=true is required to intentionally overlap an existing clip.
-13. Use Scene Builder's existing GPU export to render the complete documentary, including narration and music.
+2. Run hyperframes_media_audit before selecting supporting footage. It reports usage/repetition, unused sources, duplicate paths, resolution and aspect-ratio warnings; it does not inspect frames or decide what a shot depicts.
+3. Copy only the selected source footage into HyperFrames/assets with hyperframes_prepare_sources. The originals are never moved or modified. The returned relativePath values are relative to the HyperFrames workspace and can be used directly in composition HTML.
+4. Search or list the official HyperFrames registry with hyperframes_catalog.
+5. Install blocks/components with hyperframes_add. Blocks are mounted using HyperFrames' native data-composition-src nested-composition contract; the MCP does not create ordinary iframes. Optional variables are passed to the official CLI and mounted as data-variable-values.
+6. Or author an editable HTML/CSS/JavaScript composition with hyperframes_compose. The supplied HTML must wrap its div#root with data-composition-id inside a template element, as required by HyperFrames for external nested compositions.
+7. Transcribe narration locally with hyperframes_media (operation=transcribe). Request format=vtt or format=srt when a subtitle file is needed for captions; the model and language remain selectable.
+8. Generate a transparent synchronized caption composition with hyperframes_captions. It groups words into readable phrases, preserves word-level timings when present, and explicitly reports when subtitle-cue timing had to be estimated.
+9. Declare motion requirements with hyperframes_motion_assert after the compositions are authored. It writes the project-level index.motion.json sidecar with verified selectors and expectations for entrances, stagger order, safe framing and required movement. Supply the complete project assertion set; replacing an existing sidecar requires replaceExisting=true.
+10. Validate with hyperframes_check. This runs HyperFrames' browser, layout, motion, contrast and runtime checks. It automatically discovers index.motion.json and evaluates its assertions against the seeked browser timeline. The CLI may write a check report and browser-compatible proxy media into the workspace; the tool is non-read-only and non-idempotent. Its JSON report is returned even when the CLI exits with a findings status.
+11. Render and insert with hyperframes_render. It runs the quality gate with browser GPU capture enabled, renders an H.264 MP4 with --browser-gpu (Chrome/WebGL GPU capture) and --gpu (GPU video encoding), imports the file through Scene Builder's normal MediaImport API, verifies the imported resolution/frame rate/duration, and places a muted clip on a free topmost visible editable track. If no free track exists, it creates a new top track. A caller may supply trackId; allowOverlap=true is required to intentionally overlap an existing clip.
+12. Use Scene Builder's existing GPU export to render the complete documentary, including narration and music.
 
-## The eleven integrations
+## The ten integrations
 
 | Priority | Integration | Integrated operation |
 | --- | --- | --- |
@@ -31,12 +30,9 @@ HyperFrames is integrated into the existing Scene Builder MCP. There is **no sec
 | 7 | Motion Doctrine | hyperframes_motion_assert + hyperframes_check seeked-timeline assertions |
 | 8 | Media Tools | hyperframes_media: local audio analysis, transcription and colour-treatment preview/apply |
 | 9 | Asset Intelligence | hyperframes_media_audit: usage, repetition, unused media, duplicate paths and technical suitability |
-| 10 | Documentary Scene Intelligence | hyperframes_scene_plan: script segmentation, visual recommendations, evidence flags and registry search terms |
-| 11 | Narration Synchronization | Word-timed transcription, grouped caption overlays and explicit timing-quality warnings |
+| 10 | Narration Synchronization | Word-timed transcription, grouped caption overlays and explicit timing-quality warnings |
 
 ## MCP tools
-
-- hyperframes_scene_plan: read-only documentary script analysis. Returns full narration text per scene, ranked visual candidates, visual-balance and repetition guidance, composition layout, motion and transition recommendations, heuristic cue strength, evidence-verification flags and registry search terms. The AI editor makes the final semantic choice. It does not modify the timeline, access external sources or install assets; exact timing still comes from the narration transcript.
 
 - hyperframes_doctor: check the local HyperFrames CLI, Node.js, FFmpeg and browser prerequisites. Node.js 22.19.0 or newer is enforced before the CLI starts.
 - hyperframes_project: create/open SceneBuilderProject/HyperFrames; synchronize canvas dimensions and exact rational frame rate from the active Scene Builder timeline.
@@ -57,18 +53,12 @@ HyperFrames is integrated into the existing Scene Builder MCP. There is **no sec
 - Run hyperframes_media_audit before selecting supporting footage when the project has a large media pool. Use its clip IDs, usage counts, resolution flags and duplicate-path warnings to avoid overused or technically unsuitable sources.
 - The audit is metadata-only. It cannot recognize the actual subject, action or narrative relevance of a shot. The AI editor must still assess visual content before calling hyperframes_prepare_sources.
 
-## Scene intelligence contract
+## Editorial decisions and validation
 
-- Paragraphs are preferred scene boundaries; very long paragraphs are split into readable narration segments.
-- Classification uses word-boundary phrase matching to avoid substring false positives (for example, "documentary" is not treated as "document", and "separate" is not treated as "rate"). Paragraph breaks are preferred scene boundaries; long narration blocks are split while preserving the full scene text.
-- The planner returns ranked visual alternatives, an overall visual-balance summary, sequence-level repetition warnings, composition layout, visual layer order, restrained motion guidance and transition search terms.
+ChatGPT reads the narration and decides the visual treatment, layout, motion and transitions using verified assets and transcript timings. MCP tools expose project context and execute validated operations.
+
 - After authoring, use hyperframes_motion_assert to record only selectors and timing expectations that are present in the actual HTML. hyperframes_check then validates those assertions against the seeked timeline; do not invent selectors or mark intentional still holds as frozen-motion failures.
-- The AI editor must read the full narration, make the final semantic choice from the ranked candidates, and override the heuristic primary recommendation whenever story meaning or available assets justify it.
-- Confidence is heuristic cue strength only, not factual confidence. Review low-confidence scenes and all evidence flags before authoring.
-- Source cards, quotations, statistics and geographic scenes carry explicit verification flags. The planner never fabricates a source URL, author, quotation, location or data value.
-- Registry suggestions are search terms, not claimed exact component IDs. Resolve them through hyperframes_catalog before installing anything.
 - Caption timing is only as accurate as its transcript. Prefer word-level JSON timestamps for exact karaoke highlighting; SRT/VTT files normally time whole cues, so individual words are distributed evenly and the tool flags the estimate. Review synchronization before final export.
-- The planner is read-only: it does not create files, copy media, change the active timeline or render.
 
 ## Requirements
 
