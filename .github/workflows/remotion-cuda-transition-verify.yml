@@ -70,13 +70,14 @@ permissions:
 
 concurrency:
   group: remotion-cuda-transition-verify-${{ github.ref }}
-  cancel-in-progress: true
+  # Keep every independent test group running while follow-up fixes queue.
+  cancel-in-progress: false
 
 jobs:
   native-effect-packages:
     name: Native effect manifests, WGSL and overlay probes
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       CARGO_BUILD_JOBS: "2"
       CARGO_INCREMENTAL: "0"
@@ -84,61 +85,193 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
       - name: Install Rust 1.93
         uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
         with:
           toolchain: "1.93.0"
+
       - name: Validate built-in effect manifests, WGSL shaders and GPU probe fixtures
+        id: effect_tests
+        continue-on-error: true
         working-directory: upstream/src
-        run: cargo test --locked -p concat-effects
+        run: python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test --locked -p concat-effects
+
       - name: Test shared transition timing and parent-boundary model
+        id: transition_model_tests
+        continue-on-error: true
         working-directory: upstream/src
-        run: cargo test --locked -p concat-project --lib transition
+        run: python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test --locked -p concat-project --lib transition
+
       - name: Install Vulkan software adapter for native shader probes
+        id: vulkan_install
+        continue-on-error: true
         run: |
           sudo apt-get update
           sudo apt-get install -y libvulkan1 mesa-vulkan-drivers vulkan-tools
+
       - name: Confirm lavapipe Vulkan adapter is discoverable
+        id: lavapipe_check
+        continue-on-error: true
         run: |
           ls -l /usr/share/vulkan/icd.d
           VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json vulkaninfo --summary
+
       - name: Render native effect and overlay probes on Vulkan
+        id: gpu_probe
+        continue-on-error: true
         working-directory: upstream/src
         env:
           CONCAT_REQUIRE_GPU: "1"
           XDG_RUNTIME_DIR: /tmp
           WGPU_BACKEND: vulkan
           VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
-        run: cargo test --locked -p concat-render every_package_probe_holds -- --nocapture
+        run: python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test --locked -p concat-render every_package_probe_holds -- --nocapture
+
+      - name: Summarize native effect verification groups
+        if: always()
+        env:
+          EFFECT_TESTS: ${{ steps.effect_tests.outcome }}
+          TRANSITION_MODEL_TESTS: ${{ steps.transition_model_tests.outcome }}
+          VULKAN_INSTALL: ${{ steps.vulkan_install.outcome }}
+          LAVAPIPE_CHECK: ${{ steps.lavapipe_check.outcome }}
+          GPU_PROBE: ${{ steps.gpu_probe.outcome }}
+        run: |
+          printf 'Effect/WGSL tests: %s\n' "$EFFECT_TESTS"
+          printf 'Transition model tests: %s\n' "$TRANSITION_MODEL_TESTS"
+          printf 'Vulkan install: %s\n' "$VULKAN_INSTALL"
+          printf 'Lavapipe discovery: %s\n' "$LAVAPIPE_CHECK"
+          printf 'Native GPU probes: %s\n' "$GPU_PROBE"
+          failed=0
+          [ "$EFFECT_TESTS" = "success" ] || failed=1
+          [ "$TRANSITION_MODEL_TESTS" = "success" ] || failed=1
+          [ "$VULKAN_INSTALL" = "success" ] || failed=1
+          [ "$LAVAPIPE_CHECK" = "success" ] || failed=1
+          [ "$GPU_PROBE" = "success" ] || failed=1
+          exit "$failed"
 
   python-contract:
-    name: Python contract and preflight (GPU tests auto-skip without NVIDIA hardware)
+    name: Python contract and preflight
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install pinned hybrid test dependencies
+
+      - name: Install pinned caption test dependencies
+        id: caption_dependencies
+        continue-on-error: true
+        run: python -m pip install -r cloud_render/scenebuilder/hybrid/requirements-captions.txt
+
+      - name: Install pinned NumPy
+        id: numpy_dependency
+        continue-on-error: true
+        run: python -m pip install numpy==2.2.6
+
+      - name: Compile hybrid implementation
+        id: compile_hybrid
+        continue-on-error: true
+        run: python -m compileall -q cloud_render/scenebuilder/hybrid
+
+      - name: Compile filter regression tests
+        id: compile_filters
+        continue-on-error: true
+        run: python -m compileall -q cloud_render/scenebuilder/tests/test_hybrid_filters.py
+
+      - name: Compile particle regression tests
+        id: compile_particles
+        continue-on-error: true
+        run: python -m compileall -q cloud_render/scenebuilder/tests/test_hybrid_particles.py
+
+      - name: Compile transition regression tests
+        id: compile_transitions
+        continue-on-error: true
+        run: python -m compileall -q cloud_render/scenebuilder/tests/test_hybrid_transitions.py
+
+      - name: Compile GPU compatibility tests
+        id: compile_gpu_compat
+        continue-on-error: true
+        run: python -m compileall -q cloud_render/scenebuilder/tests/test_gpu_compat_validation.py
+
+      - name: Run CUDA filter contracts
+        id: filter_tests
+        continue-on-error: true
+        run: python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- python -m unittest cloud_render.scenebuilder.tests.test_hybrid_filters -v
+
+      - name: Run procedural particle contracts
+        id: particle_tests
+        continue-on-error: true
+        run: python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- python -m unittest cloud_render.scenebuilder.tests.test_hybrid_particles -v
+
+      - name: Run transition contracts
+        id: transition_tests
+        continue-on-error: true
+        run: python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- python -m unittest cloud_render.scenebuilder.tests.test_hybrid_transitions -v
+
+      - name: Verify Remotion-inspired transition package preflight
+        id: remotion_preflight
+        continue-on-error: true
+        run: python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- python -m unittest cloud_render.scenebuilder.tests.test_gpu_compat_validation.GpuManifestValidationTests.test_remotion_inspired_transition_packages_are_admitted_by_cuda_preflight -v
+
+      - name: Verify cinematic effect package preflight
+        id: cinematic_preflight
+        continue-on-error: true
+        run: python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- python -m unittest cloud_render.scenebuilder.tests.test_gpu_compat_validation.GpuManifestValidationTests.test_remotion_cinematic_effect_packages_are_admitted_by_cuda_preflight -v
+
+      - name: Verify procedural overlay preflight
+        id: overlay_preflight
+        continue-on-error: true
+        run: python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- python -m unittest cloud_render.scenebuilder.tests.test_gpu_compat_validation.GpuManifestValidationTests.test_new_procedural_overlays_are_admitted_by_cuda_preflight -v
+
+      - name: Verify incompatible packaged filters are rejected
+        id: reject_preflight
+        continue-on-error: true
+        run: python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- python -m unittest cloud_render.scenebuilder.tests.test_gpu_compat_validation.GpuManifestValidationTests.test_rejects_inexact_packaged_filters_in_preflight -v
+
+      - name: Summarize Python contract verification groups
+        if: always()
+        env:
+          CAPTION_DEPENDENCIES: ${{ steps.caption_dependencies.outcome }}
+          NUMPY_DEPENDENCY: ${{ steps.numpy_dependency.outcome }}
+          COMPILE_HYBRID: ${{ steps.compile_hybrid.outcome }}
+          COMPILE_FILTERS: ${{ steps.compile_filters.outcome }}
+          COMPILE_PARTICLES: ${{ steps.compile_particles.outcome }}
+          COMPILE_TRANSITIONS: ${{ steps.compile_transitions.outcome }}
+          COMPILE_GPU_COMPAT: ${{ steps.compile_gpu_compat.outcome }}
+          FILTER_TESTS: ${{ steps.filter_tests.outcome }}
+          PARTICLE_TESTS: ${{ steps.particle_tests.outcome }}
+          TRANSITION_TESTS: ${{ steps.transition_tests.outcome }}
+          REMOTION_PREFLIGHT: ${{ steps.remotion_preflight.outcome }}
+          CINEMATIC_PREFLIGHT: ${{ steps.cinematic_preflight.outcome }}
+          OVERLAY_PREFLIGHT: ${{ steps.overlay_preflight.outcome }}
+          REJECT_PREFLIGHT: ${{ steps.reject_preflight.outcome }}
         run: |
-          python -m pip install -r cloud_render/scenebuilder/hybrid/requirements-captions.txt
-          python -m pip install numpy==2.2.6
-      - name: Compile CUDA video feature implementation and tests
+          failed=0
+          for name in CAPTION_DEPENDENCIES NUMPY_DEPENDENCY COMPILE_HYBRID COMPILE_FILTERS COMPILE_PARTICLES COMPILE_TRANSITIONS COMPILE_GPU_COMPAT FILTER_TESTS PARTICLE_TESTS TRANSITION_TESTS REMOTION_PREFLIGHT CINEMATIC_PREFLIGHT OVERLAY_PREFLIGHT REJECT_PREFLIGHT; do
+            eval "value=\$$name"
+            printf '%s: %s\n' "$name" "$value"
+            [ "$value" = "success" ] || failed=1
+          done
+          exit "$failed"
+
+  summary:
+    name: Aggregate parallel CUDA and Python jobs
+    if: always()
+    needs: [native-effect-packages, python-contract]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report orchestrated result
+        env:
+          NATIVE_JOB: ${{ needs.native-effect-packages.result }}
+          PYTHON_JOB: ${{ needs.python-contract.result }}
         run: |
-          python -m compileall -q cloud_render/scenebuilder/hybrid
-          python -m compileall -q cloud_render/scenebuilder/tests/test_hybrid_filters.py
-          python -m compileall -q cloud_render/scenebuilder/tests/test_hybrid_particles.py
-          python -m compileall -q cloud_render/scenebuilder/tests/test_hybrid_transitions.py
-          python -m compileall -q cloud_render/scenebuilder/tests/test_gpu_compat_validation.py
-      - name: Run CUDA effects, transition, and preflight regressions
-        run: |
-          python -m unittest cloud_render.scenebuilder.tests.test_hybrid_filters -v
-          python -m unittest cloud_render.scenebuilder.tests.test_hybrid_particles -v
-          python -m unittest cloud_render.scenebuilder.tests.test_hybrid_transitions -v
-          python -m unittest cloud_render.scenebuilder.tests.test_gpu_compat_validation.GpuManifestValidationTests.test_remotion_inspired_transition_packages_are_admitted_by_cuda_preflight -v
-          python -m unittest cloud_render.scenebuilder.tests.test_gpu_compat_validation.GpuManifestValidationTests.test_remotion_cinematic_effect_packages_are_admitted_by_cuda_preflight -v
-          python -m unittest cloud_render.scenebuilder.tests.test_gpu_compat_validation.GpuManifestValidationTests.test_new_procedural_overlays_are_admitted_by_cuda_preflight -v
-          python -m unittest cloud_render.scenebuilder.tests.test_gpu_compat_validation.GpuManifestValidationTests.test_rejects_inexact_packaged_filters_in_preflight -v
+          printf 'Native effect/WGSL job: %s\n' "$NATIVE_JOB"
+          printf 'Python contract job: %s\n' "$PYTHON_JOB"
+          if [ "$NATIVE_JOB" != "success" ] || [ "$PYTHON_JOB" != "success" ]; then
+            exit 1
+          fi
