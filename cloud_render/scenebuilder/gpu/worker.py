@@ -37,9 +37,7 @@ from cloud_render.scenebuilder.hybrid.naming import read_project_names, content_
 from cloud_render.scenebuilder.gpu.resumable import ResumableUpload, UploadError
 from cloud_render.scenebuilder.gpu.caption_jobs import (CaptionEngine, CaptionCancelled,
     FasterWhisperCuda, GpuSpeechUnavailable, read_document, atomic_json, resolve_request)
-from cloud_render.scenebuilder.gpu.hyperframes_remote import (
-    HyperFramesCancelled, render_and_composite,
-)
+from cloud_render.scenebuilder.gpu.hyperframes_remote import require_direct_cuda_bridge
 
 IDS = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 DIGESTS = re.compile(r"^[a-f0-9]{64}$")
@@ -549,6 +547,15 @@ class RenderWorker:
                 raise RuntimeError(
                     "Bound HyperFrames overlays require cuda-hybrid-v1; refusing to silently omit graphics from a Stage 1 export."
                 )
+            if restore_report.get("hyperframes_files", 0):
+                # The current overlay implementation uses a software ProRes
+                # MOV per composition and a second FFmpeg composite/encode.
+                # That violates the GPU-only, single-final-encode requirement.
+                # Refuse before spending time on the native render until the
+                # browser-to-CUDA frame bridge is implemented and verified.
+                require_direct_cuda_bridge(
+                    status=lambda **fields: self._change(job, **fields)
+                )
             if cancel.is_set():
                 raise CaptionCancelled("Job cancelled before rendering; source bundle retained")
             # A fresh, private attempt path prevents a failed retry from
@@ -562,27 +569,6 @@ class RenderWorker:
                 report = self._hybrid_render(job, extracted, candidate)
             else:
                 report = self._cuda_render(extracted, candidate)
-            hyperframes_report = {}
-            if restore_report.get("hyperframes_files", 0):
-                try:
-                    composite, hyperframes_report = render_and_composite(
-                        extracted, candidate, attempt_dir,
-                        status=lambda **fields: self._change(job, **fields),
-                        cancel=cancel,
-                    )
-                except HyperFramesCancelled as exc:
-                    raise CaptionCancelled(str(exc)) from None
-                os.replace(composite, candidate)
-                self._change(
-                    job,
-                    hyperframes_state="composited",
-                    hyperframes_compositions=hyperframes_report.get("hyperframes_compositions", 0),
-                    hyperframes_composite=hyperframes_report.get("hyperframes_composite"),
-                    hyperframes_alpha_codec=hyperframes_report.get("hyperframes_alpha_codec"),
-                )
-                if not isinstance(report, dict):
-                    report = {}
-                report.update(hyperframes_report)
             elapsed = time.perf_counter() - render_started
             if cancel.is_set():
                 raise CaptionCancelled("Job cancelled during rendering; source bundle retained")

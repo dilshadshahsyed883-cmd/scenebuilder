@@ -298,195 +298,24 @@ def _run(command, cwd: Path, timeout: int, cancel, status, stage: str, compositi
     return "\n".join(logs)
 
 
-def _probe(path: Path):
-    command = [
-        "ffprobe", "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=codec_name,width,height,pix_fmt,r_frame_rate",
-        "-show_entries", "format=duration", "-of", "json", str(path),
-    ]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=30)
-    if result.returncode:
-        raise RuntimeError("Could not inspect HyperFrames render: " + result.stderr[-1200:])
-    document = json.loads(result.stdout)
-    streams = document.get("streams") or []
-    if not streams:
-        raise RuntimeError("HyperFrames render has no video stream")
-    stream = streams[0]
-    pix_fmt = str(stream.get("pix_fmt", ""))
-    duration = float((document.get("format") or {}).get("duration") or 0)
-    rate = str(stream.get("r_frame_rate", ""))
-    if (stream.get("codec_name") != "prores" or stream.get("width") != 1920
-            or stream.get("height") != 1080 or rate != "30/1"
-            or not any(token in pix_fmt for token in ("yuva", "rgba", "gbrap"))
-            or duration <= 0):
-        raise RuntimeError(
-            "HyperFrames render must be 1920x1080 30fps transparent ProRes MOV; "
-            f"got codec={stream.get('codec_name')} pix_fmt={pix_fmt} size={stream.get('width')}x{stream.get('height')} rate={rate}"
-        )
-    return {"duration": duration, "pix_fmt": pix_fmt, "codec": stream.get("codec_name")}
+def require_direct_cuda_bridge(status=None):
+    """Fail closed until transparent browser frames enter CUDA directly.
 
-
-def _render_one(cli: str, workspace: Path, binding: dict, output: Path, cancel, status):
-    index = workspace / "index.html"
-    original = index.read_text(encoding="utf-8")
-    renders = workspace / "renders"
-    if renders.is_symlink():
-        raise RuntimeError("HyperFrames renders directory must not be a symlink")
-    renders.mkdir(parents=True, exist_ok=True)
-    cli_output = renders / f"scene-builder-remote-{binding['compositionId']}.mov"
-    if cli_output.is_symlink():
-        raise RuntimeError("HyperFrames remote render output must not be a symlink")
-    cli_output.unlink(missing_ok=True)
-    try:
-        index.write_text(_filtered_index(original, binding), encoding="utf-8")
-        _status(
-            status,
-            hyperframes_state="preparing_browser",
-            hyperframes_composition_id=binding["compositionId"],
-            hyperframes_progress=None,
-        )
-        _run(
-            [cli, "check", "--json", "--browser-gpu"],
-            workspace, 1800, cancel, status, "browser preparation", binding["compositionId"],
-        )
-        _status(
-            status,
-            hyperframes_state="capturing_frames",
-            hyperframes_composition_id=binding["compositionId"],
-            hyperframes_progress={"stage": "capturing_frames", "percent": None},
-        )
-        _run(
-            [
-                cli, "render", "--browser-gpu", "--format", "mov",
-                "--quality", "delivery", "--fps", "30",
-                "--output", str(cli_output), "--sdr",
-            ],
-            workspace, 7200, cancel, status, "render", binding["compositionId"],
-        )
-    finally:
-        index.write_text(original, encoding="utf-8")
-    if not cli_output.is_file() or cli_output.is_symlink() or cli_output.stat().st_size < 1024:
-        raise RuntimeError(f"HyperFrames produced no usable MOV for {binding['compositionId']}")
-    _probe(cli_output)
-    shutil.move(str(cli_output), str(output))
-    return _probe(output)
-
-
-def _composite(base: Path, overlays: list[tuple[Path, dict]], output: Path, cancel, status):
-    filters = []
-    inputs = ["-i", str(base)]
-    current = "[0:v]"
-    for index, (overlay, binding) in enumerate(overlays):
-        if cancel is not None and cancel.is_set():
-            raise HyperFramesCancelled("HyperFrames composition cancelled; source bundle retained")
-        input_index = index + 1
-        inputs.extend(["-i", str(overlay)])
-        source_offset = binding["sourceOffset"]
-        source_span = binding["sourceSpan"]
-        speed = binding["speed"]
-        start = binding["timelineStart"]
-        end = start + binding["timelineDuration"]
-        transforms = [
-            f"trim=start={source_offset:.6f}:duration={source_span:.6f}",
-            f"setpts=(PTS-STARTPTS)/{speed:.8f}+{start:.6f}/TB",
-            f"scale=trunc(iw*{binding['scale']:.6f}/2)*2:trunc(ih*{binding['scale']:.6f}/2)*2:flags=lanczos",
-        ]
-        if binding["flipH"]:
-            transforms.append("hflip")
-        if binding["flipV"]:
-            transforms.append("vflip")
-        if abs(binding["rotation"]) > 0.0001:
-            radians = math.radians(binding["rotation"])
-            transforms.append(f"rotate={radians:.8f}:ow=rotw(iw):oh=roth(ih):c=black@0")
-        if abs(binding["opacity"] - 1.0) > 0.0001:
-            transforms.append(f"colorchannelmixer=aa={binding['opacity']:.6f}")
-        transforms.append("format=rgba")
-        overlay_label = f"[hfov{index}]"
-        filters.append(f"[{input_index}:v]" + ",".join(transforms) + overlay_label)
-        next_label = f"[hfout{index}]"
-        x = f"(W-w)/2+({binding['offsetX']:.6f})*W"
-        y = f"(H-h)/2+({binding['offsetY']:.6f})*H"
-        filters.append(
-            f"{current}{overlay_label}overlay=x='{x}':y='{y}':eof_action=pass:"
-            f"shortest=0:repeatlast=0:format=auto:enable='between(t,{start:.6f},{end:.6f})'{next_label}"
-        )
-        current = next_label
-        _status(
-            status,
-            hyperframes_state="compositing",
-            hyperframes_compositions_completed=index,
-            hyperframes_compositions_total=len(overlays),
-            hyperframes_composition_id=binding["compositionId"],
-        )
-    filters.append(f"{current}format=yuv420p[outv]")
-    command = [
-        "ffmpeg", "-hide_banner", "-y", "-filter_complex_threads", "1",
-        *inputs, "-filter_complex", ";".join(filters),
-        "-map", "[outv]", "-map", "0:a?", "-map_metadata", "0",
-        "-c:v", "h264_nvenc", "-preset", "p5", "-cq", "19",
-        "-pix_fmt", "yuv420p", "-r", "30", "-fps_mode", "cfr",
-        "-c:a", "copy", "-movflags", "+faststart",
-        "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
-        str(output),
-    ]
-    _status(status, hyperframes_state="compositing", hyperframes_progress=None)
-    _run(command, base.parent, 7200, cancel, status, "native timeline compositing")
-    if not output.is_file() or output.is_symlink() or output.stat().st_size < 12:
-        raise RuntimeError("HyperFrames composite did not produce a final MP4")
-    return output
-
-
-def render_and_composite(project: Path, base_video: Path, attempt_dir: Path, *, status=None, cancel=None):
-    cli = shutil.which("hyperframes")
-    if not cli:
-        raise RuntimeError("HyperFrames CLI is missing from the GPU worker image")
-    workspace, bindings = _load_bindings(project)
-    base_info = _probe_base(base_video)
-    frame_tolerance = 1.0 / 30.0
-    for binding in bindings:
-        if binding["timelineStart"] + binding["timelineDuration"] > base_info["duration"] + frame_tolerance:
-            raise RuntimeError(f"HyperFrames binding {binding['compositionId']} exceeds native timeline duration")
-    _status(status, hyperframes_state="preparing_browser", hyperframes_bindings=len(bindings))
-    overlays = []
-    for index, binding in enumerate(bindings):
-        if cancel is not None and cancel.is_set():
-            raise HyperFramesCancelled("HyperFrames render cancelled; source bundle retained")
-        output = attempt_dir / f"hyperframes-{index:03d}-{binding['compositionId']}.mov"
-        _status(
-            status,
-            hyperframes_state="rendering_composition",
-            hyperframes_compositions_completed=index,
-            hyperframes_compositions_total=len(bindings),
-            hyperframes_composition_id=binding["compositionId"],
-        )
-        info = _render_one(cli, workspace, binding, output, cancel, status)
-        if info["duration"] + frame_tolerance < binding["sourceOffset"] + binding["sourceSpan"]:
-            raise RuntimeError(f"HyperFrames output is too short for binding {binding['compositionId']}")
-        overlays.append((output, binding))
-    composite = attempt_dir / (base_video.stem + ".hyperframes.mp4")
-    _composite(base_video, overlays, composite, cancel, status)
-    return composite, {
-        "hyperframes_compositions": len(bindings),
-        "hyperframes_alpha_codec": "prores_4444",
-        "hyperframes_composite": "h264_nvenc",
-    }
-
-
-def _probe_base(path: Path):
-    command = [
-        "ffprobe", "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=width,height,r_frame_rate",
-        "-show_entries", "format=duration", "-of", "json", str(path),
-    ]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=30)
-    if result.returncode:
-        raise RuntimeError("Could not inspect native GPU render: " + result.stderr[-1200:])
-    document = json.loads(result.stdout)
-    streams = document.get("streams") or []
-    if not streams:
-        raise RuntimeError("Native GPU render has no video stream")
-    stream = streams[0]
-    duration = float((document.get("format") or {}).get("duration") or 0)
-    if stream.get("width") != 1920 or stream.get("height") != 1080 or stream.get("r_frame_rate") != "30/1" or duration <= 0:
-        raise RuntimeError("Native GPU render must be 1920x1080 30fps with a positive duration")
-    return {"duration": duration}
+    The previous path encoded each composition as a software ProRes 4444 MOV,
+    decoded those MOVs again, composited them with FFmpeg and encoded a second
+    MP4. That is explicitly disallowed by the GPU-only worker contract.
+    """
+    message = (
+        "HyperFrames GPU export is currently blocked: the available path uses "
+        "software ProRes intermediates and a second FFmpeg composite/encode. "
+        "The required verified browser-GPU → RGBA frame transfer → CUDA "
+        "composition → single NVENC final encode is not implemented yet. "
+        "No CPU/software fallback was attempted."
+    )
+    _status(
+        status,
+        hyperframes_state="gpu_bridge_unavailable",
+        hyperframes_progress=None,
+        hyperframes_message=message,
+    )
+    raise RuntimeError(message)
