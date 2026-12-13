@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cache
-from math import exp, isfinite
+from math import exp, floor, isfinite
 
 from .contract import FrameSpan, cuda, rgba
 from .capcut_transitions import CAPCUT_IDS, CAPCUT_KINDS, render_capcut_transition
@@ -11,6 +11,27 @@ from .creative_transitions import CREATIVE_IDS, CREATIVE_KINDS, render_creative_
 
 
 TRANSITION_TIMINGS = frozenset(("linear", "easeIn", "easeOut", "easeInOut", "smoothstep", "spring"))
+DEFAULT_SHUTTER_SAMPLES = 8
+MIN_SHUTTER_SAMPLES = 2
+MAX_SHUTTER_SAMPLES = 16
+MAX_SHUTTER_ANGLE = 360.0
+
+
+def split_transition_shutter_params(value):
+    """Separate generic temporal-shutter controls from effect-specific parameters."""
+    if not isinstance(value, dict):
+        raise ValueError("Transition parameters must be an object")
+    params = dict(value)
+    angle = params.pop("shutter_angle", 0.0)
+    samples = params.pop("shutter_samples", DEFAULT_SHUTTER_SAMPLES)
+    if (type(angle) not in (int, float) or not isfinite(angle)
+            or not 0.0 <= angle <= MAX_SHUTTER_ANGLE):
+        raise ValueError("Transition shutter_angle must be finite and within 0..360 degrees")
+    if (type(samples) not in (int, float) or not isfinite(samples)
+            or int(samples) != samples
+            or not MIN_SHUTTER_SAMPLES <= samples <= MAX_SHUTTER_SAMPLES):
+        raise ValueError("Transition shutter_samples must be an integer within 2..16")
+    return params, float(angle), int(samples)
 
 
 def apply_timing(timing, progress):
@@ -116,12 +137,21 @@ class Transition:
     intensity: float | None = None
     params: tuple = ()
     timing: str = "linear"
+    # Zero disables temporal sampling and preserves the original single-frame cost.
+    shutter_angle: float = 0.0
+    shutter_samples: int = DEFAULT_SHUTTER_SAMPLES
 
     def __post_init__(self) -> None:
         if type(self.kind) is not str or self.kind not in _KINDS:
             raise ValueError("Unknown transition kind")
         if type(self.timing) is not str or self.timing not in TRANSITION_TIMINGS:
             raise ValueError("Unknown transition timing")
+        if (type(self.shutter_angle) not in (int, float) or not isfinite(self.shutter_angle)
+                or not 0.0 <= self.shutter_angle <= MAX_SHUTTER_ANGLE):
+            raise ValueError("Transition shutter_angle must be finite and within 0..360 degrees")
+        if (type(self.shutter_samples) is not int
+                or not MIN_SHUTTER_SAMPLES <= self.shutter_samples <= MAX_SHUTTER_SAMPLES):
+            raise ValueError("Transition shutter_samples must be an integer within 2..16")
         if self.kind in PROFESSIONAL_KINDS:
             professional_controls(self.kind, dict(self.params))
         elif self.kind in NATIVE_PRESET_KINDS:
@@ -169,6 +199,43 @@ class Transition:
             last = self.span.end - 1
             raw = 1.0 if frame_index >= last else (frame_index - self.span.start) / (last - self.span.start)
         return apply_timing(self.timing, raw)
+
+
+def temporal_sample_weights(frame_index, shutter_angle, shutter_samples, frame_count):
+    """Return normalized integer-frame weights for a centered fractional-frame shutter.
+
+    Each subframe sample is linearly reconstructed from its two neighboring
+    rendered frames. Aggregating those contributions means at most three
+    distinct timeline frames need rendering, regardless of sample count.
+    """
+    if type(frame_index) is not int or type(frame_count) is not int or frame_count < 1:
+        raise ValueError("Temporal sampling requires an integer frame inside a nonempty timeline")
+    if not 0 <= frame_index < frame_count:
+        raise ValueError("Temporal sampling frame is outside the timeline")
+    if (type(shutter_angle) not in (int, float) or not isfinite(shutter_angle)
+            or not 0.0 <= shutter_angle <= MAX_SHUTTER_ANGLE):
+        raise ValueError("Transition shutter_angle must be finite and within 0..360 degrees")
+    if (type(shutter_samples) is not int
+            or not MIN_SHUTTER_SAMPLES <= shutter_samples <= MAX_SHUTTER_SAMPLES):
+        raise ValueError("Transition shutter_samples must be an integer within 2..16")
+    if shutter_angle == 0.0:
+        return ((frame_index, 1.0),)
+
+    exposure_frames = shutter_angle / 360.0
+    weights = {}
+    for sample in range(shutter_samples):
+        position = frame_index + (((sample + 0.5) / shutter_samples) - 0.5) * exposure_frames
+        lower = floor(position)
+        fraction = position - lower
+        for sample_frame, weight in ((lower, 1.0 - fraction), (lower + 1, fraction)):
+            sample_frame = min(frame_count - 1, max(0, sample_frame))
+            if weight > 0.0:
+                weights[sample_frame] = weights.get(sample_frame, 0.0) + weight / shutter_samples
+    total = sum(weights.values())
+    return tuple((sample_frame, weight / total)
+                 for sample_frame, weight in sorted(weights.items()))
+
+
 
 
 _KERNEL_SOURCE = r"""
