@@ -778,6 +778,27 @@ pub(super) fn preview_stop(args: Value) -> Result<Value, ApiError> {
     }))
 }
 
+/// Stop the browser capture and any MCP-owned preview server for a project
+/// when the GUI releases it. A preview that predated this MCP session remains
+/// user-owned and is not stopped.
+pub(super) fn project_closed(path: &str) {
+    let root = Path::new(path).canonicalize().unwrap_or_else(|_| PathBuf::from(path));
+    stop_capture(&root);
+    let sessions = {
+        let Ok(mut registry) = previews().lock() else { return; };
+        let ids: Vec<String> = registry.iter()
+            .filter(|(_, session)| session.path == root)
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.into_iter().filter_map(|id| registry.remove(&id)).collect::<Vec<_>>()
+    };
+    for session in sessions {
+        if session.owned_by_mcp && session.phase == "running" {
+            let _ = run_cli_report(&cli_args(&["preview", "--stop", "--json"]), &session.workspace, 30);
+        }
+    }
+}
+
 /// Only previews created by this MCP process are stopped automatically.
 /// A session merely attached to an existing CLI preview remains user-owned.
 pub(super) fn preview_shutdown() {

@@ -39,6 +39,11 @@ pub fn preview_frame(project_root: &str, time: f64, width: u32, height: u32) -> 
     render_jobs::preview_frame(project_root, time, width, height)
 }
 
+/// Stop project-owned browser capture when the GUI closes the project.
+pub fn project_closed(path: &str) {
+    render_jobs::project_closed(path);
+}
+
 #[path = "hyperframes_captions.rs"]
 mod captions;
 #[path = "hyperframes_media_audit.rs"]

@@ -47,6 +47,7 @@ pub fn hyperframes_preview_frame(
 /// Called by the GUI after a project has been saved and released.
 pub fn project_closed(path: &str) {
     powershell::project_closed(path);
+    hyperframes::project_closed(path);
 }
 
 /// Serves MCP on standard input and output until the client closes its
