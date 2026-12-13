@@ -294,8 +294,11 @@ impl MonitorPane {
                             ).map_err(|error| error.to_string())?;
                             let elapsed = (spec.time - clip.start).clamp(0.0, clip.duration.max(0.0));
                             let mut opacity = clip.opacity.clamp(0.0, 1.0);
-                            if clip.video_fade_in > 0.0 {
-                                opacity *= (elapsed / clip.video_fade_in).clamp(0.0, 1.0);
+                            if clip.fade_in > 0.0 {
+                                opacity *= (elapsed / clip.fade_in).clamp(0.0, 1.0);
+                            }
+                            if clip.fade_out > 0.0 {
+                                opacity *= ((clip.duration - elapsed) / clip.fade_out).clamp(0.0, 1.0);
                             }
                             composite_hyperframes_png(&mut bytes, &png, width, height, opacity)?;
                         }

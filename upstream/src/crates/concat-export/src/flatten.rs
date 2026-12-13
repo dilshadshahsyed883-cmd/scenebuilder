@@ -118,11 +118,27 @@ pub fn flatten_timeline_in(
                     hidden: !track.visible,
                     muted: true,
                     volume: 0.0,
+                    source_start: clip.source_start,
+                    speed: clip.speed,
+                    speed_curve: clip.speed_curve.as_deref().unwrap_or(&[]).iter()
+                        .map(|point| (point.at, point.speed)).collect(),
+                    animation: export_keys(clip),
+                    flip_h: clip.flip_h,
+                    flip_v: clip.flip_v,
+                    blend: clip.blend.clone(),
+                    crop: clip.crop.filter(|crop| !crop.is_none())
+                        .map(|crop| [crop.left, crop.top, crop.right, crop.bottom]),
                     fade_in: clip.fade_in,
                     fade_out: clip.fade_out,
                     effects: clip.video_effects.clone(),
                     compound_path: concat_project::compound::render_path(clip,&compound_specs),
-                    opacity: clip.opacity,
+                    scale: export_base(clip, KeyProperty::Scale),
+                    offset_x: export_base(clip, KeyProperty::OffsetX),
+                    offset_y: export_base(clip, KeyProperty::OffsetY),
+                    rotation: export_base(clip, KeyProperty::Rotation),
+                    stretch_x: clip.stretch_x,
+                    stretch_y: clip.stretch_y,
+                    opacity: export_base(clip, KeyProperty::Opacity),
                     has_audio: Some(false),
                     ..ExportClip::blank(ClipKind::Layer, clip.start, clip.duration, index)
                 });
