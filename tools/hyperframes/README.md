@@ -9,12 +9,12 @@ HyperFrames is integrated into the existing Scene Builder MCP. There is **no sec
 3. Copy only the selected source footage into HyperFrames/assets with hyperframes_prepare_sources. The originals are never moved or modified. The returned relativePath values are relative to the HyperFrames workspace and can be used directly in composition HTML.
 4. Search or list the official HyperFrames registry with hyperframes_catalog.
 5. Install blocks/components with hyperframes_add. Blocks are mounted using HyperFrames' native data-composition-src nested-composition contract; the MCP does not create ordinary iframes. Optional variables are passed to the official CLI and mounted as data-variable-values.
-5. Or author an editable HTML/CSS/JavaScript composition with hyperframes_compose. The supplied HTML must wrap its div#root with data-composition-id inside a template element, as required by HyperFrames for external nested compositions.
-6. Validate with hyperframes_check. This runs HyperFrames' browser, layout, motion, contrast and runtime checks. The CLI may write a check report and browser-compatible proxy media into the workspace; the tool is non-read-only and non-idempotent. Its JSON report is returned even when the CLI exits with a findings status.
-7. Render and insert with hyperframes_render. It runs the quality gate with browser GPU capture enabled, renders an H.264 MP4 with --browser-gpu (Chrome/WebGL GPU capture) and --gpu (GPU video encoding), imports the file through Scene Builder's normal MediaImport API, verifies the imported resolution/frame rate/duration, and places a muted clip on a free topmost visible editable track. If no free track exists, it creates a new top track. A caller may supply trackId; allowOverlap=true is required to intentionally overlap an existing clip.
-8. Use Scene Builder's existing GPU export to render the complete documentary, including narration and music.
+6. Or author an editable HTML/CSS/JavaScript composition with hyperframes_compose. The supplied HTML must wrap its div#root with data-composition-id inside a template element, as required by HyperFrames for external nested compositions.
+7. Validate with hyperframes_check. This runs HyperFrames' browser, layout, motion, contrast and runtime checks. The CLI may write a check report and browser-compatible proxy media into the workspace; the tool is non-read-only and non-idempotent. Its JSON report is returned even when the CLI exits with a findings status.
+8. Render and insert with hyperframes_render. It runs the quality gate with browser GPU capture enabled, renders an H.264 MP4 with --browser-gpu (Chrome/WebGL GPU capture) and --gpu (GPU video encoding), imports the file through Scene Builder's normal MediaImport API, verifies the imported resolution/frame rate/duration, and places a muted clip on a free topmost visible editable track. If no free track exists, it creates a new top track. A caller may supply trackId; allowOverlap=true is required to intentionally overlap an existing clip.
+9. Use Scene Builder's existing GPU export to render the complete documentary, including narration and music.
 
-## The eight integrations
+## The nine integrations
 
 | Priority | Integration | Integrated operation |
 | --- | --- | --- |
@@ -26,8 +26,11 @@ HyperFrames is integrated into the existing Scene Builder MCP. There is **no sec
 | 6 | Charts & Maps | Official chart, heatmap and map blocks |
 | 7 | Motion Doctrine | hyperframes_check browser motion audit and timeline checks |
 | 8 | Media Tools | hyperframes_media: local audio analysis, transcription and colour-treatment preview/apply |
+| 9 | Documentary Scene Intelligence | hyperframes_scene_plan: script segmentation, visual recommendations, evidence flags and registry search terms |
 
 ## MCP tools
+
+- hyperframes_scene_plan: read-only deterministic first-pass analysis of a complete documentary script. Returns ordered scene suggestions, primary/secondary visual treatments, confidence, evidence-verification flags and search terms for hyperframes_catalog. It does not modify the timeline, access external sources or install assets; exact timing still comes from the narration transcript.
 
 - hyperframes_doctor: check the local HyperFrames CLI, Node.js, FFmpeg and browser prerequisites. Node.js 22.19.0 or newer is enforced before the CLI starts.
 - hyperframes_project: create/open SceneBuilderProject/HyperFrames; synchronize canvas dimensions and exact rational frame rate from the active Scene Builder timeline.
@@ -39,6 +42,14 @@ HyperFrames is integrated into the existing Scene Builder MCP. There is **no sec
 - hyperframes_check: run the HyperFrames quality gate and return its structured report, including non-zero findings.
 - hyperframes_media: run local audio analysis, speech transcription, or a dry-run/apply colour treatment. Inputs may be absolute project paths or paths relative to the HyperFrames workspace.
 - hyperframes_render: quality-check, GPU-render, import, verify, and insert the final scene. It avoids overlapping existing clips by default and verifies that the inserted clip is muted.
+
+## Scene intelligence contract
+
+- Paragraphs are preferred scene boundaries; very long paragraphs are split into readable narration segments.
+- Classification is a deterministic first-pass heuristic, not a fact-checker or substitute for editorial judgment. Review low-confidence scenes before authoring.
+- Source cards, quotations, statistics and geographic scenes carry explicit verification flags. The planner never fabricates a source URL, author, quotation, location or data value.
+- Registry suggestions are search terms, not claimed exact component IDs. Resolve them through hyperframes_catalog before installing anything.
+- The planner is read-only: it does not create files, copy media, change the active timeline or render.
 
 ## Requirements
 
