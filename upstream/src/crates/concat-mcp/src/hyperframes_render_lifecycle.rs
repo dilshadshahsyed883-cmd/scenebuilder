@@ -90,6 +90,7 @@ fn render_request_fingerprint(args: &Value) -> Result<String, ApiError> {
     for (key, default) in [
         ("start", json!(0.0)),
         ("allowOverlap", json!(false)),
+        ("offsetFrames", json!(0)),
         ("format", json!("mp4")),
         ("encoder", json!("gpu")),
         ("quality", json!("delivery")),
