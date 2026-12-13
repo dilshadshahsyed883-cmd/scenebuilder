@@ -108,8 +108,13 @@ pub fn flatten_timeline_in(
             // A layer: no file, a chain over the stack beneath its track,
             // its opacity the strength and its fades the ramps.
             if clip.kind == ModelClipKind::Layer {
+                let hyperframes_workspace = clip.extra.get("hyperframesWorkspace")
+                    .and_then(|value| value.as_str());
                 return Some(ExportClip {
                     id: clip.id.clone(),
+                    path: hyperframes_workspace
+                        .map(|workspace| format!("hyperframes://{workspace}"))
+                        .unwrap_or_default(),
                     hidden: !track.visible,
                     muted: true,
                     volume: 0.0,

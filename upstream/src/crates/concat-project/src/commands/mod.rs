@@ -498,6 +498,16 @@ pub enum Command {
         /// What the lane calls it.
         name: String,
     },
+    /// Internal host-only source clip for a live HyperFrames HTML workspace.
+    /// The workspace path is validated by the Live host before this command is built.
+    #[serde(skip)]
+    AddHyperFramesClip {
+        workspace: String,
+        start: f64,
+        duration: f64,
+        source_start: f64,
+        speed: f64,
+    },
     /// Copies complete clip snapshots atomically, minting identities and
     /// remapping links within the copied group. Placement uses each snapshot's lane/start.
     CopyClips {
@@ -1483,6 +1493,8 @@ impl Command {
             Command::AddLayerClip {
                 start, duration, ..
             } => bad([*start]) || bad(*duration),
+            Command::AddHyperFramesClip { start, duration, source_start, speed, .. } =>
+                bad([*start, *duration, *source_start, *speed]),
             Command::SetClipSpeedCurve { curve, .. } => bad(curve
                 .iter()
                 .flatten()
@@ -1719,7 +1731,8 @@ fn apply_with_track_locks(project: &mut Project, mint: &mut IdMint, command: Com
             crate::compound::retime_parent(project,&group_id,factor,&all)
         }
         command @ (Command::AddClipAtFirstFree {..} | Command::AddClipsInSequence {..}
-            | Command::AddTextClip {..} | Command::AddAuthoredTextClip {..} | Command::AddShapeClip {..} | Command::AddLayerClip {..}) =>
+            | Command::AddTextClip {..} | Command::AddAuthoredTextClip {..} | Command::AddShapeClip {..}
+            | Command::AddLayerClip {..} | Command::AddHyperFramesClip {..}) =>
             clips::apply_with_locks(project, mint, command, locked),
         command @ (Command::DetachAudio {..} | Command::ExtractAudio {..} | Command::ApplyMusicDucking {..} | Command::ApplySpeechDucking {..} | Command::ClearMusicDucking {..}) => audio::apply_with_locks(project, mint, command, locked),
         Command::EditCompoundChildren{group_id,locked_tracks,command} => {
@@ -1827,6 +1840,7 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
         | Command::AddAuthoredTextClip { .. }
         | Command::AddShapeClip { .. }
         | Command::AddLayerClip { .. }
+        | Command::AddHyperFramesClip { .. }
         | Command::MoveClips { .. }
         | Command::TrimClip { .. }
         | Command::SplitClips { .. }

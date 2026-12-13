@@ -408,6 +408,39 @@ pub(super) fn apply_with_locks(
             })
         }
 
+        Command::AddHyperFramesClip { workspace, start, duration, source_start, speed } => {
+            if workspace.trim().is_empty() || !std::path::Path::new(&workspace).is_absolute()
+                || start < 0.0 || duration < MIN_CLIP_DURATION || source_start < 0.0
+                || !(0.05..=16.0).contains(&speed)
+                || !valid_span(start, duration)
+            {
+                return Err(invalid_geometry());
+            }
+            let timeline = project.active_mut();
+            if let Some(existing) = timeline.clips.iter().find(|clip| {
+                clip.extra.get("hyperframesWorkspace")
+                    .and_then(serde_json::Value::as_str) == Some(workspace.as_str())
+            }) {
+                return Ok(Outcome { created_id: Some(existing.id.clone()), applied: false });
+            }
+            let track_id = first_free_track_above(timeline, start, duration, locked)
+                .unwrap_or_else(|| fresh_track(timeline, mint));
+            let start = timeline.nearest_free_start(&track_id, start, duration, &[]);
+            let id = mint.next("c");
+            let mut clip = Clip::blank(
+                id.clone(), track_id, ClipKind::Layer,
+                "HyperFrames Composition".to_owned(), start, duration
+            );
+            clip.source_start = source_start;
+            clip.speed = speed;
+            clip.extra.insert(
+                "hyperframesWorkspace".to_owned(),
+                serde_json::json!(workspace),
+            );
+            timeline.clips.push(Arc::new(clip));
+            Ok(Outcome { created_id: Some(id), applied: true })
+        }
+
         Command::MoveClips { moves } => {
             let mut seen = HashSet::new();
             let mut requested = Vec::with_capacity(moves.len());

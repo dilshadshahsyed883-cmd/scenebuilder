@@ -102,7 +102,8 @@ pub struct ParentTransitionSpec {
 #[derive(Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportClip {
-    /// The media file this clip shows or plays.
+    /// The media file this clip shows or plays. Layer clips may instead
+    /// carry a virtual hyperframes:// workspace reference.
     pub path: String,
     /// Which of the file's audio streams the clip plays, by stream index;
     /// absent is the first in file order. See the document's
