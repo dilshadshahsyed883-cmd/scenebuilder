@@ -69,6 +69,8 @@ pub enum Action {
     PreviewFrame,
     /// Bounded, ordered native composited frame samples.
     PreviewFrames,
+    /// Probe metadata; Live mode is restricted to session-owned HyperFrames renders.
+    MediaProbe,
     /// Visual thumbnails/contact sheets for source media, without opening a project.
     MediaVisualPreviews,
     /// Status and retained partial images for an asynchronous preview job.
@@ -431,14 +433,15 @@ pub fn catalogue() -> Vec<Tool> {
             "project.setVideo",
             Summary,
         ),
-        method(
-            "media_probe",
-            "Probe a media file",
-            "Reports what is inside a video, audio or image file - byte size, duration in seconds, streams, frame size and rate, codecs - without changing any project.",
-            "media.probe",
-            Raw,
-        )
-        .reading(),
+        Tool {
+            name: "media_probe",
+            title: "Probe a media file",
+            description: "Reports file size, duration, streams, frame size, frame rate and codecs. In Live mode, inspection is restricted to completed HyperFrames renders created in this MCP session; Headless and Window modes retain normal media probing.",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            action: Action::MediaProbe,
+        },
         method(
             "media_import",
             "Import media",
@@ -1063,6 +1066,7 @@ fn input_schema(schemas: &Schemas, tool: &Tool) -> Option<Value> {
             Some(schema)
         }
         Action::PreviewFrame => schemas.method("preview.frame"),
+        Action::MediaProbe => schemas.method("media.probe"),
         Action::PreviewFramesStatus => schemas.method("preview.frames.status"),
         Action::PreviewFrames => Some(json!({
             "type": "object", "additionalProperties": false,
@@ -1209,6 +1213,7 @@ fn run(tool: &Tool, arguments: Value, context: Context<'_>) -> Result<Outcome, A
         }
         Action::ExportWait => export_wait(arguments, backend, context.cancelled, context.progress),
         Action::PreviewFrame => preview(arguments, backend),
+        Action::MediaProbe => media_probe(arguments, backend),
         Action::PreviewFrames => {
             preview_frames(arguments, backend, context.cancelled, context.progress)
         }
@@ -1467,6 +1472,41 @@ fn preview(mut arguments: Value, backend: &mut dyn Backend) -> Result<Outcome, A
 
 const MEDIA_PREVIEW_MAX_BYTES: usize = 16 * 1024 * 1024;
 
+fn project_root_for_hyperframes_output(file: &str) -> Result<String, ApiError> {
+    let path = std::path::Path::new(file);
+    let renders = path.parent().ok_or_else(|| ApiError::invalid("HyperFrames render path has no parent"))?;
+    if !renders.file_name().and_then(|value| value.to_str()).is_some_and(|name| name.eq_ignore_ascii_case("renders")) {
+        return Err(ApiError::new(ErrorCode::Refused, "Live media inspection only accepts HyperFrames/renders outputs"));
+    }
+    let workspace = renders.parent().ok_or_else(|| ApiError::invalid("HyperFrames render path has no workspace"))?;
+    if !workspace.file_name().and_then(|value| value.to_str()).is_some_and(|name| name.eq_ignore_ascii_case("HyperFrames")) {
+        return Err(ApiError::new(ErrorCode::Refused, "Live media inspection only accepts HyperFrames/renders outputs"));
+    }
+    let project = workspace.parent().ok_or_else(|| ApiError::invalid("HyperFrames render path has no project root"))?;
+    Ok(project.to_string_lossy().into_owned())
+}
+
+fn media_probe(arguments: Value, backend: &mut dyn Backend) -> Result<Outcome, ApiError> {
+    let fields = arguments.as_object().ok_or_else(|| ApiError::invalid("arguments must be an object"))?;
+    if fields.keys().any(|key| key != "path") {
+        return Err(ApiError::invalid("unknown media_probe argument"));
+    }
+    let path = fields.get("path").and_then(Value::as_str)
+        .filter(|path| !path.trim().is_empty())
+        .ok_or_else(|| ApiError::invalid("path must be a nonempty absolute file path"))?;
+    if path.len() > 4096 || !std::path::Path::new(path).is_absolute() {
+        return Err(ApiError::invalid("path must be an absolute path of at most 4096 bytes"));
+    }
+    let request = if backend.describe()["mode"].as_str() == Some("live") {
+        let project = project_root_for_hyperframes_output(path)?;
+        let job_id = crate::hyperframes::owned_render_job(&project, path)?;
+        Request::HyperFramesMediaProbe { path: project, file: path.to_owned(), job_id }
+    } else {
+        Request::MediaProbe { path: path.to_owned() }
+    };
+    Ok(Outcome::json(backend.call(request)?))
+}
+
 /// Source-media thumbnails and filmstrips, read-only and independent of a project.
 fn media_visual_previews(
     arguments: Value,
@@ -1517,11 +1557,24 @@ fn media_visual_previews(
                 "each media preview path must be an absolute path of at most 4096 bytes",
             ));
         }
-        let result = backend.call(Request::MediaFilmstrip {
-            path: path.to_owned(),
-            count: count as u32,
-            height: height as u32,
-        })?;
+        let request = if backend.describe()["mode"].as_str() == Some("live") {
+            let project = project_root_for_hyperframes_output(path)?;
+            let job_id = crate::hyperframes::owned_render_job(&project, path)?;
+            Request::HyperFramesMediaFilmstrip {
+                path: project,
+                file: path.to_owned(),
+                job_id,
+                count: count as u32,
+                height: height as u32,
+            }
+        } else {
+            Request::MediaFilmstrip {
+                path: path.to_owned(),
+                count: count as u32,
+                height: height as u32,
+            }
+        };
+        let result = backend.call(request)?;
         let png = result
             .get("png")
             .and_then(Value::as_str)
@@ -2521,6 +2574,7 @@ mod tests {
                     request("export.status", sample)
                 }
                 Action::PreviewFrame => request("preview.frame", sample.clone()),
+                Action::MediaProbe => request("media.probe", sample.clone()),
                 Action::PreviewFramesStatus => request("preview.frames.status", sample.clone()),
                 Action::MediaVisualPreviews => request(
                     "media.filmstrip",
