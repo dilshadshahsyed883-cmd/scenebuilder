@@ -2481,6 +2481,80 @@ fn live_hyperframes_frame_rate(session: &Session) -> f64 {
     settings.rate_num as f64 / settings.rate_den.max(1) as f64
 }
 
+/// A Live inspection request may read only the exact completed render named
+/// by its session job ID, directly inside this project's regular renders dir.
+fn validate_live_hyperframes_render_file(
+    project_path: &str,
+    file: &str,
+    job_id: &str,
+) -> Result<std::path::PathBuf, concat_api::ApiError> {
+    use concat_api::{ApiError, ErrorCode};
+
+    if job_id.is_empty()
+        || job_id.len() > 128
+        || !job_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return Err(ApiError::invalid("Invalid HyperFrames render job ID"));
+    }
+    let root = Path::new(project_path)
+        .canonicalize()
+        .map_err(|error| ApiError::failed(format!("Could not resolve open project: {error}")))?;
+    let workspace_path = root.join("HyperFrames");
+    let workspace_meta = std::fs::symlink_metadata(&workspace_path)
+        .map_err(|_| ApiError::new(ErrorCode::Refused, "HyperFrames workspace is unavailable"))?;
+    if workspace_meta.file_type().is_symlink() || !workspace_meta.is_dir() {
+        return Err(ApiError::new(ErrorCode::Refused, "HyperFrames workspace must be a regular project folder"));
+    }
+    let workspace = workspace_path.canonicalize()
+        .map_err(|error| ApiError::failed(format!("Could not resolve HyperFrames workspace: {error}")))?;
+    if !workspace.starts_with(&root) {
+        return Err(ApiError::new(ErrorCode::Refused, "HyperFrames workspace resolves outside the open project"));
+    }
+
+    let renders_path = workspace.join("renders");
+    let renders_meta = std::fs::symlink_metadata(&renders_path)
+        .map_err(|_| ApiError::new(ErrorCode::Refused, "HyperFrames renders folder is unavailable"))?;
+    if renders_meta.file_type().is_symlink() || !renders_meta.is_dir() {
+        return Err(ApiError::new(ErrorCode::Refused, "HyperFrames renders folder must be a regular directory"));
+    }
+    let renders = renders_path.canonicalize()
+        .map_err(|error| ApiError::failed(format!("Could not resolve HyperFrames renders folder: {error}")))?;
+    if !renders.starts_with(&workspace) {
+        return Err(ApiError::new(ErrorCode::Refused, "HyperFrames renders folder resolves outside its workspace"));
+    }
+
+    let requested = Path::new(file);
+    if !requested.is_absolute() {
+        return Err(ApiError::new(ErrorCode::Refused, "HyperFrames inspection requires an absolute render path"));
+    }
+    let requested_meta = std::fs::symlink_metadata(requested)
+        .map_err(|_| ApiError::new(ErrorCode::Refused, "Completed HyperFrames render is unavailable"))?;
+    if requested_meta.file_type().is_symlink() || !requested_meta.is_file() {
+        return Err(ApiError::new(ErrorCode::Refused, "Completed HyperFrames render must be a regular file"));
+    }
+    let output = requested.canonicalize()
+        .map_err(|error| ApiError::failed(format!("Could not resolve completed HyperFrames render: {error}")))?;
+    if output.parent() != Some(renders.as_path()) {
+        return Err(ApiError::new(ErrorCode::Refused, "Only renders directly inside this project's HyperFrames/renders folder can be inspected"));
+    }
+    let extension = output.extension().and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| ApiError::new(ErrorCode::Refused, "HyperFrames render must be MP4 or MOV"))?;
+    if !matches!(extension.as_str(), "mp4" | "mov") {
+        return Err(ApiError::new(ErrorCode::Refused, "HyperFrames render must be MP4 or MOV"));
+    }
+    let expected_name = format!("scene-builder-{job_id}.{extension}");
+    if output.file_name().and_then(|value| value.to_str()) != Some(expected_name.as_str()) {
+        return Err(ApiError::new(ErrorCode::Refused, "Render filename does not match its session-owned job ID"));
+    }
+    let metadata = std::fs::metadata(&output)
+        .map_err(|error| ApiError::failed(format!("Could not inspect completed render: {error}")))?;
+    if metadata.len() == 0 {
+        return Err(ApiError::failed("Completed HyperFrames render is empty"));
+    }
+    Ok(output)
+}
+
 fn hyperframes_preview_provider(frame_rate: f64) -> concat_api::ExternalLayerProvider {
     Arc::new(move |sources| {
         let (width, height) = sources.dimensions();
@@ -3558,6 +3632,7 @@ impl Studio {
             Request::ProjectDocument { path } | Request::ProjectSave { path, .. } |
             Request::ProjectSetVideo { path, .. } | Request::EditApply { path, .. } | Request::LiveBulk { path, .. } |
             Request::MediaImport { path, .. } | Request::HyperFramesImport { path, .. } |
+            Request::HyperFramesMediaProbe { path, .. } | Request::HyperFramesMediaFilmstrip { path, .. } |
             Request::HyperFramesAddSource { path, .. } |
             Request::EditUndo { path } | Request::EditRedo { path } |
             Request::PreviewFrame { path, .. } | Request::PreviewFramesStart { path, .. } |
@@ -3727,6 +3802,24 @@ impl Studio {
                 ))?;
                 self.apply_result(command)
                     .map(|view| Reply::View(Box::new(view))).map_err(refusal)
+            }
+            Request::HyperFramesMediaProbe { path, file, job_id } => {
+                let output = validate_live_hyperframes_render_file(&path, &file, &job_id)?;
+                let output = output.to_str()
+                    .ok_or_else(|| ApiError::invalid("HyperFrames render path is not valid Unicode"))?;
+                Ok(Reply::Media(media::probe(output).map_err(refusal)?))
+            }
+            Request::HyperFramesMediaFilmstrip { path, file, job_id, count, height } => {
+                if !(2..=12).contains(&count) || !(64..=240).contains(&height) {
+                    return Err(ApiError::invalid("Filmstrip count must be 2–12 and height 64–240"));
+                }
+                let output = validate_live_hyperframes_render_file(&path, &file, &job_id)?;
+                let output = output.to_str()
+                    .ok_or_else(|| ApiError::invalid("HyperFrames render path is not valid Unicode"))?;
+                let frame = media::filmstrip(output, count, height).map_err(refusal)?;
+                Ok(Reply::Picture(concat_api::picture_from_pixels(
+                    frame.width(), frame.height(), frame.pixels(),
+                )?))
             }
             Request::MediaImport { file, copy_to_project, provenance, .. } => {
                 let project_path = self.session.as_ref()
@@ -17144,5 +17237,64 @@ mod overlay_thumbnail_cache_tests {
         Studio::write_overlay_thumbnail_cache(&data,"cache-test",&pixels,2,2).unwrap();
         assert_eq!(Studio::read_overlay_thumbnail_cache(&data,"cache-test"),Some((pixels,2,2)));
         let _=std::fs::remove_dir_all(data);
+    }
+}
+
+
+#[cfg(test)]
+mod live_hyperframes_media_path_tests {
+    use super::*;
+
+    #[test]
+    fn live_inspection_accepts_only_the_exact_job_owned_render() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir()
+            .join(format!("scene-builder-hyperframes-live-{}-{stamp}", std::process::id()));
+        let renders = root.join("HyperFrames").join("renders");
+        std::fs::create_dir_all(&renders).unwrap();
+        let job = "hf-job-123";
+        let owned = renders.join(format!("scene-builder-{job}.mp4"));
+        std::fs::write(&owned, b"verified render fixture").unwrap();
+
+        let accepted = validate_live_hyperframes_render_file(
+            root.to_str().unwrap(), owned.to_str().unwrap(), job,
+        ).expect("session-owned render");
+        assert_eq!(accepted, owned.canonicalize().unwrap());
+
+        let wrong_job = validate_live_hyperframes_render_file(
+            root.to_str().unwrap(), owned.to_str().unwrap(), "hf-other-job",
+        );
+        assert!(wrong_job.is_err(), "job IDs must bind to the exact filename");
+
+        let outside = root.join("outside.mp4");
+        std::fs::write(&outside, b"outside fixture").unwrap();
+        assert!(validate_live_hyperframes_render_file(
+            root.to_str().unwrap(), outside.to_str().unwrap(), job,
+        ).is_err(), "renders outside HyperFrames/renders must be refused");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_inspection_refuses_symlinked_render_files() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir()
+            .join(format!("scene-builder-hyperframes-symlink-{}-{stamp}", std::process::id()));
+        let renders = root.join("HyperFrames").join("renders");
+        std::fs::create_dir_all(&renders).unwrap();
+        let job = "hf-job-456";
+        let real = renders.join("real.mp4");
+        let link = renders.join(format!("scene-builder-{job}.mp4"));
+        std::fs::write(&real, b"render fixture").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        assert!(validate_live_hyperframes_render_file(
+            root.to_str().unwrap(), link.to_str().unwrap(), job,
+        ).is_err(), "symlinked render files must be refused");
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }
