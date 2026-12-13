@@ -2626,7 +2626,11 @@ fn expand_hyperframes_timeline_clips(
             }
 
             let number = |key: &str, default: f64, min: f64, max: f64| -> Result<f64, String> {
-                let value = binding.get(key).and_then(serde_json::Value::as_f64).unwrap_or(default);
+                let value = match binding.get(key) {
+                    Some(value) => value.as_f64()
+                        .ok_or_else(|| format!("HyperFrames composition {composition_id} has a nonnumeric {key}"))?,
+                    None => default,
+                };
                 if !value.is_finite() || !(min..=max).contains(&value) {
                     return Err(format!("HyperFrames composition {composition_id} has an invalid {key}"));
                 }
@@ -2650,7 +2654,11 @@ fn expand_hyperframes_timeline_clips(
             if binding.get("alpha") != Some(&serde_json::Value::Bool(true)) {
                 return Err(format!("HyperFrames composition {composition_id} requires straight-alpha output"));
             }
-            let blend = binding.get("blend").and_then(serde_json::Value::as_str).unwrap_or("normal");
+            let blend = match binding.get("blend") {
+                None => "normal",
+                Some(serde_json::Value::String(blend)) => blend.as_str(),
+                _ => return Err(format!("HyperFrames composition {composition_id} has an invalid blend mode")),
+            };
             if !matches!(blend, "normal" | "multiply" | "screen" | "add" | "lighten" | "darken") {
                 return Err(format!("HyperFrames composition {composition_id} uses an unsupported blend mode"));
             }
