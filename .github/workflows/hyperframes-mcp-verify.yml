@@ -87,17 +87,18 @@ jobs:
           $bash = "$env:ProgramFiles/Git/bin/bash.exe"
           & $bash scripts/ci/fetch.sh llvm-win64 llvm.exe
           if ($LASTEXITCODE -ne 0) { throw "Pinned LLVM fetch failed" }
-          Start-Process -Wait -FilePath ./llvm.exe -ArgumentList "/S", "/D=C:/llvm"
-          if (-not (Test-Path "C:/llvm/bin/libclang.dll")) { throw "LLVM install missing libclang" }
-          "C:/llvm/bin" | Out-File -FilePath $env:GITHUB_PATH -Append
-          "LIBCLANG_PATH=C:/llvm/bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $installer = Start-Process -Wait -PassThru -FilePath .\llvm.exe -ArgumentList "/S", "/D=C:\llvm"
+          if ($installer.ExitCode -ne 0) { throw "Pinned LLVM installer exited with code $($installer.ExitCode)" }
+          if (-not (Test-Path "C:\llvm\bin\libclang.dll")) { throw "LLVM install missing libclang" }
+          "C:\llvm\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "LIBCLANG_PATH=C:\llvm\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
           & $bash scripts/ci/fetch.sh ffmpeg-win64 ffmpeg-win.zip
           if ($LASTEXITCODE -ne 0) { throw "Pinned FFmpeg fetch failed" }
           Expand-Archive ffmpeg-win.zip -DestinationPath ffdl
           $dir=(Get-ChildItem ffdl -Directory | Select-Object -First 1).FullName
-          if (-not (Test-Path "$dir/bin")) { throw "FFmpeg development binary path missing" }
+          if (-not (Test-Path "$dir\bin")) { throw "FFmpeg development binary path missing" }
           "FFMPEG_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "$dir/bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "$dir\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Install pinned ONNX Runtime
         working-directory: upstream
