@@ -1,21 +1,41 @@
-name: Remotion-inspired CUDA transition contract
+name: Remotion-inspired CUDA video feature contract
 
 on:
   push:
     branches: [hyperframes]
     paths:
-      - "cloud_render/scenebuilder/hybrid/transitions.py"
+      - "cloud_render/scenebuilder/hybrid/filters.py"
+      - "cloud_render/scenebuilder/hybrid/project.py"
+      - "cloud_render/scenebuilder/hybrid/render.py"
       - "cloud_render/scenebuilder/hybrid/gpu_ui_capabilities.json"
-      - "cloud_render/scenebuilder/tests/test_hybrid_transitions.py"
+      - "cloud_render/scenebuilder/tests/test_hybrid_filters.py"
       - "cloud_render/scenebuilder/tests/test_gpu_compat_validation.py"
+      - "upstream/src/crates/concat-effects/packages/concat.vignette/**"
+      - "upstream/src/crates/concat-effects/packages/concat.film-grain/**"
+      - "upstream/src/crates/concat-effects/packages/concat.chromatic-aberration/**"
+      - "upstream/src/crates/concat-effects/packages/concat.fisheye/**"
+      - "upstream/src/crates/concat-effects/packages/concat.pixelate/**"
+      - "upstream/src/crates/concat-effects/packages/concat.halftone/**"
+      - "upstream/src/crates/concat-effects/packages/concat.glow/**"
+      - "upstream/src/crates/concat-effects/packages/concat.sharpen/**"
       - ".github/workflows/remotion-cuda-transition-verify.yml"
   pull_request:
     branches: [main]
     paths:
-      - "cloud_render/scenebuilder/hybrid/transitions.py"
+      - "cloud_render/scenebuilder/hybrid/filters.py"
+      - "cloud_render/scenebuilder/hybrid/project.py"
+      - "cloud_render/scenebuilder/hybrid/render.py"
       - "cloud_render/scenebuilder/hybrid/gpu_ui_capabilities.json"
-      - "cloud_render/scenebuilder/tests/test_hybrid_transitions.py"
+      - "cloud_render/scenebuilder/tests/test_hybrid_filters.py"
       - "cloud_render/scenebuilder/tests/test_gpu_compat_validation.py"
+      - "upstream/src/crates/concat-effects/packages/concat.vignette/**"
+      - "upstream/src/crates/concat-effects/packages/concat.film-grain/**"
+      - "upstream/src/crates/concat-effects/packages/concat.chromatic-aberration/**"
+      - "upstream/src/crates/concat-effects/packages/concat.fisheye/**"
+      - "upstream/src/crates/concat-effects/packages/concat.pixelate/**"
+      - "upstream/src/crates/concat-effects/packages/concat.halftone/**"
+      - "upstream/src/crates/concat-effects/packages/concat.glow/**"
+      - "upstream/src/crates/concat-effects/packages/concat.sharpen/**"
       - ".github/workflows/remotion-cuda-transition-verify.yml"
   workflow_dispatch:
 
@@ -42,12 +62,15 @@ jobs:
         run: |
           python -m pip install -r cloud_render/scenebuilder/hybrid/requirements-captions.txt
           python -m pip install numpy==2.2.6
-      - name: Compile transition implementation and tests
+      - name: Compile CUDA video feature implementation and tests
         run: |
-          python -m compileall -q cloud_render/scenebuilder/hybrid/transitions.py
+          python -m compileall -q cloud_render/scenebuilder/hybrid
+          python -m compileall -q cloud_render/scenebuilder/tests/test_hybrid_filters.py
           python -m compileall -q cloud_render/scenebuilder/tests/test_hybrid_transitions.py
           python -m compileall -q cloud_render/scenebuilder/tests/test_gpu_compat_validation.py
-      - name: Run CUDA transition timing and GPU preflight regressions
+      - name: Run CUDA effects, transition, and preflight regressions
         run: |
+          python -m unittest cloud_render.scenebuilder.tests.test_hybrid_filters -v
           python -m unittest cloud_render.scenebuilder.tests.test_hybrid_transitions -v
           python -m unittest cloud_render.scenebuilder.tests.test_gpu_compat_validation.GpuManifestValidationTests.test_remotion_inspired_transition_packages_are_admitted_by_cuda_preflight -v
+          python -m unittest cloud_render.scenebuilder.tests.test_gpu_compat_validation.GpuManifestValidationTests.test_remotion_cinematic_effect_packages_are_admitted_by_cuda_preflight -v

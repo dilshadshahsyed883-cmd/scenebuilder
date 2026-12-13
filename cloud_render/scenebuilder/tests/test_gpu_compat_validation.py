@@ -13,6 +13,7 @@ from cloud_render.scenebuilder.gpu.worker import Handler, RenderWorker
 from cloud_render.scenebuilder.hybrid.captions import CaptionRenderer, _glyph_texture, _tile_region
 from cloud_render.scenebuilder.hybrid.contract import FrameRate
 from cloud_render.scenebuilder.hybrid.project import NativeColorEffect, load_project, validate_gpu_manifest
+from cloud_render.scenebuilder.hybrid.filters import CINEMATIC_EFFECT_PARAMS
 from cloud_render.scenebuilder.hybrid.transitions import NATIVE_PRESET_IDS
 
 
@@ -151,6 +152,26 @@ class GpuManifestValidationTests(unittest.TestCase):
                     (root / "photo.jpg").write_bytes(b"dummy jpeg")
                     project = load_project(root, lambda _: None)
                     self.assertEqual(project.frames, 60)
+
+    def test_remotion_cinematic_effect_packages_are_admitted_by_cuda_preflight(self):
+        packages = Path(__file__).parents[3] / "upstream/src/crates/concat-effects/packages"
+        profile = json.loads((Path(__file__).parents[1] / "hybrid/gpu_ui_capabilities.json").read_text())
+        for ident, (parameter, low, high, default) in CINEMATIC_EFFECT_PARAMS.items():
+            with self.subTest(effect=ident):
+                self.assertIn(ident, profile["video_effects"])
+                manifest = tomllib.loads((packages / ident / "effect.toml").read_text())
+                self.assertEqual(manifest["effect"]["id"], ident)
+                self.assertEqual(manifest["effect"]["kind"], "effect")
+                metadata = next(item for item in manifest["param"] if item["key"] == parameter)
+                self.assertEqual((metadata["min"], metadata["max"], metadata["default"]),
+                                 (low, high, default))
+                document = minimal_project()
+                document["timelines"][0]["clips"][0]["videoEffects"] = [
+                    {"id": ident, "params": {parameter: default}}]
+                validate_gpu_manifest(document)
+                project = load_fixture(document)
+                self.assertEqual(project.lanes[0][0].filters[0].id, ident)
+                self.assertEqual(project.lanes[0][0].filters[0].value, default)
 
     def test_native_in_out_and_sfx_use_existing_worker_contract(self):
         document = minimal_project()
