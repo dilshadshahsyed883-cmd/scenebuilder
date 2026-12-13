@@ -47,6 +47,9 @@ RUN set -eu; \
     HOME=/worker PUPPETEER_CACHE_DIR=/worker/.cache/puppeteer PLAYWRIGHT_BROWSERS_PATH=/worker/.cache/ms-playwright \
       /opt/node/bin/npm install --global --prefix /opt/node --no-audit --no-fund "hyperframes@${HYPERFRAMES_VERSION}"; \
     /opt/node/bin/node -e "const p=require('/opt/node/lib/node_modules/hyperframes/package.json'); if(p.version !== '${HYPERFRAMES_VERSION}') process.exit(1)"; \
+    HOME=/worker PUPPETEER_CACHE_DIR=/worker/.cache/puppeteer PLAYWRIGHT_BROWSERS_PATH=/worker/.cache/ms-playwright \
+      /opt/node/bin/hyperframes browser ensure; \
+    test -n "$(find /worker/.cache/puppeteer -type f -name chrome-headless-shell -perm -111 -print -quit)"; \
     rm -f "node-v${NODE_VERSION}-linux-x64.tar.xz" "SHASUMS256.txt"; \
     chown -R 10001:10001 /worker/.cache
 COPY cloud_render/scenebuilder/hybrid/ /opt/app/cloud_render/scenebuilder/hybrid/
