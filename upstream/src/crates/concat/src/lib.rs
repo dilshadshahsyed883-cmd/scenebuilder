@@ -3875,11 +3875,17 @@ fn c_builder_scan(studio: &mut Studio, folder: std::path::PathBuf) {
                             Err(error) => { studio.notify(&format!("Narration keyword selection: {error}"), true); None }
                         }
                     } else { None };
+                    let selection_status=auto_selected.map_or_else(String::new,|count|{
+                        if count==0 {
+                            "; no narration keyword matches; all available groups selected as fallback".into()
+                        } else {
+                            format!("; {count} narration-matched groups auto-selected")
+                        }
+                    });
                     studio.c_builder.status = format!(
                         "Library ready: {} images, {} videos; {} probed, {} cached, {} removed, {} errors, {} protected from existing projects{}",
                         studio.c_builder.images(), studio.c_builder.videos(), report.probed,
-                        report.reused, report.removed, report.failures.len(), protected_count,
-                        auto_selected.map_or_else(String::new, |count| format!("; {count} narration-matched groups auto-selected")),
+                        report.reused, report.removed, report.failures.len(), protected_count,selection_status,
                     );
                     if let Some(package)=studio.c_builder.project_package.as_ref(){
                         studio.c_builder.status.push_str(&format!(" · {} · {} narration sections · {} supporting clips",package.name,package.sections.len(),package.placements.len()));
