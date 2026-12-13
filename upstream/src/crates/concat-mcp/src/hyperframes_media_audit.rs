@@ -74,6 +74,7 @@ fn asset_audit(
         let usage_count = usage.len();
         if usage_count == 0 { unused_count += 1; } else { used_count += 1; }
         if usage_count > 1 { reused_count += 1; }
+        if !include_unused && usage_count == 0 { continue; }
 
         let width = number(item.get("width"));
         let height = number(item.get("height"));
