@@ -177,12 +177,14 @@ fn refused(message:&str)->String {message.into()}
         let mut final_metadata=None;
         for (i,p) in chain.iter().enumerate(){
             let last=i+1==chain.len();
-            // The destination directory handle is the rename root. Grant only
-            // the directory operations used by this module; keep ancestors
-            // pinned without write/delete sharing so the authorized root
-            // cannot be swapped while a file is being published.
+            // FILE_RENAME_INFO uses RootDirectory for a relative target
+            // open. Windows performs that open with FILE_WRITE_DATA |
+            // SYNCHRONIZE, so pin RootDirectory with only FILE_TRAVERSE |
+            // FILE_READ_ATTRIBUTES and share read/write (not delete). This
+            // avoids a self-conflicting directory open while preventing the
+            // authorized destination directory from being moved or removed.
             let file=if last {
-                OpenOptions::new().access_mode(0x80000006).share_mode(7)
+                OpenOptions::new().access_mode(0x000000A0).share_mode(3)
                     .custom_flags(0x02000000|0x00200000).open(p).map_err(io_error)?
             } else {
                 OpenOptions::new().read(true).share_mode(1)
