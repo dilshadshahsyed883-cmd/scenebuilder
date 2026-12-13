@@ -285,6 +285,7 @@ struct CaptureSession {
     responses: mpsc::Receiver<CaptureResponse>,
     next_id: u64,
     last_frame: Option<Vec<u8>>,
+    last_composition_id: String,
     last_time: f64,
     last_size: (u32, u32),
     last_transform: Value,
@@ -414,6 +415,7 @@ fn reload_capture_if_changed(root: &Path, workspace: &Path) -> Result<(), ApiErr
                 .unwrap_or("HyperFrames preview browser rejected source reload")));
         }
         capture.last_frame = None;
+        capture.last_composition_id.clear();
         capture.last_time = f64::NAN;
         capture.last_size = (0, 0);
         capture.last_transform = Value::Null;
@@ -598,7 +600,7 @@ fn ensure_capture_session(
         .env("HYPERFRAMES_BROWSER_PATH", browser)
         .env("HYPERFRAMES_PREVIEW_URL", preview_url)
         .env("HYPERFRAMES_USER_DATA_DIR", &profile_dir)
-        .env("HYPERFRAMES_MAX_PAGES", "1")
+        .env("HYPERFRAMES_MAX_PAGES", "4")
         .env("PRODUCER_BROWSER_GPU_MODE", "hardware")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -674,6 +676,7 @@ fn ensure_capture_session(
     }
     let session = Arc::new(Mutex::new(CaptureSession {
         child, stdin, responses, next_id: 1, last_frame: None,
+        last_composition_id: String::new(),
         last_time: f64::NAN, last_size: (0, 0), last_transform: Value::Null,
         helper_dir,
         last_workspace_revision: source_revision,
@@ -685,6 +688,7 @@ fn ensure_capture_session(
 
 fn capture_frame(
     session: &Arc<Mutex<CaptureSession>>,
+    composition_id: &str,
     time: f64,
     frame_rate: f64,
     width: u32,
@@ -693,6 +697,15 @@ fn capture_frame(
 ) -> Result<Vec<u8>, ApiError> {
     if width != 1920 || height != 1080 {
         return Err(invalid("HyperFrames monitor capture requires the fixed 1920x1080 browser viewport"));
+    }
+    if composition_id.is_empty() || composition_id.len() > 64
+        || !composition_id.bytes().enumerate().all(|(index, byte)| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit()
+                || (byte == b'-' && index > 0)
+        })
+        || !composition_id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+    {
+        return Err(invalid("Invalid HyperFrames composition ID"));
     }
     if !frame_rate.is_finite() || !(1.0..=240.0).contains(&frame_rate) {
         return Err(invalid("HyperFrames monitor frame rate must be finite and within 1..240 fps"));
@@ -704,7 +717,8 @@ fn capture_frame(
     let frame_index = frame_index as u64;
     let capture_time = frame_index as f64 / frame_rate;
     let mut capture = session.lock().map_err(|_| failed("HyperFrames capture session unavailable"))?;
-    let cache_candidate = capture.last_size == (width, height)
+    let cache_candidate = capture.last_composition_id == composition_id
+        && capture.last_size == (width, height)
         && (capture.last_time - capture_time).abs() < 0.0005
         && capture.last_transform == *transform;
     if cache_candidate {
@@ -715,7 +729,7 @@ fn capture_frame(
     let request = json!({
         "cmd":"frame",
         "id":id,
-        "compositionId":"root",
+        "compositionId":composition_id,
         "timeSeconds":capture_time,
         "frameIndex":frame_index,
         "frameRate":frame_rate,
@@ -745,7 +759,7 @@ fn capture_frame(
                 mpsc::RecvTimeoutError::Disconnected =>
                     "HyperFrames monitor browser disconnected".to_owned(),
             }))?;
-        let same_frame = response.header.get("compositionId").and_then(Value::as_str) == Some("root")
+        let same_frame = response.header.get("compositionId").and_then(Value::as_str) == Some(composition_id)
             && response.header.get("frameIndex").and_then(Value::as_u64) == Some(frame_index)
             && response.header.get("frameRate").and_then(Value::as_f64) == Some(frame_rate)
             && response.header.get("timeSeconds").and_then(Value::as_f64) == Some(capture_time);
@@ -761,7 +775,7 @@ fn capture_frame(
             .unwrap_or("HyperFrames frame capture failed")));
     }
     if header.get("protocolVersion").and_then(Value::as_u64) != Some(FRAME_TRANSFER_PROTOCOL_VERSION)
-        || header.get("compositionId").and_then(Value::as_str) != Some("root")
+        || header.get("compositionId").and_then(Value::as_str) != Some(composition_id)
         || header.get("frameIndex").and_then(Value::as_u64) != Some(frame_index)
         || header.get("frameRate").and_then(Value::as_f64) != Some(frame_rate)
         || header.get("timeSeconds").and_then(Value::as_f64) != Some(capture_time)
@@ -792,6 +806,7 @@ fn capture_frame(
         return Err(failed("HyperFrames binary PNG failed its bounded length, SHA-256 or RGBA8 header validation"));
     }
     capture.last_frame = Some(bytes.clone());
+    capture.last_composition_id = composition_id.to_owned();
     capture.last_time = capture_time;
     capture.last_size = (width, height);
     capture.last_transform = transform.clone();
@@ -849,6 +864,20 @@ pub(super) fn preview_frame_at_rate(
     height: u32,
     transform: Value,
 ) -> Result<Vec<u8>, ApiError> {
+    preview_frame_for_composition_at_rate(
+        project_root, "root", time, frame_rate, width, height, transform
+    )
+}
+
+pub(super) fn preview_frame_for_composition_at_rate(
+    project_root: &str,
+    composition_id: &str,
+    time: f64,
+    frame_rate: f64,
+    width: u32,
+    height: u32,
+    transform: Value,
+) -> Result<Vec<u8>, ApiError> {
     if !time.is_finite() || time < 0.0 || !frame_rate.is_finite()
         || !(1.0..=240.0).contains(&frame_rate)
         || !(2..=4096).contains(&width) || !(2..=4096).contains(&height)
@@ -876,7 +905,7 @@ pub(super) fn preview_frame_at_rate(
         stop_capture(&root);
         return Err(error);
     }
-    capture_frame(&capture, time, frame_rate, width, height, &transform)
+    capture_frame(&capture, composition_id, time, frame_rate, width, height, &transform)
 }
 
 fn preview_session(args: &Value) -> Result<PreviewSession, ApiError> {

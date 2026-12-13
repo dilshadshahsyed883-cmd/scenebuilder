@@ -45,6 +45,15 @@ pub fn preview_frame_at_rate(
     render_jobs::preview_frame_at_rate(project_root, time, frame_rate, width, height, transform)
 }
 
+pub fn preview_frame_for_composition_at_rate(
+    project_root: &str, composition_id: &str, time: f64, frame_rate: f64,
+    width: u32, height: u32, transform: Value,
+) -> Result<Vec<u8>, ApiError> {
+    render_jobs::preview_frame_for_composition_at_rate(
+        project_root, composition_id, time, frame_rate, width, height, transform
+    )
+}
+
 pub fn preview_revision(project_root: &str) -> Result<u64, ApiError> {
     render_jobs::preview_revision(project_root)
 }
