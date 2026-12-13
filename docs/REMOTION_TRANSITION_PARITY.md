@@ -48,9 +48,9 @@ transition's generic `params`: `shutter_angle` (0–360 degrees, default 0/off) 
 linear reconstruction from neighboring integer-frame renders and alpha-aware CUDA
 accumulation. A scope needs at most three unique timeline-frame surfaces per affected
 output frame. The hybrid CUDA worker exposes the complete owning render scope; simultaneous
-transitions in that scope share the strongest active shutter setting. The WGPU monitor
-preview currently accumulates the full preview frame using the strongest active shutter
-across that frame, so nested-scope equivalence remains part of visual acceptance. Exact
+transitions in that scope share the strongest active shutter setting. The WGPU monitor preview and local WGPU export currently accumulate the full output
+frame using the strongest active shutter across that frame, so nested-scope equivalence
+remains part of visual acceptance. Exact
 transition endpoints are left unblurred.
 
 This is distinct from a spatial blur or directional motion-blur-slide. Source and
@@ -110,7 +110,7 @@ The native transition engine uses half-open frame spans and explicit SFX mapping
 | Priority | Gap | Required behavior |
 | --- | --- | --- |
 | 1 | Shared timing contract | **Implemented:** six bounded curves, deterministic frame-index evaluation, linear default and exact endpoints across desktop preview/export and Python CUDA |
-| 2 | Transition motion blur | Hybrid CUDA and desktop WGPU monitor-preview source implementations committed; bounded opt-in controls and regression tests authored. Final local WGPU export, test execution, real NVIDIA acceptance and visual parity remain pending. |
+| 2 | Transition motion blur | Hybrid CUDA, desktop WGPU monitor-preview and local WGPU export source implementations committed; bounded opt-in controls and regression tests authored. Test execution, real NVIDIA acceptance, nested-scope equivalence and visual parity remain pending. |
 | 3 | Cut-relative overlays | Pending: center on a selected cut, support an integer-frame offset and preserve both scene durations |
 | 4 | Presentation audit | **Audit complete:** 21 reference presentations classified; `concat.ripple` implemented as the first verified missing effect; four no-direct-mapping entries remain |
 | 5 | Visual acceptance | Pending: compare desktop preview with real NVIDIA CUDA exports, including alpha, timing, SFX and render cost |
