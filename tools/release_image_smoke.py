@@ -85,6 +85,7 @@ suite = unittest.defaultTestLoader.loadTestsFromNames([
     'cloud_render.scenebuilder.tests.test_gpu_compat_validation',
     'cloud_render.scenebuilder.tests.test_gpu_worker',
     'cloud_render.scenebuilder.tests.test_gpu_render_concurrency',
+    'cloud_render.scenebuilder.tests.test_project_bundle',
     'cloud_render.scenebuilder.tests.test_hyperframes_remote_browser',
     'cloud_render.scenebuilder.tests.test_hybrid_transitions',
     'cloud_render.scenebuilder.tests.test_parent_transitions_gpu',
