@@ -66,7 +66,7 @@ pub(super) fn run(
 ) -> Result<Value, ApiError> {
     match name {
         "hyperframes_render" => match args.get("mode").and_then(Value::as_str).unwrap_or("sync") {
-            "start" => start(args, backend),
+            "start" => start(args, backend, false),
             "import" => import(args, backend),
             "sync" => sync(args, backend),
             _ => crate::hyperframes::run(name, args, backend),
@@ -422,7 +422,11 @@ fn reap_stale_jobs(
     Ok(())
 }
 
-fn start(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
+fn start(
+    args: Value,
+    backend: &mut dyn Backend,
+    replay_completed_sync: bool,
+) -> Result<Value, ApiError> {
     let path = required_string(&args, "path")?;
     let expected_revision = required_string(&args, "expectedRevision")?.to_owned();
     let root = canonical_project(path)?;
@@ -458,6 +462,28 @@ fn start(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
             ErrorCode::Busy,
             format!("Render job {job_id} is still {} with different render arguments or a different pinned timeline revision. Import or cancel it before starting another render for this project.", meta.phase),
         ));
+    }
+    if replay_completed_sync {
+        let completed_receipt = {
+            let jobs = registry()
+                .lock()
+                .map_err(|_| ApiError::failed("Render lifecycle metadata is unavailable"))?;
+            jobs.iter()
+                .filter(|(_, meta)| {
+                    meta.project.as_path() == root.as_path()
+                        && meta.expected_revision == expected_revision
+                        && meta.request_fingerprint == request_fingerprint
+                        && meta.receipt.is_some()
+                })
+                .max_by_key(|(_, meta)| meta.started)
+                .and_then(|(_, meta)| meta.receipt.clone())
+        };
+        if let Some(receipt) = completed_receipt {
+            let mut replay = replay_receipt(&receipt);
+            replay["reusedExistingJob"] = json!(true);
+            replay["completedSyncRetry"] = json!(true);
+            return Ok(replay);
+        }
     }
     crate::hyperframes::run("hyperframes_project", json!({"path":path}), backend)?;
     let workspace_revision = crate::hyperframes::preview_revision(path)?;
@@ -1059,7 +1085,7 @@ fn sync(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     let expected_revision = required_string(&args, "expectedRevision")?.to_owned();
     let mut start_args = args.clone();
     start_args["mode"] = json!("start");
-    let started = start(start_args, backend)?;
+    let started = start(start_args, backend, true)?;
     let job_id = started["jobId"].as_str()
         .ok_or_else(|| ApiError::failed("Render worker did not return a job ID"))?.to_owned();
     let deadline = Instant::now() + SYNC_TIMEOUT;
