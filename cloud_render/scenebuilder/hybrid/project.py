@@ -22,7 +22,8 @@ from .contract import FrameSpan
 from .filters import FilterSettings, CINEMATIC_LUT_IDS, CINEMATIC_EFFECT_PARAMS
 from .adjust import ADJUST, Adjust, parse_adjust
 from .looks import FILTER_LOOKS
-from .transitions import NATIVE_TRANSITIONS, TRANSITION_TIMINGS, Transition
+from .transitions import (NATIVE_TRANSITIONS, TRANSITION_TIMINGS, Transition,
+                          split_transition_shutter_params)
 from .transition_sfx import project_transition_audio, local_sfx_available
 
 FPS = 30
@@ -553,6 +554,7 @@ def _parent_transition_records(timeline):
         if (not isinstance(params, dict) or len(params) > 64
                 or any(not isinstance(key, str) or not 1 <= len(key) <= 128 for key in params)):
             raise ValueError("Invalid compound parent transition parameters")
+        params, shutter_angle, shutter_samples = split_transition_shutter_params(params)
         params = {key: number(value, f"parent transition {key}") for key, value in params.items()}
         records.append({
             "scope_id": scope_id,
@@ -562,6 +564,8 @@ def _parent_transition_records(timeline):
             "duration": duration,
             "intensity": intensity,
             "params": params,
+            "shutter_angle": shutter_angle,
+            "shutter_samples": shutter_samples,
         })
     return tuple(records)
 
@@ -854,7 +858,9 @@ def _plan_parent_transitions(timeline, track_order, lanes, compound_parents, rec
             transition = Transition(
                 kind, FrameSpan(start_frame, end_frame), direction,
                 record["intensity"], tuple(sorted(record["params"].items())),
-                record.get("timing", "linear"))
+                record.get("timing", "linear"),
+                shutter_angle=record["shutter_angle"],
+                shutter_samples=record["shutter_samples"])
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Unsupported CUDA parent transition {ident} on {incoming_id}: {exc}") from exc
         cuts.append(NativeCut(
@@ -1640,21 +1646,28 @@ def _plan_project(document, timeline, resolve_media):
             if ident in NATIVE_TRANSITIONS:
                 cut=_native_cut(rank, previous, incoming, ident, duration, media_durations[previous.id],
                                  intensity, spec.get("timing", "linear"))
-                parameters=spec.get("params",{})
-                if not isinstance(parameters,dict):raise ValueError("Invalid transition parameters")
+                parameters, shutter_angle, shutter_samples = split_transition_shutter_params(
+                    spec.get("params", {}))
                 if compound_cut and legacy_ident in ("wipe-left", "wipe-right"):
                     parameters = {"direction": 1 if legacy_ident == "wipe-left" else 0,
                                   "softness": 0, **parameters}
-                if parameters:
-                    cut=replace(cut,transition=replace(cut.transition,params=tuple(sorted(parameters.items()))))
+                cut = replace(cut, transition=replace(
+                    cut.transition, params=tuple(sorted(parameters.items())),
+                    shutter_angle=shutter_angle, shutter_samples=shutter_samples))
                 native_cuts.append(replace(cut, compound=compound_cut))
                 continue
             mode = TRANSITIONS[ident]
             length = floor(duration * FPS + .5)
             if not 2 <= length <= span.end - span.start:
                 raise ValueError(f"Unsupported or unaligned GPU transition {ident} on {incoming.id}")
+            parameters, shutter_angle, shutter_samples = split_transition_shutter_params(
+                spec.get("params", {}))
+            if parameters:
+                raise ValueError(f"Unsupported transition parameters for {ident} on {incoming.id}")
             transition = Transition(mode[0], FrameSpan(span.start, span.start+length), mode[1],
-                                         timing=spec.get("timing", "linear"))
+                                    timing=spec.get("timing", "linear"),
+                                    shutter_angle=shutter_angle,
+                                    shutter_samples=shutter_samples)
             if compound_cut:
                 # All compound cuts, even legacy cuts between siblings, must
                 # blend two independently composed scope surfaces. Keep the
