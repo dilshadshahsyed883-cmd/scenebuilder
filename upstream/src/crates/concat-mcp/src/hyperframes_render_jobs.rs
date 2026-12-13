@@ -272,8 +272,8 @@ struct CaptureSession {
     last_time: f64,
     last_size: (u32, u32),
     last_transform: Value,
-    last_workspace_revision: u64,
-    last_revision_check: Instant,
+    /// Isolated browser profile and helper files, removed when capture stops.
+    helper_dir: PathBuf,
 }
 
 /// Cheap, deterministic workspace revision for invalidating a live browser
@@ -338,20 +338,11 @@ pub(super) fn preview_revision(project_root: &str) -> Result<u64, ApiError> {
     workspace_revision(&workspace)
 }
 
-/// Makes the next capture check its source revision even when playback has
-/// not advanced far enough for the normal throttled check.
+/// Stops the project-owned browser when its sources change. The next
+/// monitor request starts a fresh isolated page against the new workspace.
 pub(super) fn preview_invalidate(project_root: &str) {
     let Ok(root) = canonical_project(project_root) else { return; };
-    let key = root.to_string_lossy().into_owned();
-    let capture = captures().lock().ok()
-        .and_then(|registry| registry.get(&key).cloned());
-    if let Some(capture) = capture {
-        if let Ok(mut capture) = capture.lock() {
-            if let Some(previous) = Instant::now().checked_sub(Duration::from_millis(201)) {
-                capture.last_revision_check = previous;
-            }
-        }
-    }
+    stop_capture(&root);
 }
 
 fn captures() -> &'static Mutex<HashMap<String, Arc<Mutex<CaptureSession>>>> {
@@ -510,6 +501,9 @@ fn ensure_capture_session(
     let node = node_executable()?;
     let helper_dir = env::temp_dir().join("SceneBuilderHyperFramesPreview").join(unique_token());
     fs::create_dir_all(&helper_dir).map_err(|error| failed(format!("Could not create preview helper folder: {error}")))?;
+    let profile_dir = helper_dir.join("profile");
+    fs::create_dir_all(&profile_dir)
+        .map_err(|error| failed(format!("Could not create isolated preview browser profile: {error}")))?;
     let helper = helper_dir.join("preview_capture.mjs");
     fs::write(&helper, PREVIEW_CAPTURE_SCRIPT)
         .map_err(|error| failed(format!("Could not write preview capture helper: {error}")))?;
@@ -517,13 +511,14 @@ fn ensure_capture_session(
     if !wrapper.exists() || fs::read_to_string(&wrapper).ok().as_deref() != Some(PREVIEW_WRAPPER_HTML) {
         write_atomic(&wrapper, PREVIEW_WRAPPER_HTML)?;
     }
-    let workspace_revision = workspace_revision(workspace)?;
     let preview_url = format!("{}/scene-builder-preview.html", server_url.trim_end_matches('/'));
     let mut command = Command::new(node);
     command.arg(&helper)
         .env("HYPERFRAMES_ENTRYPOINT", entrypoint)
         .env("HYPERFRAMES_BROWSER_PATH", browser)
         .env("HYPERFRAMES_PREVIEW_URL", preview_url)
+        .env("HYPERFRAMES_USER_DATA_DIR", &profile_dir)
+        .env("HYPERFRAMES_MAX_PAGES", "1")
         .env("PRODUCER_BROWSER_GPU_MODE", "hardware")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -554,7 +549,7 @@ fn ensure_capture_session(
     let session = Arc::new(Mutex::new(CaptureSession {
         child, stdin, responses, next_id: 1, last_frame: None,
         last_time: f64::NAN, last_size: (0, 0), last_transform: Value::Null,
-        last_workspace_revision: workspace_revision, last_revision_check: Instant::now(),
+        helper_dir,
     }));
     captures().lock().map_err(|_| failed("HyperFrames capture registry unavailable"))?
         .insert(key, session.clone());
@@ -563,59 +558,41 @@ fn ensure_capture_session(
 
 fn capture_frame(
     session: &Arc<Mutex<CaptureSession>>,
-    workspace: &Path,
     time: f64,
     width: u32,
     height: u32,
     transform: &Value,
 ) -> Result<Vec<u8>, ApiError> {
     use base64::Engine;
+    if width != 1920 || height != 1080 {
+        return Err(invalid("HyperFrames monitor capture requires the fixed 1920x1080 browser viewport"));
+    }
+    let frame_index = (time * 30.0).round();
+    if !frame_index.is_finite() || frame_index < 0.0 || frame_index > 9_007_199_254_740_991.0 {
+        return Err(invalid("HyperFrames monitor time is outside the supported 30-fps frame range"));
+    }
+    let frame_index = frame_index as u64;
+    let capture_time = frame_index as f64 / 30.0;
     let mut capture = session.lock().map_err(|_| failed("HyperFrames capture session unavailable"))?;
     let cache_candidate = capture.last_size == (width, height)
-        && (capture.last_time - time).abs() < 0.0005
+        && (capture.last_time - capture_time).abs() < 0.0005
         && capture.last_transform == *transform;
-    if cache_candidate || capture.last_revision_check.elapsed() >= Duration::from_millis(200) {
-        let current_revision = workspace_revision(workspace)?;
-        capture.last_revision_check = Instant::now();
-        if capture.last_workspace_revision != current_revision {
-            let id = capture.next_id;
-            capture.next_id = capture.next_id.saturating_add(1);
-            writeln!(capture.stdin, "{}", json!({"cmd":"reload","id":id}))
-                .map_err(|error| failed(format!("Could not reload edited HyperFrames preview: {error}")))?;
-            capture.stdin.flush()
-                .map_err(|error| failed(format!("Could not flush HyperFrames preview reload: {error}")))?;
-            let deadline = Instant::now() + Duration::from_secs(45);
-            loop {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Err(failed("Edited HyperFrames preview did not reload within 45 seconds"));
-                }
-                let line = capture.responses.recv_timeout(remaining)
-                    .map_err(|error| failed(format!("Could not complete HyperFrames preview reload: {error}")))?;
-                let response: Value = serde_json::from_str(&line)
-                    .map_err(|error| failed(format!("Invalid HyperFrames preview reload response: {error}")))?;
-                if response.get("id").and_then(Value::as_u64) != Some(id) {
-                    continue;
-                }
-                if response.get("ok").and_then(Value::as_bool) != Some(true) {
-                    return Err(failed(response.get("error").and_then(Value::as_str)
-                        .unwrap_or("HyperFrames preview reload failed")));
-                }
-                capture.last_workspace_revision = current_revision;
-                capture.last_frame = None;
-                capture.last_time = f64::NAN;
-                capture.last_size = (0, 0);
-                capture.last_transform = Value::Null;
-                break;
-            }
-        }
-    }
     if cache_candidate {
         if let Some(frame) = capture.last_frame.as_ref() { return Ok(frame.clone()); }
     }
     let id = capture.next_id;
     capture.next_id = capture.next_id.saturating_add(1);
-    let request = json!({"cmd":"frame","id":id,"time":time,"width":width,"height":height,"transform":transform});
+    let request = json!({
+        "cmd":"frame",
+        "id":id,
+        "compositionId":"root",
+        "timeSeconds":capture_time,
+        "frameIndex":frame_index,
+        "frameRate":30,
+        "width":width,
+        "height":height,
+        "transform":transform
+    });
     writeln!(capture.stdin, "{request}").map_err(|error| failed(format!("Could not send preview seek: {error}")))?;
     capture.stdin.flush().map_err(|error| failed(format!("Could not flush preview seek: {error}")))?;
     let deadline = Instant::now() + Duration::from_millis(1200);
@@ -641,12 +618,27 @@ fn capture_frame(
         if response.get("ok").and_then(Value::as_bool) != Some(true) {
             return Err(failed(response.get("error").and_then(Value::as_str).unwrap_or("HyperFrames frame capture failed")));
         }
+        if response.get("compositionId").and_then(Value::as_str) != Some("root")
+            || response.get("frameIndex").and_then(Value::as_u64) != Some(frame_index)
+            || response.get("frameRate").and_then(Value::as_u64) != Some(30)
+            || response.get("timeSeconds").and_then(Value::as_f64) != Some(capture_time)
+            || response.get("width").and_then(Value::as_u64) != Some(1920)
+            || response.get("height").and_then(Value::as_u64) != Some(1080)
+            || response.get("format").and_then(Value::as_str) != Some("png")
+            || response.get("bitDepth").and_then(Value::as_u64) != Some(8)
+            || response.get("colorType").and_then(Value::as_u64) != Some(6)
+            || response.get("alphaMode").and_then(Value::as_str) != Some("straight")
+            || response.get("colorSpace").and_then(Value::as_str) != Some("srgb")
+            || response.get("transferMode").and_then(Value::as_str) != Some("png-host-staging")
+        {
+            return Err(failed("HyperFrames monitor frame metadata violates the RGBA8 alpha/color-space contract"));
+        }
         let encoded = response.get("png").and_then(Value::as_str)
             .ok_or_else(|| failed("HyperFrames frame capture returned no PNG data"))?;
         let bytes = base64::engine::general_purpose::STANDARD.decode(encoded)
             .map_err(|error| failed(format!("Invalid HyperFrames PNG data: {error}")))?;
         capture.last_frame = Some(bytes.clone());
-        capture.last_time = time;
+        capture.last_time = capture_time;
         capture.last_size = (width, height);
         capture.last_transform = transform.clone();
         return Ok(bytes);
@@ -662,6 +654,7 @@ fn stop_capture(root: &Path) {
             let _ = capture.stdin.flush();
             let _ = capture.responses.recv_timeout(Duration::from_secs(3));
             let _ = capture.child.kill();
+            let _ = fs::remove_dir_all(&capture.helper_dir);
         }
     }
 }
@@ -703,7 +696,7 @@ pub(super) fn preview_frame(
     let preview = ensure_preview_server(&root, &workspace)?;
     let server_url = preview.server_url.unwrap_or_else(|| format!("http://127.0.0.1:{}", preview.port));
     let capture = ensure_capture_session(&root, &workspace, &server_url)?;
-    capture_frame(&capture, &workspace, time, width, height, &transform)
+    capture_frame(&capture, time, width, height, &transform)
 }
 
 fn preview_session(args: &Value) -> Result<PreviewSession, ApiError> {
