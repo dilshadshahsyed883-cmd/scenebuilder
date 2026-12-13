@@ -247,9 +247,14 @@ fn refresh(job: &Job) -> Result<(), ApiError> {
         }
         Ok(None) => {}
         Err(error) => {
+            stop_tree(process);
+            *child = None;
             let mut state = job.state.lock().map_err(|_| failed("PowerShell job state unavailable"))?;
             state.phase = "failed".into();
             state.error = Some(format!("Could not read PowerShell process status: {error}"));
+            drop(state);
+            drop(child);
+            join_readers(job);
         }
     }
     Ok(())
@@ -384,8 +389,11 @@ fn execute(args: Value) -> Result<Value, ApiError> {
     let stdout = Arc::new(Mutex::new(OutputBuffer::default()));
     let stderr = Arc::new(Mutex::new(OutputBuffer::default()));
     let mut command = Command::new(&executable);
+    let command_script = format!(
+        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; {script}"
+    );
     command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command"])
-        .arg(script)
+        .arg(command_script)
         .current_dir(&working)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -419,7 +427,7 @@ fn execute(args: Value) -> Result<Value, ApiError> {
         let monitor = job.clone();
         thread::spawn(move || {
             loop {
-                let _ = refresh(&monitor);
+                if refresh(&monitor).is_err() { break; }
                 let running = monitor.state.lock().map(|state| state.phase == "running").unwrap_or(false);
                 if !running { break; }
                 thread::sleep(Duration::from_millis(100));
