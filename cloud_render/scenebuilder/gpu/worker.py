@@ -527,10 +527,6 @@ class RenderWorker:
                     hyperframes_files=restore_report["hyperframes_files"],
                     hyperframes_bindings=restore_report.get("hyperframes_bindings", 0),
                 )
-                if mode != HYBRID_MODE:
-                    raise RuntimeError(
-                        "Bound HyperFrames overlays require cuda-hybrid-v1; refusing to silently omit graphics from a Stage 1 export."
-                    )
             # Friendly names are metadata only; retained ZIP/output paths remain job-ID based.
             self._change(job, **read_project_names(extracted, fallback=job))
             caption_result = self.caption_engine.run(extracted,
@@ -549,6 +545,10 @@ class RenderWorker:
                     return
                 mode = HYBRID_MODE
                 self._change(job, caption_state="rendering")
+            if restore_report.get("hyperframes_files", 0) and mode != HYBRID_MODE:
+                raise RuntimeError(
+                    "Bound HyperFrames overlays require cuda-hybrid-v1; refusing to silently omit graphics from a Stage 1 export."
+                )
             if cancel.is_set():
                 raise CaptionCancelled("Job cancelled before rendering; source bundle retained")
             # A fresh, private attempt path prevents a failed retry from
