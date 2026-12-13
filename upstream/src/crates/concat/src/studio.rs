@@ -3592,12 +3592,14 @@ impl Studio {
             if width.is_some()!=height.is_some(){return Err(ApiError::invalid("Supply both preview dimensions"));}
             let session=self.session.as_ref().ok_or_else(||ApiError::new(ErrorCode::NotOpen,"Project closed"))?;
             let frame_rate = live_hyperframes_frame_rate(session);
-            return concat_api::live_session_picture_with_external_layers(
+            let base_clips = expanded_session_hyperframes_clips(session)?;
+            return concat_api::live_session_picture_with_external_clips(
                 session,
                 &self.host.titles,
                 &self.host.monitor,
                 *time,
                 (*width).zip(*height),
+                base_clips,
                 |sources| {
                     let (frame_width, frame_height) = sources.dimensions();
                     for external in sources.external_layers() {
@@ -3643,6 +3645,7 @@ impl Studio {
         match &request {
             Request::PreviewFramesStart { times, request_id, frame_ids, max_side, start_index, batch_limit, concurrency, .. } => {
                 let external_revision = live_hyperframes_revision(session)?;
+                let base_clips = expanded_session_hyperframes_clips(session)?;
                 let result = self.host.preview_jobs.start_with_external_layers(
                     session, &self.host.titles, &self.host.monitor,
                     concat_api::PreviewFramesSpec {
@@ -3650,6 +3653,7 @@ impl Studio {
                         frame_ids: frame_ids.clone(), max_side: *max_side, start_index: *start_index,
                         batch_limit: *batch_limit, concurrency: *concurrency, external_revision,
                     },
+                    base_clips,
                     hyperframes_preview_provider(live_hyperframes_frame_rate(session)),
                 )?;
                 return Ok(Reply::Document(result));
@@ -3667,9 +3671,11 @@ impl Studio {
             }
             Request::PreviewFramesResume { job, mode, concurrency, .. } => {
                 let external_revision = live_hyperframes_revision(session)?;
+                let base_clips = expanded_session_hyperframes_clips(session)?;
                 let result = self.host.preview_jobs.resume_with_external_layers(
                     session, &self.host.titles, &self.host.monitor, job, mode, *concurrency,
-                    external_revision, hyperframes_preview_provider(live_hyperframes_frame_rate(session)),
+                    external_revision, base_clips,
+                    hyperframes_preview_provider(live_hyperframes_frame_rate(session)),
                 )?;
                 return Ok(Reply::Document(result));
             }
