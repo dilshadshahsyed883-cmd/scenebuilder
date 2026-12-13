@@ -1093,6 +1093,11 @@ fn sync(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     let mut start_args = args.clone();
     start_args["mode"] = json!("start");
     let started = start(start_args, backend, true)?;
+    if started["completedSyncRetry"].as_bool() == Some(true)
+        || started["alreadyImported"].as_bool() == Some(true)
+    {
+        return Ok(started);
+    }
     let job_id = started["jobId"].as_str()
         .ok_or_else(|| ApiError::failed("Render worker did not return a job ID"))?.to_owned();
     let deadline = Instant::now() + SYNC_TIMEOUT;
