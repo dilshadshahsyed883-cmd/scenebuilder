@@ -386,7 +386,7 @@ def native_transition_frame(sources, layers, cut, index, background_rank=None, *
     return render_transition(outgoing_stack, incoming_stack, cut.transition, index)
 
 
-def timeline_frames(plan, temporary, log, profiler=None):
+def timeline_frames(plan, temporary, log, profiler=None, hyperframes=None):
     profiler = profiler if profiler is not None else StageProfiler()
     sources = Sources(temporary, profiler=profiler)
     captions = {}
@@ -878,6 +878,9 @@ def timeline_frames(plan, temporary, log, profiler=None):
         entries, boundaries, overrides = frame_entries(active, index, active_cuts)
         parent_surface_cache.clear()
         canvas = render_scope((), index, active_cuts, entries, boundaries, overrides=overrides)
+        if hyperframes is not None:
+            with profiler.stage("hyperframes_capture_cuda_composite", index):
+                canvas = hyperframes.composite_frame(canvas, index)
         if index and index % 300 == 0:
             log(f"CUDA rendered {index}/{plan.frames} frames")
         yield canvas
@@ -989,22 +992,37 @@ def render_project(project, output, log=lambda message: print(message, file=sys.
             f"{settings['multipass']} multipass; B-frames disabled for ordered CFR output."
         )
         written = 0
-        with raw.open("wb") as handle:
-            for index, frame in enumerate(timeline_frames(plan, temporary, log, profiler)):
-                with profiler.stage("nv12_pack", index):
-                    packed = nv12_from_rgba(frame)
-                with profiler.stage("nvenc", index):
-                    packets = encoder.encode(packed, index)
-                for packet in packets:
+        hyperframes_capture = None
+        hyperframes_report = None
+        bindings_manifest = Path(project) / "HyperFrames" / "scene-builder-bindings.json"
+        if bindings_manifest.is_symlink():
+            raise RuntimeError("HyperFrames binding manifest must not be a symlink")
+        if bindings_manifest.is_file():
+            binding_document = json.loads(bindings_manifest.read_text(encoding="utf-8"))
+            if isinstance(binding_document, dict) and binding_document.get("bindings"):
+                from ..gpu.hyperframes_remote import HyperFramesCapture, write_inline_receipt
+                hyperframes_capture = HyperFramesCapture(Path(project), frame_count=plan.frames, log=log)
+                hyperframes_report = hyperframes_capture.report()
+        try:
+            with raw.open("wb") as handle:
+                for index, frame in enumerate(timeline_frames(plan, temporary, log, profiler, hyperframes_capture)):
+                    with profiler.stage("nv12_pack", index):
+                        packed = nv12_from_rgba(frame)
+                    with profiler.stage("nvenc", index):
+                        packets = encoder.encode(packed, index)
+                    for packet in packets:
+                        if packet.frame_index != written:
+                            raise RuntimeError("NVENC returned a missing or reordered frame")
+                        handle.write(packet.data)
+                        written += 1
+                for packet in encoder.finish():
                     if packet.frame_index != written:
                         raise RuntimeError("NVENC returned a missing or reordered frame")
                     handle.write(packet.data)
                     written += 1
-            for packet in encoder.finish():
-                if packet.frame_index != written:
-                    raise RuntimeError("NVENC returned a missing or reordered frame")
-                handle.write(packet.data)
-                written += 1
+        finally:
+            if hyperframes_capture is not None:
+                hyperframes_capture.close()
         if written != plan.frames:
             raise RuntimeError(f"NVENC returned {written} frames for a {plan.frames}-frame timeline")
         with profiler.stage("audio_mix_and_mux" if plan.sounds else "mux"):
@@ -1012,6 +1030,8 @@ def render_project(project, output, log=lambda message: print(message, file=sys.
         with profiler.stage("output_verification"):
             verify(result, plan.frames, bool(plan.sounds))
         os.link(result, output)
+        if hyperframes_report is not None:
+            write_inline_receipt(Path(project), output, hyperframes_report)
     if profiler.enabled:
         log("CUDA stage diagnostics: " + json.dumps(profiler.summary(), sort_keys=True))
     return {"frames": plan.frames, "seconds": plan.frames/FPS,

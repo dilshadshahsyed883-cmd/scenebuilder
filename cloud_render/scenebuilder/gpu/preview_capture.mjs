@@ -2,95 +2,164 @@ import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 
 const entrypoint = process.env.HYPERFRAMES_ENTRYPOINT;
-if (!entrypoint) throw new Error("HYPERFRAMES_ENTRYPOINT is required to resolve puppeteer-core");
+if (!entrypoint) throw new Error("HYPERFRAMES_ENTRYPOINT is required");
 const require = createRequire(entrypoint);
 const puppeteer = require("puppeteer-core");
 const browserPath = process.env.HYPERFRAMES_BROWSER_PATH;
 const previewUrl = process.env.HYPERFRAMES_PREVIEW_URL;
-if (!browserPath || !previewUrl) throw new Error("Browser path and preview URL are required");
-
+const userDataDir = process.env.HYPERFRAMES_USER_DATA_DIR;
+if (!browserPath || !previewUrl || !userDataDir) throw new Error("Browser path, preview URL and isolated profile are required");
+const maxPages = Math.max(1, Math.min(4, Number(process.env.HYPERFRAMES_MAX_PAGES) || 4));
+const softwareRenderer = /swiftshader|llvmpipe|softpipe|software rasterizer/i;
+const enabled = value => typeof value === "string" && value.startsWith("enabled");
 let browser;
-let browserSession;
-const waitForComposition = async (page) => {
-  await page.waitForFunction(() => {
-    const frame = document.getElementById("scene-builder-hyperframes-frame");
-    return !!(frame && frame.contentWindow && frame.contentDocument && frame.contentDocument.readyState === "complete");
-  }, { timeout: 45000 });
+const pages = new Map();
+const origin = new URL(previewUrl).origin;
+
+const closePages = async () => {
+  for (const page of pages.values()) await page.close().catch(() => {});
+  pages.clear();
 };
+const waitForComposition = async page => page.waitForFunction(() => {
+  const frame = document.getElementById("scene-builder-hyperframes-frame");
+  return !!(frame && frame.contentWindow && frame.contentDocument && frame.contentDocument.readyState === "complete");
+}, { timeout: 45000 });
+const pageRenderer = async page => page.evaluate(() => {
+  const canvas = document.createElement("canvas");
+  const gl = canvas.getContext("webgl2") || canvas.getContext("webgl");
+  if (!gl) return { renderer: "", vendor: "" };
+  const extension = gl.getExtension("WEBGL_debug_renderer_info");
+  return {
+    renderer: extension ? gl.getParameter(extension.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
+    vendor: extension ? gl.getParameter(extension.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR)
+  };
+});
+
+const getPage = async compositionId => {
+  if (pages.has(compositionId)) {
+    const page = pages.get(compositionId);
+    pages.delete(compositionId);
+    pages.set(compositionId, page);
+    return page;
+  }
+  if (pages.size >= maxPages) {
+    const oldest = pages.keys().next().value;
+    const evicted = pages.get(oldest);
+    pages.delete(oldest);
+    await evicted.close().catch(() => {});
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setViewport({ width: 1920, height: 1080, deviceScaleFactor: 1 });
+    await page.setRequestInterception(true);
+    page.on("request", request => {
+      let url;
+      try { url = new URL(request.url()); }
+      catch { request.abort().catch(() => {}); return; }
+      if (url.origin === origin || ["data:", "blob:", "about:"].includes(url.protocol)) request.continue().catch(() => {});
+      else request.abort().catch(() => {});
+    });
+    await page.goto(previewUrl + "?compositionId=" + encodeURIComponent(compositionId), {
+      waitUntil: "domcontentloaded", timeout: 45000
+    });
+    await waitForComposition(page);
+    const renderer = await pageRenderer(page);
+    if (!renderer.renderer || softwareRenderer.test(renderer.renderer) || !/nvidia/i.test(renderer.renderer + renderer.vendor)) {
+      throw new Error("Composition page is not using NVIDIA hardware WebGL: " + (renderer.renderer || "unknown"));
+    }
+    page.__sceneBuilderGpu = renderer;
+    pages.set(compositionId, page);
+    return page;
+  } catch (error) {
+    await page.close().catch(() => {});
+    throw error;
+  }
+};
+
 try {
   browser = await puppeteer.launch({
-    executablePath: browserPath,
-    headless: true,
-    defaultViewport: { width: 1280, height: 720, deviceScaleFactor: 1 },
+    executablePath: browserPath, headless: true, userDataDir,
+    defaultViewport: { width: 1920, height: 1080, deviceScaleFactor: 1 },
     args: [
-      "--disable-dev-shm-usage",
-      "--disable-background-timer-throttling",
-      "--disable-renderer-backgrounding",
-      "--enable-gpu",
-      "--use-gl=angle",
-      "--use-angle=gl",
-      ...(process.platform === "linux" ? ["--no-sandbox"] : [])
+      "--disable-dev-shm-usage", "--disable-background-timer-throttling",
+      "--disable-renderer-backgrounding", "--disable-software-rasterizer",
+      "--disable-background-networking", "--disable-default-apps", "--disable-sync",
+      "--disable-extensions", "--no-first-run", "--no-default-browser-check",
+      "--enable-gpu", "--enable-gpu-rasterization", "--ignore-gpu-blocklist",
+      "--force-color-profile=srgb", "--use-gl=angle", "--use-angle=gl"
     ]
   });
-  browserSession = await browser.target().createCDPSession();
-  const systemInfo = await browserSession.send("SystemInfo.getInfo").catch(() => ({}));
+  const session = await browser.target().createCDPSession();
+  const systemInfo = await session.send("SystemInfo.getInfo");
   const gpu = systemInfo.gpu || {};
   const gpuRenderer = gpu.auxAttributes?.glRenderer
     || (gpu.devices || []).map(device => device.deviceString || "").filter(Boolean).join("; ");
   const gpuVendor = gpu.auxAttributes?.glVendor
     || (gpu.devices || []).map(device => device.vendorString || "").filter(Boolean).join("; ");
-  const softwareRenderer = /swiftshader|llvmpipe|softpipe|software rasterizer/i.test(gpuRenderer);
-  if (process.env.HYPERFRAMES_REQUIRE_GPU === "1" && (!gpuRenderer || softwareRenderer)) {
-    throw new Error(`Hardware browser GPU is required; detected renderer: ${gpuRenderer || "unknown"}`);
+  const features = gpu.featureStatus || {};
+  const gpuCompositing = enabled(features.gpu_compositing);
+  const webglEnabled = enabled(features.webgl) || enabled(features.webgl2);
+  if (!gpuRenderer || softwareRenderer.test(gpuRenderer) || !gpuCompositing || !webglEnabled
+      || !/nvidia/i.test(gpuRenderer + gpuVendor)) {
+    throw new Error("NVIDIA hardware GPU compositing/WebGL was not verified: " + gpuRenderer);
   }
-  if (process.env.HYPERFRAMES_REQUIRE_NVIDIA === "1" && !/nvidia/i.test(gpuRenderer + " " + gpuVendor)) {
-    throw new Error(`NVIDIA browser GPU is required; detected renderer: ${gpuRenderer || "unknown"}`);
-  }
-
-  const page = await browser.newPage();
-  await page.setViewport({ width: 1280, height: 720, deviceScaleFactor: 1 });
-  await page.goto(previewUrl, { waitUntil: "domcontentloaded", timeout: 45000 });
-  await waitForComposition(page);
-  process.stdout.write(JSON.stringify({ ready: true, gpuRenderer, gpuVendor }) + "\n");
+  process.stdout.write(JSON.stringify({ ready: true, gpuRenderer, gpuVendor, gpuFeatures: { gpuCompositing, webglEnabled } }) + "\n");
 
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of input) {
     let request;
-    try { request = JSON.parse(line); }
-    catch { continue; }
-    if (request.cmd === "stop") {
-      await browser.close();
-      process.stdout.write(JSON.stringify({ stopped: true }) + "\n");
-      process.exit(0);
-    }
-    if (request.cmd === "reload") {
-      try {
-        await page.reload({ waitUntil: "domcontentloaded", timeout: 45000 });
-        await waitForComposition(page);
-        process.stdout.write(JSON.stringify({ id: request.id, ok: true, reloaded: true }) + "\n");
-      } catch (error) {
-        process.stdout.write(JSON.stringify({ id: request.id, ok: false, error: String(error?.message || error) }) + "\n");
-      }
-      continue;
-    }
+    try { request = JSON.parse(line); } catch { continue; }
+    if (request.cmd === "stop") break;
     if (request.cmd !== "frame") continue;
     try {
-      const width = Math.max(2, Math.min(4096, Number(request.width) || 1280));
-      const height = Math.max(2, Math.min(4096, Number(request.height) || 720));
-      await page.setViewport({ width, height, deviceScaleFactor: 1 });
-      await page.evaluate(async ({ time, transform }) => {
-        if (typeof window.__sceneBuilderTransform === "function") window.__sceneBuilderTransform(transform || {});
-        if (typeof window.__sceneBuilderSeek !== "function") throw new Error("Preview seek bridge is unavailable");
-        await window.__sceneBuilderSeek(time);
-      }, { time: Number(request.time) || 0, transform: request.transform || {} });
-      const png = await page.screenshot({ type: "png", omitBackground: true });
-      process.stdout.write(JSON.stringify({ id: request.id, ok: true, png: png.toString("base64") }) + "\n");
+      const compositionId = String(request.compositionId || "");
+      const timeSeconds = Number(request.timeSeconds);
+      const frameIndex = Number(request.frameIndex);
+      const frameRate = Number(request.frameRate);
+      if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(compositionId)
+          || !Number.isFinite(timeSeconds) || timeSeconds < 0
+          || !Number.isSafeInteger(frameIndex) || frameIndex < 0
+          || frameRate !== 30 || Math.abs(timeSeconds * frameRate - frameIndex) > 1e-6
+          || request.width !== 1920 || request.height !== 1080) throw new Error("Invalid frame request");
+      const page = await getPage(compositionId);
+      const seek = await page.evaluate(async ({ time, transform, compositionId }) => {
+        if (typeof window.__sceneBuilderTransform !== "function" || typeof window.__sceneBuilderSeek !== "function") {
+          throw new Error("Scene Builder preview seek/transform bridge is unavailable");
+        }
+        window.__sceneBuilderTransform(transform || {});
+        return await window.__sceneBuilderSeek(time, compositionId);
+      }, { time: timeSeconds, transform: request.transform || {}, compositionId });
+      if (!seek || seek.compositionId !== compositionId || seek.timeSeconds !== timeSeconds) {
+        throw new Error("HyperFrames preview did not acknowledge the requested frame");
+      }
+      const png = await page.screenshot({ type: "png", omitBackground: true, optimizeForSpeed: true });
+      if (png.length > 64 * 1024 * 1024 || png.length < 26
+          || png.toString("hex", 0, 8) !== "89504e470d0a1a0a"
+          || png.toString("ascii", 12, 16) !== "IHDR") throw new Error("Frame is not a bounded PNG");
+      const width = png.readUInt32BE(16);
+      const height = png.readUInt32BE(20);
+      const bitDepth = png[24];
+      const colorType = png[25];
+      if (width !== 1920 || height !== 1080 || bitDepth !== 8 || colorType !== 6) {
+        throw new Error("Browser screenshot must be 1920x1080 RGBA8 with alpha");
+      }
+      const renderer = page.__sceneBuilderGpu || {};
+      process.stdout.write(JSON.stringify({
+        id: request.id, ok: true, compositionId, frameIndex, frameRate, timeSeconds,
+        width, height, format: "png", bitDepth, colorType, alphaMode: "straight",
+        colorSpace: "srgb", transferMode: "png-host-staging",
+        gpuRenderer, gpuVendor, webglRenderer: renderer.renderer || "",
+        webglVendor: renderer.vendor || "", png: png.toString("base64")
+      }) + "\n");
     } catch (error) {
-      process.stdout.write(JSON.stringify({ id: request.id, ok: false, error: String(error?.message || error) }) + "\n");
+      process.stdout.write(JSON.stringify({ id: request.id, ok: false, error: String(error?.message || error).slice(0, 1500) }) + "\n");
     }
   }
+  await closePages();
+  if (browser) await browser.close().catch(() => {});
 } catch (error) {
   process.stdout.write(JSON.stringify({ ready: false, error: String(error?.stack || error) }) + "\n");
+  await closePages();
   if (browser) await browser.close().catch(() => {});
-  process.exit(1);
+  process.exitCode = 1;
 }
