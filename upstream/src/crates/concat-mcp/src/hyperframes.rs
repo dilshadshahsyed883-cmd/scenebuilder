@@ -1481,6 +1481,8 @@ fn compose(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     let view = project_view(backend, path)?;
     let root = canonical_project(path)?;
     let workspace = ensure_workspace(&root, &view)?;
+    let project = project_object(&view)?;
+    let timeline = active_timeline(project)?;
     let (width,height) = project_dimensions(&view);
     let compositions = checked_workspace_dir("compositions",&workspace)?;
     let file = compositions.join(format!("{composition_id}.html"));
@@ -1499,6 +1501,10 @@ fn compose(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     }
     let relative = format!("compositions/{composition_id}.html");
     mount_composition(&workspace,composition_id,&relative,start,duration,track_index,width,height,None)?;
+    let binding = record_composition_binding(
+        &workspace, timeline, composition_id, &relative, track_index,
+        duration, start, args.get("timelineBinding"), replace_existing
+    )?;
     Ok(json!({
         "ok":true,
         "compositionId":composition_id,
@@ -1507,6 +1513,8 @@ fn compose(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
         "start":start,
         "duration":duration,
         "trackIndex":track_index,
+        "timelineBinding":binding,
+        "bindingManifest":"scene-builder-bindings.json",
         "resolution":{"width":width,"height":height},
         "workspace":workspace.to_string_lossy()
     }))
