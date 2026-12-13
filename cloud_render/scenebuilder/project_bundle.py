@@ -225,11 +225,11 @@ def _css_references(source: str) -> list[str]:
 def _js_references(source: str) -> list[str]:
     dynamic_patterns = (
         r"\bimport\s*\(\s*(?!['\"])",
-        r"\bfetch\s*\(\s*(?!['\"])",
+        r"\bfetch\s*\(\s*(?!['\"]|new\s+URL\s*\()",
         r"\bnew\s+URL\s*\(\s*(?!['\"])",
-        r"\bnew\s+(?:Audio|Worker|SharedWorker)\s*\(\s*(?!['\"\)])",
+        r"\bnew\s+(?:Audio|Worker|SharedWorker)\s*\(\s*(?!['\"]|new\s+URL\s*\(|\))",
         r"\.\s*(?:src|poster|srcset)\s*=\s*(?!['\"]|new\s+URL\s*\(|URL\.createObjectURL\s*\()",
-        r"\bsetAttribute(?:NS)?\s*\(\s*['\"](?:src|poster|href|xlink:href|srcset)['\"]\s*,\s*(?!['\"])",
+        r"\bsetAttribute(?:NS)?\s*\(\s*['\"](?:src|poster|href|xlink:href|srcset)['\"]\s*,\s*(?!['\"]|new\s+URL\s*\(|URL\.createObjectURL\s*\()",
     )
     if any(re.search(pattern, source) for pattern in dynamic_patterns):
         raise TransferError("HyperFrames source contains a dynamic dependency that cannot be packaged safely")
