@@ -40,10 +40,13 @@ HYPERFRAMES_EXCLUDED_DIRS = {
     "screenshots", "reports", "logs",
 }
 HYPERFRAMES_EXTENSIONS = {
-    ".html", ".htm", ".css", ".js", ".mjs", ".cjs", ".json", ".svg",
-    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif",
-    ".mp4", ".mov", ".webm", ".m4v", ".wav", ".mp3", ".ogg", ".flac",
-    ".ttf", ".otf", ".woff", ".woff2",
+    ".html", ".htm", ".css", ".js", ".mjs", ".cjs", ".json", ".webmanifest", ".xml", ".svg",
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".bmp", ".tif", ".tiff", ".heic", ".ico",
+    ".mp4", ".mov", ".webm", ".m4v", ".mkv", ".avi", ".mpg", ".mpeg", ".3gp",
+    ".wav", ".mp3", ".ogg", ".flac", ".m4a", ".aac",
+    ".ttf", ".otf", ".woff", ".woff2", ".eot",
+    ".wasm", ".bin", ".gltf", ".glb", ".obj", ".mtl", ".hdr", ".exr", ".ktx2", ".basis",
+    ".txt", ".csv", ".vtt", ".srt",
 }
 HYPERFRAMES_SECRET_SUFFIXES = {
     ".env", ".pem", ".key", ".p12", ".pfx", ".crt", ".log", ".tmp",
@@ -181,6 +184,12 @@ class _HyperFramesHTMLRefs(HTMLParser):
         for key in ("src", "poster", "xlink:href"):
             if values.get(key):
                 self.references.append(values[key])
+        # SVG resource links and HTML object data are fetched by the browser,
+        # but are not represented by the ordinary src attribute.
+        if tag in {"image", "use", "feimage"} and values.get("href"):
+            self.references.append(values["href"])
+        if tag == "object" and values.get("data"):
+            self.references.append(values["data"])
         if tag == "link" and values.get("href"):
             rel = set((values.get("rel") or "").lower().split())
             if rel.intersection({"stylesheet", "preload", "modulepreload", "icon", "manifest"}):
@@ -221,8 +230,43 @@ def _js_references(source: str) -> list[str]:
         r"\bfrom\s*['\"]([^'\"]+)['\"]",
         r"\bnew\s+URL\s*\(\s*['\"]([^'\"]+)['\"]",
         r"\bfetch\s*\(\s*['\"]([^'\"]+)['\"]",
+        r"\bnew\s+(?:Audio|Worker|SharedWorker)\s*\(\s*['\"]([^'\"]+)['\"]",
+        r"\.\s*(?:src|poster|srcset)\s*=\s*['\"]([^'\"]+)['\"]",
+        r"\bsetAttribute(?:NS)?\s*\(\s*['\"](?:src|poster|href|xlink:href|srcset)['\"]\s*,\s*['\"]([^'\"]+)['\"]",
     )
-    return [match for pattern in patterns for match in re.findall(pattern, source)]
+    references = [match for pattern in patterns for match in re.findall(pattern, source)]
+    # Also pick up CSS url() values embedded in JS template/style strings.
+    references.extend(_css_references(source))
+    return references
+
+
+def _json_references(source: str, current: str) -> list[str]:
+    try:
+        document = json.loads(source)
+    except (ValueError, TypeError):
+        raise TransferError(f"Referenced HyperFrames JSON dependency is invalid: {current}") from None
+
+    path_keys = {
+        "src", "href", "url", "path", "file", "asset", "assets", "poster",
+        "image", "images", "font", "fonts", "texture", "textures",
+        "model", "models", "video", "videos", "audio", "audios",
+        "script", "scripts", "stylesheet", "stylesheets", "module", "modules",
+        "wasm", "files",
+    }
+    references = []
+
+    def visit(value, key=None):
+        if isinstance(value, dict):
+            for child_key, child in value.items():
+                visit(child, child_key.lower() if isinstance(child_key, str) else None)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child, key)
+        elif isinstance(value, str) and key in path_keys:
+            references.append(value)
+
+    visit(document)
+    return references
 
 
 def _resolve_hyperframes_reference(current: str, reference: str, available: set[str]) -> str | None:
@@ -329,18 +373,23 @@ def _hyperframes_sources(root: Path):
         included.add(relative)
         source_path, _, _ = available_files[relative]
         suffix = source_path.suffix.lower()
-        if suffix not in {".html", ".htm", ".css", ".js", ".mjs", ".cjs"}:
+        if suffix not in {
+            ".html", ".htm", ".svg", ".xml", ".css", ".js", ".mjs", ".cjs",
+            ".json", ".webmanifest",
+        }:
             continue
         try:
             source_text = source_path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             raise TransferError(f"HyperFrames source is not readable UTF-8: {relative}") from None
-        if suffix in {".html", ".htm"}:
+        if suffix in {".html", ".htm", ".svg", ".xml"}:
             parser = _HyperFramesHTMLRefs(root_index=relative == "index.html", bound_sources=bound_sources)
             parser.feed(source_text)
             references = parser.references
         elif suffix == ".css":
             references = _css_references(source_text)
+        elif suffix in {".json", ".webmanifest"}:
+            references = _json_references(source_text, relative)
         else:
             references = _js_references(source_text)
         for reference in references:
@@ -358,7 +407,7 @@ def _hyperframes_sources(root: Path):
     metadata = {
         "version": 1,
         "workspace": "HyperFrames",
-        "dependency_closure": "static-local-v1",
+        "dependency_closure": "static-local-v2",
         "files": [
             {"path": member.removeprefix("hyperframes/"), "member": member,
              "sha256": digest, "size": size}
