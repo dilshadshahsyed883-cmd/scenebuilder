@@ -27,6 +27,16 @@ This is the Scene Builder integration summary of HyperFrames' motion-continuity 
 - Do not tween display, visibility or autoAlpha on a HyperFrames clip; animate a child element.
 - Use local assets and fonts. Keep source material and source attribution intact.
 
+## Transition timing
+
+The native transition model supports `linear`, `easeIn`, `easeOut`, `easeInOut`,
+`smoothstep` and `spring`. Linear remains the default for existing projects.
+The selected curve is evaluated from the frame index, with exact first/last frame
+endpoints and the same timing contract in desktop preview, export and CUDA rendering.
+
+Keep transition overlaps within both adjacent scene durations. A cut-relative overlay
+remains a separate layer and must not shorten either scene.
+
 ## Automated motion assertions
 
 Use the integrated `hyperframes_motion_assert` MCP operation after authoring the compositions and before `hyperframes_check`. It writes the project-level `index.motion.json` sidecar, which the official HyperFrames check discovers automatically and evaluates against the seeked browser timeline.

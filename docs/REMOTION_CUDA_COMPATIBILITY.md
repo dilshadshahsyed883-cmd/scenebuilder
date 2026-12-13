@@ -21,6 +21,28 @@ Existing equivalents include Blur Slide, Clock Wipe, Cross Zoom, Dissolve, Fade,
 Book Flip/Page Curl, Linear Blur, Push/Slide and Wipe. The transition engine retains
 the native half-open timing contract and explicit SFX mapping.
 
+### Transition timing
+
+The shared transition model now supports six deterministic timing curves:
+
+| Timing | Behavior |
+| --- | --- |
+| `linear` | Historical constant-speed progress; remains the default |
+| `easeIn` | Quadratic acceleration |
+| `easeOut` | Quadratic deceleration |
+| `easeInOut` | Symmetric quadratic ease |
+| `smoothstep` | Cubic smoothstep with zero endpoint velocity |
+| `spring` | Normalized critically damped response; bounded and monotonic |
+
+Timing is stored on the project transition, omitted from serialization when it is
+`linear`, and carried through normal and parent-owned transition records. The Rust
+frame planner applies the same curve for desktop preview and export; the Python CUDA
+worker uses the matching formula for clip and compound transitions. All curves preserve
+the existing frame-span convention and land exactly on both endpoints.
+
+Temporal shutter-angle motion blur and cut-relative overlay placement remain separate
+parity gaps; timing curves do not imply those features are implemented.
+
 ## 2. Clip effects
 
 The CUDA worker now admits and dispatches these eight native effect packages:
