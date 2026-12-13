@@ -309,6 +309,11 @@ fn stop_tree(child: &mut Child) {
 }
 
 fn stop_job(job: &Job, timed_out: bool) -> Result<(), ApiError> {
+    refresh(job)?;
+    {
+        let state = job.state.lock().map_err(|_| failed("PowerShell job state unavailable"))?;
+        if state.phase != "running" { return Ok(()); }
+    }
     let mut child = job.child.lock().map_err(|_| failed("PowerShell child process state unavailable"))?;
     if let Some(mut process) = child.take() {
         stop_tree(&mut process);
@@ -411,6 +416,15 @@ fn execute(args: Value) -> Result<Value, ApiError> {
     jobs().lock().map_err(|_| failed("PowerShell job registry unavailable"))?.insert(id.clone(), job.clone());
 
     if background {
+        let monitor = job.clone();
+        thread::spawn(move || {
+            loop {
+                let _ = refresh(&monitor);
+                let running = monitor.state.lock().map(|state| state.phase == "running").unwrap_or(false);
+                if !running { break; }
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
         return snapshot(&job).map(|mut result| {
             result["background"] = json!(true);
             result
