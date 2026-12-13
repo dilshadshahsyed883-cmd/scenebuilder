@@ -78,6 +78,8 @@ ChatGPT reads the narration and decides the visual treatment, layout, motion and
 
 MP4 is a flattened opaque full-frame scene. Include the desired footage in the composition. Transparent overlays use `format=mov, encoder=software`: ProRes 4444 preserves alpha and existing lower Scene Builder picture layers remain visible. Neither imported format becomes independently editable native text/shape layers; keep the editable source in the HyperFrames workspace.
 
+**Remote GPU worker constraint:** HyperFrames-bound GPU jobs currently fail closed before native rendering until the direct browser-GPU → RGBA frame transfer → CUDA composition → single NVENC final encode path is implemented and verified. The worker does not use software ProRes intermediates or a second FFmpeg composite/encode as a fallback. The explicit local transparent-MOV workflow above is separate from remote GPU export.
+
 Output is checked with FFprobe before import. MOV must carry an alpha-capable pixel format. HDR MP4 must be BT.2020 10-bit HEVC with a transfer matching the active timeline (HLG/arib-std-b67 or PQ/smpte2084). The CLI uses --hdr on HDR timelines and --sdr on SDR timelines. Correctly tagged matching HDR sources are required for PQ; forced HDR with only SDR sources may produce HLG and is rejected on PQ timelines. No retagging or silent tone mapping is used. Alpha plus HDR is not supported by upstream HyperFrames and is rejected before rendering.
 
 ### Background rendering and cut overlays
