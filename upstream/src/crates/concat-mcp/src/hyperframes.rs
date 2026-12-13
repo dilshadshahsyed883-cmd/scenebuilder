@@ -86,7 +86,16 @@ pub fn schema(name: &str) -> Value {
         "hyperframes_doctor" => json!({
             "type":"object","properties":{},"additionalProperties":false
         }),
-        "hyperframes_project" | "hyperframes_check" => json!({
+        "hyperframes_project" => json!({
+            "type":"object",
+            "properties":{
+                "path":path,
+                "transparentOverlay":{"type":"boolean","default":true}
+            },
+            "required":["path"],
+            "additionalProperties":false
+        }),
+        "hyperframes_check" => json!({
             "type":"object",
             "properties":{"path":path},
             "required":["path"],
@@ -1021,12 +1030,19 @@ fn transparent_root_style(source: &str) -> String {
     }
 }
 
-fn prepare_fresh_overlay_workspace(workspace: &Path) -> Result<(), ApiError> {
+fn prepare_fresh_workspace(workspace: &Path, transparent_overlay: bool) -> Result<(), ApiError> {
     let index = checked_workspace_file("index.html", workspace)?;
     let source = fs::read_to_string(&index)
         .map_err(|error| failed(format!("Could not read fresh HyperFrames index.html: {error}")))?;
+    // Remove only the known generated starter title. This function is called
+    // exclusively after a successful fresh init; reopening an existing
+    // workspace never rewrites authored HTML.
     let without_title = remove_starter_title(&source);
-    let prepared = transparent_root_style(&without_title);
+    let prepared = if transparent_overlay {
+        transparent_root_style(&without_title)
+    } else {
+        without_title
+    };
     if prepared != source {
         write_atomic(&index, &prepared)?;
     }
@@ -1083,6 +1099,10 @@ fn workspace_path(project_root: &Path) -> Result<PathBuf, ApiError> {
 }
 
 fn ensure_workspace(project_root: &Path, view: &Value) -> Result<PathBuf, ApiError> {
+    ensure_workspace_mode(project_root, view, true).map(|(workspace, _)| workspace)
+}
+
+fn ensure_workspace_mode(project_root: &Path, view: &Value, transparent_overlay: bool) -> Result<(PathBuf, bool), ApiError> {
     let workspace = workspace_path(project_root)?;
     if !workspace.exists() {
         match fs::create_dir(&workspace) {
@@ -1100,7 +1120,7 @@ fn ensure_workspace(project_root: &Path, view: &Value) -> Result<PathBuf, ApiErr
     let index = workspace.join("index.html");
     if index.is_file() {
         sync_root_settings(&workspace,view)?;
-        return Ok(workspace);
+        return Ok((workspace, false));
     }
     if workspace.exists() {
         let empty = fs::read_dir(&workspace)
@@ -1131,10 +1151,10 @@ fn ensure_workspace(project_root: &Path, view: &Value) -> Result<PathBuf, ApiErr
             workspace.display()
         )));
     }
-    prepare_fresh_overlay_workspace(&workspace)?;
+    prepare_fresh_workspace(&workspace, transparent_overlay)?;
     let workspace = workspace_path(project_root)?;
     sync_root_settings(&workspace,view)?;
-    Ok(workspace)
+    Ok((workspace, true))
 }
 
 fn require_revision(view: &Value, expected: &str) -> Result<(), ApiError> {
@@ -1153,7 +1173,8 @@ fn project(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     let view = project_view(backend, path)?;
     let project = project_object(&view)?;
     let root = canonical_project(path)?;
-    let workspace = ensure_workspace(&root, &view)?;
+    let transparent_overlay = args.get("transparentOverlay").and_then(Value::as_bool).unwrap_or(true);
+    let (workspace, initialized) = ensure_workspace_mode(&root, &view, transparent_overlay)?;
     let (width, height) = project_dimensions(&view);
     let timeline = active_timeline(project)?;
     let duration = timeline
@@ -1176,6 +1197,12 @@ fn project(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
         "frameRate":project_fps(&view),
         "colorSpace":project_color_space(&view),
         "timelineDuration":duration,
+        "workspaceInitialized":initialized,
+        "workspaceMode":if initialized {
+            if transparent_overlay { "transparent-overlay" } else { "scene" }
+        } else {
+            "existing-preserved"
+        },
         "revision":production::revision(project),
         "mcp":"existing Scene Builder MCP",
         "separateMcpServer":false,
