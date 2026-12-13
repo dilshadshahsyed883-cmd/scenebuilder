@@ -88,7 +88,11 @@ fn refused(message:&str)->String {message.into()}
         !m.file_type().is_symlink() && m.file_attributes() & (REPARSE|OFFLINE)==0 && (m.is_dir()||m.is_file())
     }
     pub fn io_error(e: std::io::Error) -> String {
-    format!("Filesystem operation failed (Windows error {:?}): {}", e.raw_os_error(), e)
+    match e.raw_os_error() {
+        Some(32) => "Windows sharing violation (error 32): another open handle does not allow the access required by this operation. Close the application or preview using the file or folder, then retry.".to_owned(),
+        Some(33) => "Windows lock violation (error 33): another process has a conflicting file lock. Close the application using the file, then retry.".to_owned(),
+        _ => format!("Filesystem operation failed (Windows error {:?}): {}", e.raw_os_error(), e),
+    }
 }
 
     // The handles remain held for the whole operation. Do not share write or
@@ -249,7 +253,19 @@ fn token()->String{
 // after authorization. The destination parent and its ancestors stay pinned.
 #[repr(C)]
 struct RenameInfo{replace:u32,root:*mut c_void,len:u32,name:[u16;1]}
-fn rename_handle(file:&File,destination_parent:&Pinned,destination:&Path,replace:bool)->Result<(),String>{
+#[derive(Clone, Copy)]
+enum RenamePurpose {
+    Publish,
+    Move,
+}
+
+fn rename_handle(
+    file:&File,
+    destination_parent:&Pinned,
+    destination:&Path,
+    replace:bool,
+    purpose:RenamePurpose,
+)->Result<(),String>{
     // Use the already-pinned destination directory as RootDirectory and pass
     // only the final component. This avoids resolving an absolute destination
     // path again inside the kernel and keeps rename/create bound to the
@@ -262,8 +278,9 @@ fn rename_handle(file:&File,destination_parent:&Pinned,destination:&Path,replace
     if name.len()<=1 || name.len()>2048 || name.iter().take(name.len()-1).any(|unit|*unit==0) {
         return Err(refused("Destination filename is invalid or too long"));
     }
-    // FILE_RENAME_INFO requires a terminated UTF-16 name in its buffer;
-    // FileNameLength excludes the terminator. Include it in the API size.
+    // FILE_RENAME_INFO carries the authorized destination directory handle.
+    // Retry only transient sharing/lock violations; never switch to a
+    // path-based rename, overwrite, or weaker authorization path.
     let off=std::mem::offset_of!(RenameInfo,name);
     let bytes=(off+name.len()*std::mem::size_of::<u16>()).max(std::mem::size_of::<RenameInfo>());
     let mut storage=vec![0usize;bytes.div_ceil(std::mem::size_of::<usize>())];
@@ -273,17 +290,38 @@ fn rename_handle(file:&File,destination_parent:&Pinned,destination:&Path,replace
         (*info).root=destination_parent.file().as_raw_handle();
         (*info).len=((name.len()-1)*std::mem::size_of::<u16>()) as u32;
         std::ptr::copy_nonoverlapping(name.as_ptr(),std::ptr::addr_of_mut!((*info).name).cast::<u16>(),name.len());
-        if SetFileInformationByHandle(file.as_raw_handle(),3,info.cast(),bytes as u32)==0{
-            let error=std::io::Error::last_os_error();
-            let detail=if error.raw_os_error()==Some(32) {
-                "The file is open without delete-sharing by another process. Close the application or preview holding it, then retry.".to_owned()
-            } else {
-                io_error(error)
-            };
-            return Err(format!("SetFileInformationByHandle(FileRenameInfo): {detail}"));
-        }
     }
-    Ok(())
+
+    // File watchers and preview processes can briefly hold a file while
+    // processing a change notification. Give those transient handles a
+    // short bounded window to close, then fail with a stage-specific reason.
+    const RETRY_DELAYS_MS:[u64;3]=[50,125,300];
+    for attempt in 0..=RETRY_DELAYS_MS.len() {
+        let renamed=unsafe {
+            SetFileInformationByHandle(file.as_raw_handle(),3,info.cast(),bytes as u32)
+        };
+        if renamed!=0 {
+            return Ok(());
+        }
+        let error=std::io::Error::last_os_error();
+        let code=error.raw_os_error();
+        if matches!(code,Some(32)|Some(33)) && attempt<RETRY_DELAYS_MS.len() {
+            std::thread::sleep(std::time::Duration::from_millis(RETRY_DELAYS_MS[attempt]));
+            continue;
+        }
+
+        let detail=match (purpose,code) {
+            (RenamePurpose::Publish,Some(32)) =>
+                format!("Windows sharing violation (error 32) persisted while publishing the new file {}. This operation owns the single temporary-file handle; a competing handle or filesystem filter is blocking the rename. The destination was not overwritten. Release the file watcher/preview lock and retry.",destination.display()),
+            (RenamePurpose::Move,Some(32)) =>
+                format!("Windows sharing violation (error 32) persisted while moving the source to {}. This operation holds one DELETE-capable source handle and releases its ancestor handles before rename; another open handle or filesystem filter is blocking the move. Close the application or preview holding the source and retry.",destination.display()),
+            (_,Some(33)) =>
+                format!("Windows lock violation (error 33) persisted while publishing or moving {}. Release the conflicting file lock and retry.",destination.display()),
+            _ => io_error(error),
+        };
+        return Err(format!("SetFileInformationByHandle(FileRenameInfo): {detail}"));
+    }
+    Err("SetFileInformationByHandle(FileRenameInfo) failed after bounded sharing-violation retries".to_owned())
 }
 struct Temp{file:File,committed:bool}
 impl Drop for Temp{
@@ -320,7 +358,7 @@ fn publish(parent:&Pinned,dest:&Path,source:&mut dyn Read,replace:bool,cancel:&A
     let digest=format!("{:x}",h.finalize());
     if hash(&temp.file,cancel)?!=digest{return Err(refused("Copy verification failed"));}
     if cancel.load(Ordering::Relaxed){return Err(refused("Filesystem operation cancelled"));}
-    rename_handle(&temp.file,parent,dest,replace)?;
+    rename_handle(&temp.file,parent,dest,replace,RenamePurpose::Publish)?;
     temp.committed=true;
     Ok((size,digest))
 }
@@ -369,7 +407,7 @@ pub fn move_file(root:&Path,src:&str,dst:&str)->Result<(),String>{
     // handles before opening the destination parent for mutation.
     let file=source.into_file();
     let dst_parent=parent(root,&dst)?;
-    rename_handle(&file,&dst_parent,&dst,false)
+    rename_handle(&file,&dst_parent,&dst,false,RenamePurpose::Move)
 }
 pub fn trash(root:&Path,src:&str)->Result<PathBuf,String>{
     let source=scoped_path(root,src)?;
