@@ -602,6 +602,7 @@ def restore(archive: Path, destination: Path) -> dict:
                 members[member] = (digest, item["size"])
             hyperframes = control.get("hyperframes")
             hyperframes_members = {}
+            hyperframes_links = {}
             if hyperframes is not None:
                 if (not isinstance(hyperframes, dict) or hyperframes.get("version") != 1
                         or hyperframes.get("workspace") != "HyperFrames"):
@@ -629,7 +630,30 @@ def restore(archive: Path, destination: Path) -> dict:
                     if total_hyperframes > MAX_HYPERFRAMES_BYTES:
                         raise TransferError("HyperFrames source package exceeds 100 GiB")
                     hyperframes_members[member] = (relative, digest, size)
-                if "hyperframes/index.html" not in hyperframes_members:
+                hyperframes_relative_paths = {
+                    relative for relative, _, _ in hyperframes_members.values()
+                }
+                linked_files = hyperframes.get("linked_files", [])
+                if not isinstance(linked_files, list) or len(linked_files) > MAX_HYPERFRAMES_FILES:
+                    raise TransferError("Invalid HyperFrames linked media reference list")
+                for item in linked_files:
+                    if not isinstance(item, dict):
+                        raise TransferError("Invalid HyperFrames linked media reference")
+                    relative = _safe_workspace_relative(item.get("path"))
+                    member = item.get("member")
+                    digest = item.get("sha256")
+                    size = item.get("size")
+                    if (relative in hyperframes_relative_paths or member not in members
+                            or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)
+                            or type(size) is not int or size < 0
+                            or members[member] != (digest, size)):
+                        raise TransferError("HyperFrames linked asset does not match a verified media member")
+                    hyperframes_relative_paths.add(relative)
+                    total_hyperframes += size
+                    if total_hyperframes > MAX_HYPERFRAMES_BYTES:
+                        raise TransferError("HyperFrames source package exceeds 100 GiB")
+                    hyperframes_links[relative] = (member, digest, size)
+                if "index.html" not in hyperframes_relative_paths:
                     raise TransferError("HyperFrames package is missing index.html")
             original_entry = "project/" + project_name
             if set(names) != {"bundle.json", original_entry, *members, *hyperframes_members}:
@@ -685,10 +709,25 @@ def restore(archive: Path, destination: Path) -> dict:
                     shutil.copyfileobj(reader, writer)
                 if target.stat().st_size != size or sha256(target) != digest:
                     raise TransferError("HyperFrames source checksum mismatch")
+            for relative, (media_member, digest, size) in hyperframes_links.items():
+                source = staging / media_member
+                target = staging / "HyperFrames" / PurePosixPath(relative)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists() or target.is_symlink():
+                    raise TransferError("HyperFrames linked asset target already exists")
+                try:
+                    os.link(source, target)
+                except OSError:
+                    shutil.copyfile(source, target)
+                if target.is_symlink() or target.stat().st_size != size or sha256(target) != digest:
+                    raise TransferError("HyperFrames linked media checksum mismatch")
             hyperframes_bindings = []
-            if hyperframes_members:
+            if hyperframes_members or hyperframes_links:
+                available_hyperframes = {
+                    relative for relative, _, _ in hyperframes_members.values()
+                } | set(hyperframes_links)
                 hyperframes_bindings = _validate_hyperframes_bindings(
-                    staging / "HyperFrames", {relative for relative, _, _ in hyperframes_members.values()}
+                    staging / "HyperFrames", available_hyperframes
                 )
                 if len(hyperframes_bindings) != binding_count:
                     raise TransferError("HyperFrames binding count differs from its verified manifest")
@@ -697,8 +736,9 @@ def restore(archive: Path, destination: Path) -> dict:
         staging.rename(destination)
         return {
             "files": len(members), "references": len(refs),
-            "hyperframes_files": len(hyperframes_members),
-            "hyperframes_bindings": len(hyperframes_bindings) if hyperframes_members else 0,
+            "hyperframes_files": len(hyperframes_members) + len(hyperframes_links),
+            "hyperframes_linked_files": len(hyperframes_links),
+            "hyperframes_bindings": len(hyperframes_bindings) if (hyperframes_members or hyperframes_links) else 0,
             "project": str(destination / project_name),
         }
     finally:
