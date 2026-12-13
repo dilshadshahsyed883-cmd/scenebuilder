@@ -81,6 +81,9 @@ def main():
         )
         for key in ("CONCAT_API_ADDRESS", "CONCAT_API_TOKEN", "CONCAT_MCP_MODE"):
             env.pop(key, None)
+        powershell_project = Path(root) / "PowerShellSmoke"
+        powershell_project.mkdir()
+        (powershell_project / "concat.json").write_text("{}", encoding="utf-8")
         result = run(exe, ["--mcp", "headless"], env, [
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
                 "protocolVersion": "2025-06-18", "capabilities": {},
@@ -103,6 +106,11 @@ def main():
             {"jsonrpc": "2.0", "id": 9, "method": "tools/list",
              "params": {"_meta": {"scenebuilder.toolsPageBytes": 16384}}},
             {"jsonrpc": "2.0", "id": 10, "method": "tools/list", "params": {"cursor": "invalid"}},
+            {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {
+                "name": "powershell_execute", "arguments": {
+                    "path": str(powershell_project),
+                    "script": "Write-Output 'SCENEBUILDER_POWERSHELL_SMOKE_OK'",
+                    "confirm": True, "timeoutSeconds": 10}}},
         ])
         assert result.returncode == 0, result.stderr
         replies = {item["id"]: item for item in map(json.loads, result.stdout.splitlines())
@@ -115,7 +123,8 @@ def main():
                 "batch_edit", "bulk_animation", "bulk_transition", "bulk_effects",
                 "bulk_canvas", "bulk_adjustment", "caption_configure",
                 "c_builder_plan", "c_builder_status", "c_builder_execute", "c_builder_cancel",
-                "project_home_list", "project_home_open", "project_home_create"} <= names, names
+                "project_home_list", "project_home_open", "project_home_create",
+                "powershell_execute", "powershell_status", "powershell_stop"} <= names, names
         listed = replies[2]["result"]["tools"]
         assert len(listed) == len(names), "Duplicate tool names"
         assert "nextCursor" not in replies[2]["result"], "Legacy discovery must remain complete"
@@ -167,12 +176,22 @@ def main():
             schema = tools[name]["inputSchema"]
             assert "confirm" in schema["required"], schema
             assert schema["properties"]["confirm"]["enum"] == [True], schema
+        powershell_schema = tools["powershell_execute"]["inputSchema"]
+        assert {"path", "script", "confirm"} <= set(powershell_schema["required"])
+        assert powershell_schema["properties"]["confirm"]["const"] is True
+        assert powershell_schema["properties"]["timeoutSeconds"]["maximum"] <= 300
+        for name in ("powershell_status", "powershell_stop"):
+            assert {"path", "jobId"} <= set(tools[name]["inputSchema"]["required"])
         assert tools["project_home_list"]["inputSchema"]["properties"]["limit"]["maximum"] == 100
         for request_id in (4, 5, 6, 7, 8):
             reply = replies[request_id]
             assert "error" in reply or reply.get("result", {}).get("isError") is True, reply
         assert not (Path(root) / "ForbiddenHomeSmoke").exists(), "Headless Home creation mutated disk"
         assert replies[3]["result"]["structuredContent"]["mcp"]["mode"] == "headless", replies[3]
+        powershell = replies[11]["result"]["structuredContent"]
+        assert powershell["phase"] == "completed" and powershell["exitCode"] == 0, powershell
+        assert "SCENEBUILDER_POWERSHELL_SMOKE_OK" in powershell["stdout"], powershell
+        assert powershell["background"] is False, powershell
         # Explicit live mode must fail closed without a running opted-in GUI,
         # not silently run a headless engine or claim a project lock.
         denied = run(exe, ["--mcp", "live"], env, [])
