@@ -11,7 +11,8 @@ use concat_api::{ApiError, ErrorCode, Request};
 use serde_json::{json, Value};
 use std::{
     env,
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
+    io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
@@ -1237,6 +1238,32 @@ fn track_is_editable(track_id: &str, editable_ids: Option<&Vec<String>>) -> bool
     editable_ids.map(|ids|ids.iter().any(|candidate|candidate==track_id)).unwrap_or(true)
 }
 
+fn topmost_visible_editable_track<'a>(
+    tracks: &'a [Value],
+    editable_ids: Option<&Vec<String>>,
+) -> Option<&'a str> {
+    let track = tracks.iter().rev()
+        .find(|track|track.get("visible").and_then(Value::as_bool).unwrap_or(true))?;
+    let id = track.get("id").and_then(Value::as_str)?;
+    track_is_editable(id,editable_ids).then_some(id)
+}
+
+fn track_obscured_by_above(
+    clips: &[Value],
+    tracks: &[Value],
+    track_id: &str,
+    start: f64,
+    duration: f64,
+) -> bool {
+    let Some(index) = tracks.iter().position(|track|track.get("id").and_then(Value::as_str)==Some(track_id)) else {
+        return true;
+    };
+    tracks.iter().skip(index+1)
+        .filter(|track|track.get("visible").and_then(Value::as_bool).unwrap_or(true))
+        .filter_map(|track|track.get("id").and_then(Value::as_str))
+        .any(|upper_id|track_has_overlap(clips,upper_id,start,duration))
+}
+
 fn cleanup_imported_media(path: &str, media_id: &str, backend: &mut dyn Backend) {
     if let Ok(command) = serde_json::from_value::<concat_project::Command>(json!({
         "op":"removeMedia",
@@ -1340,7 +1367,6 @@ fn render_import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiErr
     let editable_ids: Option<Vec<String>> = after_import.get("editableTrackIds")
         .and_then(Value::as_array)
         .map(|ids|ids.iter().filter_map(Value::as_str).map(str::to_owned).collect());
-    let is_visible = |track: &Value|track.get("visible").and_then(Value::as_bool).unwrap_or(true);
     let track_id: String;
     let mut created_track = false;
     let mut expected_revision_before_add = production::revision(project_for_track);
@@ -1352,16 +1378,17 @@ fn render_import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiErr
             cleanup_imported_media(path,&media_id,backend);
             return Err(invalid(format!("trackId {requested:?} is not a visible editable track in the active timeline")));
         }
-        if !allow_overlap && track_has_overlap(&clips,requested,start,duration) {
+        if !allow_overlap && (
+            track_has_overlap(&clips,requested,start,duration)
+                || track_obscured_by_above(&clips,&tracks,requested,start,duration)
+        ) {
             cleanup_imported_media(path,&media_id,backend);
-            return Err(refused(format!("Track {requested:?} already contains a clip during this render. Choose a free track or set allowOverlap=true to intentionally layer over it.")));
+            return Err(refused(format!("Track {requested:?} is occupied or obscured by a higher visible track during this render. Choose a clear top track or set allowOverlap=true to intentionally layer over it.")));
         }
         track_id = requested.to_owned();
     } else {
-        let candidate = tracks.iter().filter(|track|is_visible(track))
-            .filter_map(|track|track.get("id").and_then(Value::as_str))
-            .filter(|id|track_is_editable(id,editable_ids.as_ref()))
-            .find(|id|allow_overlap || !track_has_overlap(&clips,id,start,duration));
+        let candidate = topmost_visible_editable_track(&tracks,editable_ids.as_ref())
+            .filter(|id|allow_overlap || !track_has_overlap(&clips,id,start,duration));
         if let Some(candidate) = candidate {
             track_id = candidate.to_owned();
         } else {
@@ -1389,10 +1416,8 @@ fn render_import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiErr
             let new_editable: Option<Vec<String>> = after_track.get("editableTrackIds")
                 .and_then(Value::as_array)
                 .map(|ids|ids.iter().filter_map(Value::as_str).map(str::to_owned).collect());
-            let candidate = new_tracks.iter().filter(|track|is_visible(track))
-                .filter_map(|track|track.get("id").and_then(Value::as_str))
-                .filter(|id|track_is_editable(id,new_editable.as_ref()))
-                .find(|id|allow_overlap || !track_has_overlap(&new_clips,id,start,duration));
+            let candidate = topmost_visible_editable_track(&new_tracks,new_editable.as_ref())
+                .filter(|id|allow_overlap || !track_has_overlap(&new_clips,id,start,duration));
             let Some(candidate) = candidate else {
                 cleanup_imported_media(path,&media_id,backend);
                 return Err(failed("A new top track was created, but no visible editable track could accept the HyperFrames render"));
@@ -1477,7 +1502,13 @@ fn render_import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiErr
         cleanup_imported_media(path,&media_id,backend);
         return Err(error);
     }
-    let after_mute = project_view(backend,path)?;
+    let after_mute = match project_view(backend,path) {
+        Ok(view) => view,
+        Err(error) => {
+            cleanup_imported_media(path,&media_id,backend);
+            return Err(error);
+        }
+    };
     let muted = project_object(&after_mute)
         .and_then(active_timeline)
         .ok()
@@ -1603,9 +1634,23 @@ fn checked_input_file(input: &str, project_root: &Path, workspace: &Path) -> Res
 }
 
 fn checked_workspace_dir(relative: &str, workspace: &Path) -> Result<PathBuf, ApiError> {
+    if relative.is_empty() || relative == "." || relative == ".."
+        || relative.contains('/') || relative.contains('\\')
+    {
+        return Err(invalid("HyperFrames output directory must be a single safe child folder"));
+    }
     let candidate = workspace.join(relative);
-    fs::create_dir_all(&candidate)
-        .map_err(|error|failed(format!("Could not create HyperFrames folder {}: {error}",candidate.display())))?;
+    match fs::symlink_metadata(&candidate) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err(refused(format!("Refusing to use a non-directory or symbolic-link HyperFrames folder: {}",candidate.display())));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&candidate)
+                .map_err(|error|failed(format!("Could not create HyperFrames folder {}: {error}",candidate.display())))?;
+        }
+        Err(error) => return Err(failed(format!("Could not inspect HyperFrames folder {}: {error}",candidate.display()))),
+    }
     let canonical = fs::canonicalize(&candidate)
         .map_err(|error|failed(format!("Could not resolve HyperFrames folder {}: {error}",candidate.display())))?;
     if !canonical.is_dir() || !canonical.starts_with(workspace) {
@@ -2162,10 +2207,36 @@ mod tests {
     fn track_overlap_detection_uses_timeline_intervals() {
         let clips = vec![
             json!({"trackId":"T1","start":0.0,"duration":5.0}),
-            json!({"trackId":"T2","start":10.0,"duration":3.0})
+            json!({"trackId":"T2","start":2.0,"duration":3.0})
         ];
         assert!(track_has_overlap(&clips,"T1",4.0,2.0));
         assert!(!track_has_overlap(&clips,"T1",5.0,2.0));
-        assert!(!track_has_overlap(&clips,"T2",0.0,5.0));
+        assert!(track_has_overlap(&clips,"T2",2.0,1.0));
+    }
+
+    #[test]
+    fn default_render_track_is_the_topmost_visible_editable_track() {
+        let tracks = vec![
+            json!({"id":"T1","visible":true}),
+            json!({"id":"T2","visible":false}),
+            json!({"id":"T3","visible":true})
+        ];
+        assert_eq!(topmost_visible_editable_track(&tracks,None),Some("T3"));
+        let editable = vec!["T1".to_owned(),"T2".to_owned()];
+        assert_eq!(topmost_visible_editable_track(&tracks,Some(&editable)),None);
+    }
+
+    #[test]
+    fn occupied_upper_track_prevents_render_from_being_hidden() {
+        let tracks = vec![
+            json!({"id":"T1","visible":true}),
+            json!({"id":"T2","visible":true})
+        ];
+        let clips = vec![
+            json!({"trackId":"T2","start":2.0,"duration":3.0})
+        ];
+        assert!(track_obscured_by_above(&clips,&tracks,"T1",2.5,1.0));
+        assert!(!track_obscured_by_above(&clips,&tracks,"T1",5.0,1.0));
+        assert!(!track_obscured_by_above(&clips,&tracks,"T2",2.5,1.0));
     }
 }
