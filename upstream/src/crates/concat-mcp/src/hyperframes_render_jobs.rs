@@ -651,7 +651,14 @@ fn capture_frame(
     });
     writeln!(capture.stdin, "{request}").map_err(|error| failed(format!("Could not send preview seek: {error}")))?;
     capture.stdin.flush().map_err(|error| failed(format!("Could not flush preview seek: {error}")))?;
-    let deadline = Instant::now() + Duration::from_millis(1200);
+    // The first request includes the browser's page load and WebGL check;
+    // later seeks reuse that page and only need the short frame deadline.
+    let timeout = if capture.last_frame.is_none() {
+        Duration::from_secs(45)
+    } else {
+        Duration::from_secs(5)
+    };
+    let deadline = Instant::now() + timeout;
     let response = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
