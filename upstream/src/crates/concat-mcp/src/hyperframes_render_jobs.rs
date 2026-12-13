@@ -782,7 +782,7 @@ pub(super) fn preview_stop(args: Value) -> Result<Value, ApiError> {
 /// A session merely attached to an existing CLI preview remains user-owned.
 pub(super) fn preview_shutdown() {
     let capture_roots = captures().lock().map(|registry| {
-        registry.keys().map(PathBuf::from).collect::<Vec<_>>()
+        registry.keys().map(|key| PathBuf::from(key.as_str())).collect::<Vec<_>>()
     }).unwrap_or_default();
     for root in capture_roots { stop_capture(&root); }
     let sessions = match previews().lock() {

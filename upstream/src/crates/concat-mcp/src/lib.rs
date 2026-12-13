@@ -34,6 +34,16 @@ pub mod tools;
 
 pub use backend::{Backend, Headless, Mode, Window};
 
+/// Captures a time-synchronised HyperFrames HTML frame for the native monitor.
+pub fn hyperframes_preview_frame(
+    project_root: &str,
+    time: f64,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, concat_api::ApiError> {
+    hyperframes::preview_frame(project_root, time, width, height)
+}
+
 /// Called by the GUI after a project has been saved and released.
 pub fn project_closed(path: &str) {
     powershell::project_closed(path);
