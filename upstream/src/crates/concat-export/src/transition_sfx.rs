@@ -53,6 +53,14 @@ fn choice(id: &str, duration: f64) -> Option<(Sound, Motion)> {
         "concat.door-reveal" =>
             (if duration < 0.35 {"sfx.pack-whoosh-04"} else {"sfx.pack-transition-01"}, Sweep),
         "concat.clock-wipe" => ("sfx.pack-whoosh-06", Soft),
+        "concat.crosswarp" | "concat.linear-blur" => ("sfx.pack-whoosh-01", Sweep),
+        "concat.flip" | "concat.swap" => ("sfx.pack-whoosh-02", Sweep),
+        "concat.ripple" => ("sfx.pack-whoosh-06", Soft),
+        "concat.cube" => ("sfx.pack-whoosh-02", Sweep),
+        "concat.iris" => ("sfx.pack-whoosh-08", Soft),
+        "concat.film-burn" => ("sfx.pack-impact-04", Impact),
+        "concat.light-leak-transition" => ("sfx.pack-whoosh-03", Sweep),
+        "concat.zoom-blur-transition" => ("sfx.pack-whoosh-01", Sweep),
         "concat.wispy-wipe" | "concat.brush-stroke" | "concat.page-curl" |
         "concat.paper-unfold" | "concat.blur-dissolve" =>
             ("sfx.whoosh", Soft),
@@ -608,7 +616,9 @@ mod tests {
     fn mappings_use_real_sounds_and_leave_gentle_or_unknown_cuts_silent() {
         for id in ["zoom", "push", "wipe-left", "wipe-right", "concat.smooth-zoom",
                    "concat.shake-flash", "concat.matrix-scan", "concat.torn-paper",
-                   "concat.page-curl", "concat.fade-black", "concat.clock-wipe"] {
+                   "concat.page-curl", "concat.fade-black", "concat.clock-wipe",
+                   "concat.ripple", "concat.cube", "concat.iris", "concat.film-burn",
+                   "concat.light-leak-transition", "concat.zoom-blur-transition"] {
             for duration in [0.1, 0.3, 0.8, 1.2] {
                 let (sound, _) = choice(id, duration).expect("mapped transition");
                 let bytes = wave(sound);
@@ -693,6 +703,7 @@ mod tests {
             std::sync::Arc::new(Clip::blank("in", "T1", ModelClipKind::Image, "still", 2.0, 2.0)),
         ]);
         let transition = Transition {
+            timing: Default::default(),
             id: "zoom".into(),
             duration: 0.4,
             intensity: None,
@@ -736,6 +747,7 @@ mod tests {
             std::sync::Arc::new(right),
         ]);
         let transition = Transition {
+            timing: Default::default(),
             id: "zoom".into(),
             duration: 0.4,
             intensity: Some(0.7),
@@ -795,6 +807,7 @@ mod tests {
         };
         project.active_mut().clips.extend([Arc::new(outgoing), Arc::new(incoming)]);
         let transition = Transition {
+            timing: Default::default(),
             id: "zoom".into(),
             duration: 0.5,
             intensity: Some(0.7),

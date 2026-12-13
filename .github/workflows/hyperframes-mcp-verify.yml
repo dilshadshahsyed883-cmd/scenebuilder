@@ -1,0 +1,221 @@
+# Manual release verification is run on the hyperframes branch after explicit approval.
+name: HyperFrames MCP verification
+
+on:
+  push:
+    branches: [hyperframes]
+    paths:
+      - "upstream/src/crates/concat-mcp/**"
+      - "upstream/src/crates/concat/**"
+      - "tools/hyperframes/**"
+      - "tools/run_verified_tests.py"
+      - "upstream/src/crates/concat-api/**"
+      - "upstream/src/crates/concat-project/**"
+      - "upstream/src/crates/concat-host/**"
+      - "upstream/src/crates/concat-media/**"
+      - "upstream/src/crates/concat-export/**"
+      - "upstream/src/crates/concat-effects/**"
+      - "upstream/src/crates/concat-vision/**"
+      - "upstream/src/Cargo.toml"
+      - ".github/workflows/hyperframes-mcp-verify.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hyperframes-mcp-verify-${{ github.ref }}
+  # Keep the active Windows compile/test run alive while rapid follow-up commits queue.
+  cancel-in-progress: false
+
+jobs:
+  bridge:
+    name: Python bridge contract tests
+    runs-on: windows-2022
+    timeout-minutes: 20
+    outputs:
+      result: ${{ steps.bridge_test.outcome }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run HyperFrames Python bridge tests
+        id: bridge_test
+        continue-on-error: true
+        working-directory: tools/hyperframes
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- python -m unittest -v test_bridge.py
+
+  verify:
+    name: Windows compile and native regression tests
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      ORT_VERSION: "1.28.0"
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      CONCAT_GPU: "software"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Rust 1.93
+        uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        with:
+          toolchain: "1.93.0"
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install pinned LLVM and FFmpeg development runtime
+        working-directory: upstream
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bash = "$env:ProgramFiles/Git/bin/bash.exe"
+          & $bash scripts/ci/fetch.sh llvm-win64 llvm.exe
+          if ($LASTEXITCODE -ne 0) { throw "Pinned LLVM fetch failed" }
+          $installer = Start-Process -Wait -PassThru -FilePath .\llvm.exe -ArgumentList "/S", "/D=C:\llvm"
+          if ($installer.ExitCode -ne 0) { throw "Pinned LLVM installer exited with code $($installer.ExitCode)" }
+          if (-not (Test-Path "C:\llvm\bin\libclang.dll")) { throw "LLVM install missing libclang" }
+          "C:\llvm\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "LIBCLANG_PATH=C:\llvm\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+          & $bash scripts/ci/fetch.sh ffmpeg-win64 ffmpeg-win.zip
+          if ($LASTEXITCODE -ne 0) { throw "Pinned FFmpeg fetch failed" }
+          Expand-Archive ffmpeg-win.zip -DestinationPath ffdl
+          $dir=(Get-ChildItem ffdl -Directory | Select-Object -First 1).FullName
+          if (-not (Test-Path "$dir\bin")) { throw "FFmpeg development binary path missing" }
+          "FFMPEG_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$dir\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Install pinned ONNX Runtime
+        working-directory: upstream
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dir="$PWD/onnxruntime-win-x64-$env:ORT_VERSION"
+          & "$env:ProgramFiles/Git/bin/bash.exe" scripts/ci/fetch.sh onnxruntime-win-x64 onnxruntime.zip
+          if ($LASTEXITCODE -eq 0) {
+            Expand-Archive onnxruntime.zip -DestinationPath .
+          } else {
+            Write-Host "Pinned release ZIP unavailable; using the same-version SHA-256-pinned official Microsoft NuGet native SDK"
+            & "$env:ProgramFiles/Git/bin/bash.exe" scripts/ci/fetch.sh onnxruntime-nuget-1.28.0 onnxruntime.nupkg
+            if ($LASTEXITCODE -ne 0) { throw "Pinned ONNX NuGet download failed" }
+            python ../tools/prepare_ort_nuget.py onnxruntime.nupkg $dir
+            if ($LASTEXITCODE -ne 0) { throw "ONNX native SDK validation failed" }
+          }
+          if (-not (Test-Path "$dir/lib/onnxruntime.lib")) { throw "Missing ONNX import library" }
+          "ORT_LIB_LOCATION=$dir/lib" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ORT_PREFER_DYNAMIC_LINK=1" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ORT_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$dir/lib" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          workspaces: upstream/src
+          key: windows-hyperframes-mcp-v2
+          cache-on-failure: true
+          env-vars: CARGO CC CFLAGS CXX CMAKE RUST ORT
+
+      - name: Compile MCP production library
+        id: mcp_compile
+        continue-on-error: true
+        working-directory: upstream/src
+        run: cargo check --locked -p concat-mcp --lib --target x86_64-pc-windows-msvc
+
+      - name: Compile Scene Builder desktop app
+        id: desktop_compile
+        continue-on-error: true
+        working-directory: upstream/src
+        run: cargo check --locked -p concat --bin concat --target x86_64-pc-windows-msvc
+
+      - name: Validate built-in effect manifests, WGSL shaders, and fixtures
+        id: effect_tests
+        continue-on-error: true
+        working-directory: upstream/src
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-effects --target x86_64-pc-windows-msvc
+
+      - name: Verify transition SFX mappings and bundled WAV payloads
+        id: sfx_tests
+        continue-on-error: true
+        working-directory: upstream/src
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-export --lib --target x86_64-pc-windows-msvc transition_sfx::tests::mappings_use_real_sounds_and_leave_gentle_or_unknown_cuts_silent -- --exact
+
+      - name: Test shared transition timing and frame-span resolver
+        id: timing_tests
+        continue-on-error: true
+        working-directory: upstream/src
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-export --lib --target x86_64-pc-windows-msvc transition
+
+      - name: Test explicit, random and parent bulk transition paths
+        id: bulk_transition_tests
+        continue-on-error: true
+        working-directory: upstream/src
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc bulk_transition_path -- --nocapture
+
+      - name: Run MCP integration unit tests
+        id: mcp_tests
+        continue-on-error: true
+        working-directory: upstream/src
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-mcp --lib --target x86_64-pc-windows-msvc
+
+      - name: Summarize Windows verification groups
+        if: always()
+        shell: pwsh
+        env:
+          MCP_COMPILE: ${{ steps.mcp_compile.outcome }}
+          DESKTOP_COMPILE: ${{ steps.desktop_compile.outcome }}
+          EFFECT_TESTS: ${{ steps.effect_tests.outcome }}
+          SFX_TESTS: ${{ steps.sfx_tests.outcome }}
+          TIMING_TESTS: ${{ steps.timing_tests.outcome }}
+          BULK_TRANSITION_TESTS: ${{ steps.bulk_transition_tests.outcome }}
+          MCP_TESTS: ${{ steps.mcp_tests.outcome }}
+        run: |
+          $checks = [ordered]@{
+            "MCP production compile" = $env:MCP_COMPILE
+            "Desktop app compile" = $env:DESKTOP_COMPILE
+            "Effect/WGSL tests" = $env:EFFECT_TESTS
+            "Transition SFX tests" = $env:SFX_TESTS
+            "Transition timing tests" = $env:TIMING_TESTS
+            "Bulk transition path tests" = $env:BULK_TRANSITION_TESTS
+            "MCP integration tests" = $env:MCP_TESTS
+          }
+          $failed = @()
+          foreach ($entry in $checks.GetEnumerator()) {
+            Write-Host ("{0}: {1}" -f $entry.Key, $entry.Value)
+            if ($entry.Value -ne "success") { $failed += $entry.Key }
+          }
+          if ($failed.Count -gt 0) {
+            throw ("Verification groups failed or were skipped: " + ($failed -join ", "))
+          }
+
+  summary:
+    name: Aggregate parallel verification jobs
+    if: always()
+    needs: [bridge, verify]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report orchestrated result
+        env:
+          BRIDGE_JOB: ${{ needs.bridge.result }}
+          BRIDGE_TEST: ${{ needs.bridge.outputs.result }}
+          WINDOWS_JOB: ${{ needs.verify.result }}
+        run: |
+          printf 'Python bridge job: %s (test: %s)\n' "$BRIDGE_JOB" "$BRIDGE_TEST"
+          printf 'Windows native job: %s\n' "$WINDOWS_JOB"
+          if [ "$BRIDGE_JOB" != "success" ] || [ "$BRIDGE_TEST" != "success" ] || [ "$WINDOWS_JOB" != "success" ]; then
+            exit 1
+          fi

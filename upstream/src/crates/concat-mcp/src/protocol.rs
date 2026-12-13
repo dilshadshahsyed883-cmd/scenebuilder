@@ -143,6 +143,7 @@ pub fn serve(
     for incoming in queue {
         server.handle(incoming, backend.as_mut());
     }
+    crate::hyperframes::shutdown();
     backend.finish();
 }
 

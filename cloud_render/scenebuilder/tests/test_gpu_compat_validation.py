@@ -3,6 +3,7 @@ import http.client
 import importlib.util
 import json
 import tempfile
+import tomllib
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
@@ -12,6 +13,8 @@ from cloud_render.scenebuilder.gpu.worker import Handler, RenderWorker
 from cloud_render.scenebuilder.hybrid.captions import CaptionRenderer, _glyph_texture, _tile_region
 from cloud_render.scenebuilder.hybrid.contract import FrameRate
 from cloud_render.scenebuilder.hybrid.project import NativeColorEffect, load_project, validate_gpu_manifest
+from cloud_render.scenebuilder.hybrid.filters import CINEMATIC_EFFECT_PARAMS
+from cloud_render.scenebuilder.hybrid.transitions import NATIVE_PRESET_IDS
 
 
 def minimal_project():
@@ -118,6 +121,88 @@ class GpuManifestValidationTests(unittest.TestCase):
                     self.assertEqual(project.frames, 60)
                     self.assertTrue(any(clip.transition for lane in project.lanes
                                         for clip in lane))
+
+    def test_remotion_inspired_transition_packages_are_admitted_by_cuda_preflight(self):
+        packages = Path(__file__).parents[3] / "upstream/src/crates/concat-effects/packages"
+        profile = json.loads((Path(__file__).parents[1] / "hybrid/gpu_ui_capabilities.json").read_text())
+        params_by_id = {
+            "concat.cube": {},
+            "concat.iris": {"softness": 15},
+            "concat.film-burn": {"heat": 70},
+            "concat.light-leak-transition": {"warmth": 70},
+            "concat.zoom-blur-transition": {"strength": 70},
+        }
+        self.assertEqual(set(params_by_id), set(NATIVE_PRESET_IDS))
+        for ident, params in params_by_id.items():
+            with self.subTest(transition=ident):
+                self.assertIn(ident, profile["transitions"])
+                manifest_path = packages / ident / "effect.toml"
+                manifest = tomllib.loads(manifest_path.read_text())
+                self.assertEqual(manifest["effect"]["kind"], "transition")
+                document = minimal_project()
+                document["timelines"][0]["clips"].append({
+                    "id": "photo2", "kind": "image", "trackId": "video",
+                    "mediaId": "photo", "start": 1.0, "duration": 1.0,
+                    "transitionIn": {"id": ident, "duration": 0.5, "params": params},
+                })
+                validate_gpu_manifest(document)
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    (root / "concat.json").write_text(json.dumps(document))
+                    (root / "photo.jpg").write_bytes(b"dummy jpeg")
+                    project = load_project(root, lambda _: None)
+                    self.assertEqual(project.frames, 60)
+
+    def test_transition_timing_is_validated_by_gpu_preflight(self):
+        document = minimal_project()
+        document["timelines"][0]["clips"].append({
+            "id": "photo2", "kind": "image", "trackId": "video",
+            "mediaId": "photo", "start": 1.0, "duration": 1.0,
+            "transitionIn": {"id": "concat.cube", "duration": 0.5, "params": {},
+                             "timing": "easeInOut"},
+        })
+        validate_gpu_manifest(document)
+        document["timelines"][0]["clips"][1]["transitionIn"]["timing"] = {"not": "a string"}
+        with self.assertRaises(ValueError):
+            validate_gpu_manifest(document)
+
+    def test_remotion_cinematic_effect_packages_are_admitted_by_cuda_preflight(self):
+        packages = Path(__file__).parents[3] / "upstream/src/crates/concat-effects/packages"
+        profile = json.loads((Path(__file__).parents[1] / "hybrid/gpu_ui_capabilities.json").read_text())
+        for ident, (parameter, low, high, default) in CINEMATIC_EFFECT_PARAMS.items():
+            with self.subTest(effect=ident):
+                self.assertIn(ident, profile["video_effects"])
+                manifest = tomllib.loads((packages / ident / "effect.toml").read_text())
+                self.assertEqual(manifest["effect"]["id"], ident)
+                self.assertEqual(manifest["effect"]["kind"], "effect")
+                metadata = next(item for item in manifest["param"] if item["key"] == parameter)
+                self.assertEqual((metadata["min"], metadata["max"], metadata["default"]),
+                                 (low, high, default))
+                document = minimal_project()
+                document["timelines"][0]["clips"][0]["videoEffects"] = [
+                    {"id": ident, "params": {parameter: default}}]
+                validate_gpu_manifest(document)
+                project = load_fixture(document)
+                self.assertEqual(project.lanes[0][0].filters[0].id, ident)
+                self.assertEqual(project.lanes[0][0].filters[0].value, default)
+
+    def test_new_procedural_overlays_are_admitted_by_cuda_preflight(self):
+        packages = Path(__file__).parents[3] / "upstream/src/crates/concat-effects/packages"
+        profile = json.loads((Path(__file__).parents[1] / "hybrid/gpu_ui_capabilities.json").read_text())
+        for ident in (
+            "concat.particles-film-scratches", "concat.particles-lens-flare",
+            "concat.particles-smoke", "concat.particles-film-dirt",
+        ):
+            with self.subTest(overlay=ident):
+                self.assertIn(ident, profile["video_effects"])
+                manifest = tomllib.loads((packages / ident / "effect.toml").read_text())
+                self.assertEqual(manifest["effect"]["id"], ident)
+                self.assertEqual(manifest["effect"]["kind"], "effect")
+                document = minimal_project()
+                document["timelines"][0]["clips"][0]["videoEffects"] = [{"id": ident}]
+                validate_gpu_manifest(document)
+                project = load_fixture(document)
+                self.assertEqual(project.lanes[0][0].filters[0].id, ident)
 
     def test_native_in_out_and_sfx_use_existing_worker_contract(self):
         document = minimal_project()
@@ -628,10 +713,13 @@ class GpuManifestValidationTests(unittest.TestCase):
                                    / "gpu_ui_capabilities.json").read_text())
         from cloud_render.scenebuilder.hybrid.particles import PARTICLE_IDS
         from cloud_render.scenebuilder.hybrid.filters import CINEMATIC_LUT_IDS
-        self.assertEqual(set(capabilities["video_effects"]), {*CINEMATIC_LUT_IDS, "concat.exposure", "concat.contrast", "concat.saturation", "concat.adjust",
-                          "concat.gaussian-blur", "concat.motion-blur", "concat.animation-motion-blur",
-                          "concat.vignette", *PARTICLE_IDS})
-        for effect_id in ("concat.sharpen", "concat.unsupported-test-effect"):
+        self.assertEqual(set(capabilities["video_effects"]), {
+            *CINEMATIC_LUT_IDS, *CINEMATIC_EFFECT_PARAMS,
+            "concat.exposure", "concat.contrast", "concat.saturation", "concat.adjust",
+            "concat.gaussian-blur", "concat.motion-blur", "concat.animation-motion-blur",
+            *PARTICLE_IDS,
+        })
+        for effect_id in ("concat.fake-sharpen", "concat.unsupported-test-effect"):
             with self.subTest(effect=effect_id):
                 document = minimal_project()
                 document["timelines"][0]["clips"][0]["videoEffects"] = [{"id": effect_id}]

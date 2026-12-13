@@ -37,7 +37,18 @@
     "concat.lut-vintage-film",
     "concat.lut-soft-cinema",
     "concat.lut-cyberpunk",
-    "concat.vignette"
+    "concat.vignette",
+    "concat.film-grain",
+    "concat.chromatic-aberration",
+    "concat.fisheye",
+    "concat.pixelate",
+    "concat.halftone",
+    "concat.glow",
+    "concat.sharpen",
+    "concat.particles-film-scratches",
+    "concat.particles-lens-flare",
+    "concat.particles-smoke",
+    "concat.particles-film-dirt"
   ],
   "transitions": [
     "concat.fade-black",
@@ -75,7 +86,17 @@
     "concat.dip-to-color",
     "concat.smooth-zoom",
     "concat.motion-blur-slide",
-    "concat.blur-dissolve"
+    "concat.blur-dissolve",
+    "concat.cube",
+    "concat.iris",
+    "concat.film-burn",
+    "concat.light-leak-transition",
+    "concat.zoom-blur-transition",
+    "concat.ripple",
+    "concat.crosswarp",
+    "concat.flip",
+    "concat.linear-blur",
+    "concat.swap"
   ],
   "filters": [
     "concat.look.crystal-honey",

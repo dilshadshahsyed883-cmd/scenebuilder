@@ -48,7 +48,7 @@ use concat_media::audio::{self, AudioClip};
 use concat_media::{
     DecodeOptions, Decoder, EncodeOptions, Encoder, FrameSink, FrameSource, RateMode, VideoCodec,
 };
-use concat_project::model::{AppliedFilter, ClipMask, ColorSpace, Cutout};
+use concat_project::model::{AppliedFilter, ClipMask, ColorSpace, Cutout, TransitionTiming};
 use concat_render::{
     Compositor, FramePlan, PlannedLayer, PlannedTreatment, Transition, WgpuCompositor, plan_frame,
 };
@@ -92,6 +92,8 @@ pub struct ParentTransitionSpec {
     pub track: usize,
     pub id: String,
     pub duration: f64,
+    #[serde(default)]
+    pub timing: TransitionTiming,
     #[serde(default)]
     pub params: BTreeMap<String, f64>,
 }
@@ -424,6 +426,9 @@ pub struct TransitionSpec {
     pub kind: String,
     /// Seconds the transition covers.
     pub duration: f64,
+    /// Shared transition clock; omitted by older frontends and defaults to linear.
+    #[serde(default)]
+    pub timing: TransitionTiming,
     /// Explicit package parameters, resolved by the same catalogue for preview and export.
     #[serde(default)]
     pub params: BTreeMap<String, f64>,
@@ -738,14 +743,9 @@ fn resolve_transitions_with_audio(
                 valid &= (parent.origin - seam).abs() < frame / 2.0;
                 duration = duration.min(parent.duration);
             }
-            if valid && duration > 0.0 {
-                cuts.push(Cut {
-                    incoming,
-                    outgoing,
-                    kind: transition.kind.clone(),
-                    duration,
-                    params: transition.params.clone(),
-                });
+            if valid && duration>0.0{
+                cuts.push(Cut{incoming,outgoing,kind:transition.kind.clone(),
+                    duration,params:transition.params.clone(),timing:transition.timing});
             }
         }
     }
@@ -843,11 +843,12 @@ fn resolve_transitions_with_audio(
         }
     }
     for mut cut in cuts {
-        // Exact native package equivalents for compound-connected cuts.
-        // Flat projects retain their historical resolver and timing.
-        let compound_cut =
-            compound_chain.contains(&cut.incoming) || compound_chain.contains(&cut.outgoing);
-        if compound_cut {
+        // Compound-connected cuts always use the shared native package path.
+        // Flat cuts keep the historical resolver for linear timing; choosing a
+        // non-linear curve opts into the equivalent package so all render paths
+        // evaluate the same frame-index timing function.
+        let compound_cut=compound_chain.contains(&cut.incoming)||compound_chain.contains(&cut.outgoing);
+        if compound_cut || cut.timing != TransitionTiming::Linear {
             let package = match cut.kind.as_str() {
                 "cross-fade" => Some("concat.cross-dissolve"),
                 "fade-black" => Some("concat.fade-black"),
@@ -1049,6 +1050,7 @@ fn resolve_transitions_with_audio(
                     compound: compound_cut,
                     id: cut.kind.clone(),
                     params: cut.params.clone(),
+                    timing: cut.timing,
                     parent_boundary: None,
                 });
             }
@@ -1155,20 +1157,9 @@ fn resolve_transitions_with_audio(
             holds.push(hold);
         }
         clips.extend(holds);
-        let track = track_bases
-            .get(record.track)
-            .copied()
-            .unwrap_or(record.track * 2)
-            + 1;
-        spans.push(TransitionSpan {
-            start,
-            end,
-            to_track: track,
-            compound: true,
-            id,
-            params,
-            parent_boundary: Some(record),
-        });
+        let track=track_bases.get(record.track).copied().unwrap_or(record.track*2)+1;
+        spans.push(TransitionSpan{start,end,to_track:track,compound:true,id,params,
+            timing:record.timing,parent_boundary:Some(record)});
     }
     spans
 }
@@ -1180,7 +1171,8 @@ struct Cut {
     outgoing: usize,
     kind: String,
     duration: f64,
-    params: BTreeMap<String, f64>,
+    params: BTreeMap<String,f64>,
+    timing: TransitionTiming,
 }
 
 fn parent_surface_member(clip: &ExportClip, surface_id: &str, group: bool) -> bool {
@@ -2147,6 +2139,33 @@ fn headless<T>(draw: impl FnOnce(&mut WgpuCompositor) -> T) -> Result<T, String>
     Ok(draw(gpu))
 }
 
+/// Compose one fully populated export frame, including compound surfaces and
+/// the same effect clock used by the ordinary WGPU export path.
+fn compose_export_frame(
+    compositor: &mut WgpuCompositor,
+    frame_plan: &FramePlan,
+    treatments: &[Treatment],
+    transitions: &[TransitionSpan],
+    compound_paths: &CompoundPaths,
+    surface_ids: &HashMap<ClipId, String>,
+    effect_offset: Rational,
+    frame_duration: Rational,
+) -> Result<Frame, String> {
+    let (resolved_plan, final_treatments, root_transitions, _) = resolve_compound_frame(
+        compositor, frame_plan, compound_paths, surface_ids, treatments, transitions,
+        effect_offset, frame_duration,
+    )?;
+    Ok(composite_treated(
+        &mut EffectClock {
+            inner: compositor,
+            offset: effect_offset,
+        },
+        resolved_plan,
+        &final_treatments,
+        &root_transitions,
+    ))
+}
+
 /// Composites every frame of the timeline into a soundless video file.
 fn render_picture(
     request: &ExportRequest,
@@ -2379,59 +2398,110 @@ fn render_picture(
             treatments: Vec::new(),
             output: output_of(request.color_space),
         };
-        // The plan is kept for a second drawing: a frame drawn on a device
-        // that died under it is black, and is drawn again on the device
-        // that takes over. The copy is cheap - the pictures are shared.
-        let (resolved_plan, final_treatments, root_transitions, scoped_transitions) =
-            resolve_compound_frame(
-                &mut compositor,
-                &frame_plan,
-                &compound_paths,
-                &surface_ids,
-                &treatments,
-                &transitions,
-                effect_offset,
-                rate.frame_duration(),
-            )?;
-        let mut composed = composite_treated(
-            &mut EffectClock {
-                inner: &mut compositor,
-                offset: effect_offset,
-            },
-            resolved_plan,
-            &final_treatments,
-            &root_transitions,
-        );
+        // Neighboring sample plans are sought only when an active transition
+        // opts into shutter blur. The normal paced decoder path remains unchanged.
+        let shutter_weights = active_temporal_shutter(&transitions, time)?
+            .map(|(angle, samples)| temporal_sample_weights(index, angle, samples, total_frames))
+            .transpose()?;
+        let fill_sample_plan = |sample_index: i64| -> Result<FramePlan, String> {
+            let sample_time = rate.time_of_frame(sample_index);
+            let sample_plan = plan_frame(&timeline, sample_time);
+            let mut sample_layers = Vec::with_capacity(sample_plan.layers.len());
+            for layer in &sample_plan.layers {
+                let (decode_width, decode_height) = decode_sizes
+                    .get(&layer.clip)
+                    .copied()
+                    .unwrap_or((request.width, request.height));
+                let frame = sought
+                    .frame_at(
+                        &layer.media,
+                        layer.source_time,
+                        decode_width,
+                        decode_height,
+                        stills.contains(&layer.clip),
+                        None,
+                        None,
+                        ranges.get(&layer.clip).copied(),
+                        !cutouts.contains_key(&layer.clip),
+                    )
+                    .map_err(|error| error.to_string())?;
+                let frame = cutouts
+                    .get(&layer.clip)
+                    .and_then(|job| job.cut(&frame, layer.source_time))
+                    .map_or(frame, std::sync::Arc::new);
+                sample_layers.push(filled(
+                    layer,
+                    frame,
+                    tracks.get(&layer.clip).copied().unwrap_or(0),
+                    passes_at(&chains, &reveal_maps, &timeline, layer.clip, sample_time),
+                    geometry.get(&layer.clip),
+                    shapes_at(&shapes, layer, sample_time, rate),
+                    stabilized.get(&layer.clip),
+                ));
+            }
+            Ok(FramePlan {
+                time: sample_time,
+                width: request.width,
+                height: request.height,
+                layers: with_backdrops(
+                    sample_layers,
+                    &backdrops,
+                    |clip| !stills.contains(&clip) && !cutouts.contains_key(&clip),
+                    &sought,
+                    (request.width, request.height),
+                ),
+                treatments: Vec::new(),
+                output: output_of(request.color_space),
+            })
+        };
+        let render_with_shutter = |device: &mut WgpuCompositor| -> Result<Frame, String> {
+            let Some(weights) = shutter_weights.as_ref() else {
+                return compose_export_frame(
+                    device, &frame_plan, &treatments, &transitions,
+                    &compound_paths, &surface_ids, effect_offset, rate.frame_duration(),
+                );
+            };
+            let mut rendered = Vec::with_capacity(weights.len());
+            for (sample_index, weight) in weights {
+                let sample = if *sample_index == index {
+                    compose_export_frame(
+                        device, &frame_plan, &treatments, &transitions,
+                        &compound_paths, &surface_ids, effect_offset, rate.frame_duration(),
+                    )?
+                } else {
+                    let sample_plan = fill_sample_plan(*sample_index)?;
+                    compose_export_frame(
+                        device, &sample_plan, &treatments, &transitions,
+                        &compound_paths, &surface_ids, effect_offset, rate.frame_duration(),
+                    )?
+                };
+                if device.lost() {
+                    return Ok(sample);
+                }
+                rendered.push((sample, *weight));
+            }
+            let fallback = rendered.last().map(|(frame, _)| frame.clone())
+                .ok_or_else(|| "temporal shutter produced no sample frames".to_owned())?;
+            match blend_temporal_frames(device, rendered, time) {
+                Ok(frame) => Ok(frame),
+                Err(_) if device.lost() => Ok(fallback),
+                Err(error) => Err(error),
+            }
+        };
+        let mut composed = render_with_shutter(&mut compositor)?;
         while compositor.lost() {
             losses += 1;
             let adapter = compositor.adapter_info();
             log::error!(
-                "export: the GPU device on {} was lost drawing frame {index} of {total_frames} \
+                "export: the GPU device on {} was lost drawing frame {index} of {total_frames} \\
                  ({:.3}s into the cut); the frame is drawn again on the next device",
                 adapter.name,
                 time.as_f64(),
             );
             compositor = recovered(losses, hdr)?;
-            let resolved_plan = resolve_compound_at(
-                &mut compositor,
-                &frame_plan,
-                &compound_paths,
-                &surface_ids,
-                &treatments,
-                &scoped_transitions,
-                effect_offset,
-                rate.frame_duration(),
-            )?;
-            composed = composite_treated(
-                &mut EffectClock {
-                    inner: &mut compositor,
-                    offset: effect_offset,
-                },
-                resolved_plan,
-                &final_treatments,
-                &root_transitions,
-            );
+            composed = render_with_shutter(&mut compositor)?;
         }
+
         encoder
             .write_frame(&composed)
             .map_err(|error| error.to_string())?;
@@ -3529,6 +3599,8 @@ pub struct PreviewSources {
     transitions: Vec<TransitionSpan>,
     surface_ids: HashMap<ClipId, String>,
     frame_duration: Rational,
+    /// A temporally accumulated preview, prepared off the window's device.
+    temporal_frame: Option<Arc<Frame>>,
 }
 
 impl PreviewSources {
@@ -3545,7 +3617,8 @@ impl PreviewSources {
     /// [`PreviewSources::composite`]: a live transition is a two-input
     /// combine a plain `FramePlan` has no way to describe.
     pub fn needs_cpu(&self) -> bool {
-        !self.compound_paths.is_empty()
+        self.temporal_frame.is_some()
+            || !self.compound_paths.is_empty()
             || self
                 .treatments
                 .iter()
@@ -3572,6 +3645,9 @@ impl PreviewSources {
     /// Draw the actual preview, reporting unsupported compound combinations
     /// instead of silently exporting flat children.
     pub fn try_composite(&self, compositor: &mut dyn Compositor) -> Result<Frame, String> {
+        if let Some(frame) = &self.temporal_frame {
+            return Ok((**frame).clone());
+        }
         let (plan, final_treatments, root, _scoped) = resolve_compound_frame(
             compositor,
             &self.plan,
@@ -3607,6 +3683,9 @@ impl PreviewSources {
         &self,
         gpu: &mut concat_render::WgpuCompositor,
     ) -> Option<concat_render::wgpu::Texture> {
+        if self.temporal_frame.is_some() {
+            return None;
+        }
         let time = self.plan.time;
         if !self.compound_paths.is_empty()
             || self
@@ -3676,9 +3755,168 @@ fn frame_request(
         .deep_when_untreated(!plan.built.cutouts.contains_key(&layer.clip))
 }
 
-/// [`preview_sources`] for one instant of a plan already built. With
-/// `proxy`, a file with a stand-in is read from it.
+/// Decodes the paused monitor's frame, adding opt-in transition shutter
+/// accumulation when an active transition requests it. Neighboring instants
+/// are rendered without temporal recursion on the monitor's headless WGPU device.
 pub fn preview_sources_of(
+    pool: &concat_media::ReaderPool,
+    plan: &PreviewPlan,
+    seconds: f64,
+    proxy: bool,
+) -> Result<PreviewSources, String> {
+    let mut sources = preview_sources_of_single(pool, plan, seconds, proxy)?;
+    let Some((shutter_angle, shutter_samples)) =
+        active_temporal_shutter(&sources.transitions, sources.plan.time)?
+    else {
+        return Ok(sources);
+    };
+    let frame_count = plan.built.timeline.frame_count();
+    if frame_count <= 0 {
+        return Ok(sources);
+    }
+    let frame_index = plan.rate.frames_in(sources.plan.time);
+    let weights = temporal_sample_weights(
+        frame_index, shutter_angle, shutter_samples, frame_count)?;
+    if weights.len() <= 1 {
+        return Ok(sources);
+    }
+
+    // The monitor's decode worker owns a separate headless WGPU compositor.
+    // Prepare the shuttered frame there so the window thread only uploads one
+    // finished image to its own device; never submit to the window's queue here.
+    match headless(|gpu| -> Result<Frame, String> {
+        let mut rendered = Vec::with_capacity(weights.len());
+        for (sample_frame, weight) in weights {
+            let sample = if sample_frame == frame_index {
+                sources.try_composite(gpu)?
+            } else {
+                let sample_time =
+                    plan.rate.frame_duration() * Rational::from_int(sample_frame);
+                preview_sources_of_single(pool, plan, sample_time.as_f64(), proxy)?
+                    .try_composite(gpu)?
+            };
+            rendered.push((sample, weight));
+        }
+        blend_temporal_frames(gpu, rendered, sources.plan.time)
+    }) {
+        Ok(Ok(frame)) => sources.temporal_frame = Some(Arc::new(frame)),
+        Ok(Err(error)) | Err(error) => {
+            // A preview must remain drawable if a temporal sample cannot be
+            // composed. The CUDA export path reports its own render failures.
+            log::warn!("Temporal transition preview unavailable: {error}");
+        }
+    }
+    Ok(sources)
+}
+
+fn active_temporal_shutter(
+    transitions: &[TransitionSpan],
+    time: Rational,
+) -> Result<Option<(f64, usize)>, String> {
+    let mut active = Vec::new();
+    for span in transitions.iter().filter(|span| span.covers(time)) {
+        let angle = span.params.get("shutter_angle").copied().unwrap_or(0.0);
+        let samples = span.params.get("shutter_samples").copied().unwrap_or(16.0);
+        if !angle.is_finite() || !(0.0..=360.0).contains(&angle) {
+            return Err("transition shutter_angle must be finite and within 0..360 degrees".into());
+        }
+        if !samples.is_finite()
+            || samples.fract() != 0.0
+            || !(2.0..=16.0).contains(&samples)
+        {
+            return Err("transition shutter_samples must be an integer within 2..16".into());
+        }
+        let progress = span.progress(time);
+        if angle > 0.0 && progress > 0.0 && progress < 1.0 {
+            active.push((angle, samples as usize));
+        }
+    }
+    Ok(active.into_iter().max_by(|left, right| {
+        left.0.total_cmp(&right.0).then(left.1.cmp(&right.1))
+    }))
+}
+
+fn temporal_sample_weights(
+    frame_index: i64,
+    shutter_angle: f64,
+    shutter_samples: usize,
+    frame_count: i64,
+) -> Result<Vec<(i64, f64)>, String> {
+    if frame_count < 1 || !(0..frame_count).contains(&frame_index) {
+        return Err("temporal shutter frame is outside a nonempty timeline".into());
+    }
+    if !shutter_angle.is_finite() || !(0.0..=360.0).contains(&shutter_angle) {
+        return Err("transition shutter_angle must be finite and within 0..360 degrees".into());
+    }
+    if !(2..=16).contains(&shutter_samples) {
+        return Err("transition shutter_samples must be an integer within 2..16".into());
+    }
+    if shutter_angle == 0.0 {
+        return Ok(vec![(frame_index, 1.0)]);
+    }
+
+    let exposure_frames = shutter_angle / 360.0;
+    let mut weights = BTreeMap::<i64, f64>::new();
+    let half = shutter_samples / 2;
+    let mut positions = Vec::with_capacity(shutter_samples);
+    for sample in 0..half {
+        let jitter = (((sample + 1) as f64 * 0.6180339887498949) % 1.0 - 0.5) * 0.7;
+        let left = (sample as f64 + 0.5 + jitter) / shutter_samples as f64;
+        positions.push(left);
+        positions.push(1.0 - left);
+    }
+    if shutter_samples % 2 == 1 {
+        positions.push(0.5);
+    }
+    for position_u in positions {
+        let position = frame_index as f64 + (position_u - 0.5) * exposure_frames;
+        let lower = position.floor() as i64;
+        let fraction = position - lower as f64;
+        for (sample_frame, weight) in [(lower, 1.0 - fraction), (lower + 1, fraction)] {
+            let sample_frame = sample_frame.clamp(0, frame_count - 1);
+            if weight > 0.0 {
+                *weights.entry(sample_frame).or_insert(0.0) += weight / shutter_samples as f64;
+            }
+        }
+    }
+    let total: f64 = weights.values().sum();
+    Ok(weights.into_iter().map(|(frame, weight)| (frame, weight / total)).collect())
+}
+
+fn blend_temporal_frames(
+    compositor: &mut dyn Compositor,
+    samples: Vec<(Frame, f64)>,
+    time: Rational,
+) -> Result<Frame, String> {
+    let mut samples = samples.into_iter().filter(|(_, weight)| *weight > 0.0);
+    let Some((mut accumulated, mut accumulated_weight)) = samples.next() else {
+        return Err("temporal shutter produced no weighted frames".into());
+    };
+    for (frame, weight) in samples {
+        let total = accumulated_weight + weight;
+        let progress = weight / total;
+        let pass = Catalogue::builtin()
+            .transition_pass("concat.cross-dissolve", &BTreeMap::new(), progress)
+            .ok_or_else(|| "the temporal cross-dissolve shader is unavailable".to_owned())?;
+        accumulated = compositor
+            .combine(
+                accumulated.width(),
+                accumulated.height(),
+                time.as_f64() as f32,
+                &accumulated,
+                &frame,
+                &pass,
+            )
+            .ok_or_else(|| "the preview compositor could not blend temporal samples".to_owned())?;
+        accumulated_weight = total;
+    }
+    Ok(accumulated)
+}
+
+/// [`preview_sources`] for one instant of a plan already built. With
+/// `proxy`, a file with a stand-in is read from it. This inner form never
+/// samples neighboring times, which prevents temporal-preview recursion.
+fn preview_sources_of_single(
     pool: &concat_media::ReaderPool,
     plan: &PreviewPlan,
     seconds: f64,
@@ -3796,6 +4034,7 @@ pub fn preview_sources_of(
         transitions: transitions.clone(),
         surface_ids: surface_ids.clone(),
         frame_duration: plan.rate.frame_duration(),
+        temporal_frame: None,
     })
 }
 
@@ -4040,6 +4279,71 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn temporal_shutter_is_opt_in_and_rejects_out_of_range_controls() {
+        let span = |params: BTreeMap<String, f64>| TransitionSpan {
+            start: Rational::ZERO,
+            end: Rational::from_int(10),
+            to_track: 0,
+            compound: false,
+            id: "concat.cross-dissolve".into(),
+            params,
+            timing: TransitionTiming::Linear,
+            parent_boundary: None,
+        };
+        let time = Rational::from_int(5);
+        assert_eq!(active_temporal_shutter(&[span(BTreeMap::new())], time).unwrap(), None);
+        let enabled = span(BTreeMap::from([
+            ("shutter_angle".to_owned(), 180.0),
+            ("shutter_samples".to_owned(), 16.0),
+        ]));
+        assert_eq!(active_temporal_shutter(&[enabled.clone()], time).unwrap(), Some((180.0, 16)));
+        assert_eq!(active_temporal_shutter(&[enabled], Rational::ZERO).unwrap(), None);
+        for params in [
+            BTreeMap::from([("shutter_angle".to_owned(), 361.0)]),
+            BTreeMap::from([("shutter_samples".to_owned(), 1.0)]),
+            BTreeMap::from([("shutter_samples".to_owned(), 16.5)]),
+        ] {
+            assert!(active_temporal_shutter(&[span(params)], time).is_err());
+        }
+    }
+
+    #[test]
+    fn temporal_shutter_weights_are_symmetric_bounded_and_sample_count_aware() {
+        let coarse = temporal_sample_weights(10, 180.0, 2, 30).unwrap();
+        let fine = temporal_sample_weights(10, 180.0, 8, 30).unwrap();
+        for weights in [&coarse, &fine] {
+            assert!(weights.len() <= 3);
+            assert_eq!(weights.iter().map(|(frame, _)| *frame).collect::<Vec<_>>(),
+                       vec![9, 10, 11]);
+            let total: f64 = weights.iter().map(|(_, weight)| *weight).sum();
+            assert!((total - 1.0).abs() < 1e-9);
+            assert!((weights[0].1 - weights[2].1).abs() < 1e-9);
+        }
+        assert_ne!(coarse, fine);
+        let start = temporal_sample_weights(0, 360.0, 16, 30).unwrap();
+        assert_eq!(start.iter().map(|(frame, _)| *frame).collect::<Vec<_>>(), vec![0, 1]);
+        assert_eq!(temporal_sample_weights(0, 360.0, 8, 1).unwrap(), vec![(0, 1.0)]);
+    }
+
+    #[test]
+    fn temporal_preview_blend_is_alpha_aware_on_wgpu() {
+        let Some(mut compositor) = WgpuCompositor::new() else {
+            return; // no renderer here
+        };
+        let outgoing = Frame::from_rgba(1, 1, vec![255, 0, 0, 128]).unwrap();
+        let incoming = Frame::from_rgba(1, 1, vec![0, 0, 255, 255]).unwrap();
+        let frame = blend_temporal_frames(
+            &mut compositor,
+            vec![(outgoing, 0.5), (incoming, 0.5)],
+            Rational::ZERO,
+        ).unwrap();
+        let pixel = &frame.pixels()[..4];
+        assert!(pixel[0].abs_diff(85) <= 3, "{pixel:?}");
+        assert!(pixel[2].abs_diff(170) <= 3, "{pixel:?}");
+        assert!(pixel[3].abs_diff(192) <= 2, "{pixel:?}");
+    }
+
     fn clip(kind: &str, track: usize, start: f64, duration: f64, source_start: f64) -> ExportClip {
         let kind_of = match kind {
             "audio" => ClipKind::Audio,
@@ -4057,9 +4361,66 @@ mod tests {
         Some(TransitionSpec {
             kind: kind.to_owned(),
             duration,
-            params: BTreeMap::new(),
+            params: BTreeMap::new(), timing: Default::default(),
         })
     }
+    #[test]
+    fn transition_timing_curves_are_bounded_and_endpoint_exact() {
+        let curves = [
+            TransitionTiming::Linear,
+            TransitionTiming::EaseIn,
+            TransitionTiming::EaseOut,
+            TransitionTiming::EaseInOut,
+            TransitionTiming::Smoothstep,
+            TransitionTiming::Spring,
+        ];
+        for curve in curves {
+            assert_eq!(curve.apply(0.0), 0.0);
+            assert_eq!(curve.apply(1.0), 1.0);
+            let values: Vec<f64> = (0..=100).map(|i| curve.apply(i as f64 / 100.0)).collect();
+            assert!(values.iter().all(|value| (0.0..=1.0).contains(value)));
+            assert!(values.windows(2).all(|pair| pair[0] <= pair[1] + 1e-12));
+        }
+        assert_eq!(TransitionTiming::EaseIn.apply(0.5), 0.25);
+        assert_eq!(TransitionTiming::EaseOut.apply(0.5), 0.75);
+        assert_eq!(TransitionTiming::EaseInOut.apply(0.25), 0.125);
+        assert_eq!(TransitionTiming::Smoothstep.apply(0.25), 0.15625);
+    }
+
+    #[test]
+    fn non_linear_legacy_transition_uses_the_shared_package_clock() {
+        let mut clips = vec![
+            clip("video", 0, 0.0, 2.0, 0.0),
+            clip("video", 0, 2.0, 2.0, 0.0),
+        ];
+        clips[1].transition = spec("cross-fade", 1.0);
+        clips[1].transition.as_mut().unwrap().timing = TransitionTiming::EaseIn;
+        let spans = resolve_transitions(&mut clips, FrameRate::THIRTY);
+        let span = spans.iter()
+            .find(|span| span.id == "concat.cross-dissolve")
+            .expect("non-linear legacy cross-fade uses the native package");
+        assert_eq!(span.progress(Rational::from_int(2)), 0.25);
+        assert_eq!(span.progress(span.start), 0.0);
+        assert_eq!(span.progress(span.end), 1.0);
+    }
+
+    #[test]
+    fn transition_span_uses_the_same_timing_curve_for_preview_and_export() {
+        let span = TransitionSpan {
+            start: Rational::from_int(0),
+            end: Rational::from_int(4),
+            to_track: 0,
+            compound: false,
+            id: "concat.cross-dissolve".into(),
+            params: BTreeMap::new(),
+            timing: TransitionTiming::EaseIn,
+            parent_boundary: None,
+        };
+        assert_eq!(span.progress(Rational::from_int(2)), 0.25);
+        assert_eq!(span.progress(Rational::from_int(0)), 0.0);
+        assert_eq!(span.progress(Rational::from_int(4)), 1.0);
+    }
+
 
     /// The monitor draws a wipe and a fade to black as the export does:
     /// halfway through the wipe the old picture on one side and the new on
@@ -5262,6 +5623,7 @@ mod tests {
                 track: 0,
                 id: "concat.cross-dissolve".into(),
                 duration: 1.0,
+                timing: Default::default(),
                 params: BTreeMap::new(),
             });
             let mut clips = vec![outgoing, incoming];
@@ -5329,7 +5691,7 @@ mod tests {
             track: 0,
             id: "concat.cross-dissolve".into(),
             duration: 1.0,
-            params: BTreeMap::new(),
+            params: BTreeMap::new(), timing: Default::default(),
         });
         let mut nested = vec![outgoing, incoming];
         let nested_spans = resolve_transitions_at(&mut nested, FrameRate::THIRTY, 0.0);
@@ -5357,16 +5719,9 @@ mod tests {
         preview[0].id = "out".into();
         preview[1].id = "in".into();
         preview[0].parent_transitions.push(ParentTransitionSpec {
-            scope_id: None,
-            outgoing_id: "out".into(),
-            incoming_id: "in".into(),
-            outgoing_group: false,
-            incoming_group: false,
-            seam: 2.0,
-            track: 0,
-            id: "concat.cross-dissolve".into(),
-            duration: 0.75,
-            params: BTreeMap::new(),
+            scope_id: None, outgoing_id: "out".into(), incoming_id: "in".into(),
+            outgoing_group: false, incoming_group: false, seam: 2.0, track: 0,
+            id: "concat.cross-dissolve".into(), duration: 0.75, params: BTreeMap::new(), timing: Default::default(),
         });
         let mut export = preview.clone();
         let preview_spans = resolve_transitions(&mut preview, FrameRate::THIRTY);
@@ -5438,24 +5793,14 @@ mod tests {
             (incoming_b_id, "incoming-b".to_owned()),
         ]);
         let boundary = ParentTransitionSpec {
-            scope_id: None,
-            outgoing_id: "outgoing-clip".into(),
-            incoming_id: "incoming-group".into(),
-            outgoing_group: false,
-            incoming_group: true,
-            seam: 2.0,
-            track: 0,
-            id: "concat.cross-dissolve".into(),
-            duration: 1.0,
-            params: BTreeMap::new(),
+            scope_id: None, outgoing_id: "outgoing-clip".into(), incoming_id: "incoming-group".into(),
+            outgoing_group: false, incoming_group: true, seam: 2.0, track: 0,
+            id: "concat.cross-dissolve".into(), duration: 1.0, params: BTreeMap::new(), timing: Default::default(),
         };
         let span = TransitionSpan {
-            start: Rational::new(3, 2),
-            end: Rational::new(5, 2),
-            to_track: 1,
-            compound: true,
-            id: "concat.cross-dissolve".into(),
-            params: BTreeMap::new(),
+            start: Rational::new(3, 2), end: Rational::new(5, 2), to_track: 1,
+            compound: true, id: "concat.cross-dissolve".into(), params: BTreeMap::new(),
+            timing: Default::default(),
             parent_boundary: Some(boundary),
         };
         let plan = FramePlan {

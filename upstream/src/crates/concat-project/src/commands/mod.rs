@@ -1138,6 +1138,12 @@ pub enum Command {
         /// The lane to delete.
         track_id: String,
     },
+    /// Removes an owned empty lane atomically; refuses if content arrived or
+    /// it is the final lane. Used by failed-import rollback.
+    RemoveEmptyTrack {
+        /// The lane to delete if still empty.
+        track_id: String,
+    },
     /// Flips one of a track's two toggles. An unknown id is a no-op.
     SetTrackFlag {
         /// The lane to change.
@@ -1850,6 +1856,7 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
         }
         command @ (Command::AddTrack { .. }
         | Command::RemoveTrack { .. }
+        | Command::RemoveEmptyTrack { .. }
         | Command::SetTrackFlag { .. }) => tracks::apply(project, mint, command),
         command @ (Command::AddTimeline
         | Command::SetTimelineVideo { .. }

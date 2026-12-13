@@ -155,6 +155,7 @@ fn fixture(outer_style: CompoundStyle) -> Fixture {
         output: Signal::Sdr,
     };
     let boundary = ParentTransitionSpec {
+        timing: Default::default(),
         scope_id: Some("outer".into()),
         outgoing_id: "outgoing-group".into(),
         incoming_id: "incoming-group".into(),
@@ -167,6 +168,7 @@ fn fixture(outer_style: CompoundStyle) -> Fixture {
         params: BTreeMap::new(),
     };
     let transition = TransitionSpan {
+        timing: Default::default(),
         start: Rational::new(3, 2),
         end: Rational::new(5, 2),
         to_track: 3,

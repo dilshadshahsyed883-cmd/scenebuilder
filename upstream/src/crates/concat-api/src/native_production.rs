@@ -6622,6 +6622,7 @@ pub trait NativeEditor {
                         clip_id: b.id.clone(),
                         patch: ClipPatch {
                             transition_in: Some(Some(model::Transition {
+                                timing: Default::default(),
                                 id: id.into(),
                                 duration,
                                 intensity,

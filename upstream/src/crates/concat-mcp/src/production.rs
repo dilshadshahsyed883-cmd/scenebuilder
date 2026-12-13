@@ -982,6 +982,7 @@ fn schema_with_units(name: &str, mut schema: Value) -> Value {
 }
 
 pub fn schema(name: &str) -> Value {
+    if crate::hyperframes::is_action(name) { return crate::hyperframes::schema(name); }
     if name == "compositing_inspect" {
         return schema_with_units(
             name,
@@ -3484,6 +3485,11 @@ pub fn run(name: &str, args: Value, backend: &mut dyn Backend) -> Result<Value, 
         crate::schema::check(&contract, &args, &contract, name).map_err(ApiError::invalid)?;
         return mask_geometry(&args);
     }
+    if crate::hyperframes::is_action(name) {
+        let contract = crate::hyperframes::schema(name);
+        crate::schema::check(&contract, &args, &contract, name).map_err(ApiError::invalid)?;
+        return crate::hyperframes::run(name, args, backend);
+    }
     let request = build_request(name, args.clone())?;
     if name == "editor_readiness" && mode == "live" {
         if let Request::ProjectGet { path } = request {
@@ -4486,6 +4492,7 @@ mod compositing_inspect_tests {
             concat_project::model::MaskShape::Circle,
         ));
         overlay.transition_in = Some(concat_project::model::Transition {
+            timing: Default::default(),
             id: "cross-fade".into(),
             duration: 1.0,
             intensity: None,

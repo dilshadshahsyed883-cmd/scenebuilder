@@ -1,0 +1,31 @@
+name: HyperFrames Windows EXE build
+run-name: Windows EXE build for hyperframes @ ${{ github.sha }}
+
+on:
+  push:
+    branches:
+      - hyperframes
+    paths:
+      - "upstream/src/**"
+      - "upstream/scripts/ci/**"
+      - "scenebuilder_gpu/**"
+      - "tools/prepare_ort_nuget.py"
+      - "tools/test_concat_mcp_exe.py"
+      - "README.md"
+      - ".github/workflows/concat-windows-exe-engine.yml"
+      - ".github/workflows/hyperframes-windows-exe-build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hyperframes-windows-exe-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-exe:
+    uses: ./.github/workflows/concat-windows-exe-engine.yml
+    with:
+      build_gpu: false
+      exe_only: true

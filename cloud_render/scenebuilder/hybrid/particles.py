@@ -31,6 +31,10 @@ PRESETS = (
     ("dark-grunge", "Dark Grunge", 17, (0.12,0.105,0.09), 0.009, 58., 0.025),
     ("dark-film-grain", "Dark Film Grain", 18, (0.13,0.13,0.13), 0.001, 95., 0.04),
     ("dark-ink", "Dark Ink", 19, (0.045,0.035,0.045), 0.025, 40., 0.035),
+    ("film-scratches", "Animated Film Scratches", 20, (0.78,0.75,0.68), 0.002, 20., 0.025),
+    ("lens-flare", "Anamorphic Lens Flares", 21, (1.0,0.82,0.52), 0.035, 5., 0.015),
+    ("smoke", "Atmospheric Smoke", 22, (0.72,0.74,0.77), 0.035, 28., 0.025),
+    ("film-dirt", "Film Dirt & Dust", 23, (0.12,0.11,0.10), 0.002, 32., 0.01),
 )
 DARK_DEFAULTS = {
     12: {"direction": -90., "opacity": 0.55, "glow": 0., "twinkle": 0., "blend_mode": 3., "fade": .7},
@@ -41,8 +45,13 @@ DARK_DEFAULTS = {
     17: {"direction": 20., "opacity": 0.6, "glow": 0., "twinkle": 0., "blend_mode": 3., "fade": .7},
     18: {"direction": 0., "opacity": 0.32, "glow": 0., "twinkle": 0., "blend_mode": 3., "fade": 0.},
     19: {"direction": -90., "opacity": 0.58, "glow": 0., "twinkle": 0., "blend_mode": 3., "fade": .7},
+    20: {"direction": -90., "opacity": 0.62, "glow": 0.12, "twinkle": 0., "blend_mode": 2., "fade": .7},
+    21: {"direction": 0., "opacity": 0.62, "glow": 0.8, "twinkle": 0.25, "blend_mode": 2., "fade": .5},
+    22: {"direction": -90., "opacity": 0.52, "glow": 0.25, "twinkle": 0., "blend_mode": 2., "fade": 1.5},
+    23: {"direction": 0., "opacity": 0.42, "glow": 0., "twinkle": 0., "blend_mode": 3., "fade": 0.},
 }
-DARK_GRIDS = {12: 30., 13: 20., 14: 7., 15: 25., 16: 15., 17: 24., 18: 420., 19: 10.}
+DARK_GRIDS = {12: 30., 13: 20., 14: 7., 15: 25., 16: 15., 17: 24., 18: 420., 19: 10.,
+              20: 18., 21: 4., 22: 6., 23: 38.}
 PARTICLE_IDS = {"concat.particles-"+slug: mode for slug,_,mode,*_ in PRESETS}
 # Bounds are also the native manifest contract; no hidden unbounded particle count.
 BOUNDS = {"density":(0.,100.), "size":(.001,.04), "size_variance":(0.,100.),
@@ -154,6 +163,23 @@ def _shape(mode,x,y,t,phase,points,phase2=0.,grain=0.):
     if mode==19:
         pulse=.85+.25*sin(t*.6+phase*6.2831853);edge=1+.28*sin(atan2(y,x)*5+phase*6.2831853)
         return exp(-(sqrt(r2)/max(.2,pulse*edge))**4*1.2)
+    if mode==20:
+        return exp(-x*x*32-abs(y)*.18)*(.35+.65*abs(sin(y*4+phase*6.2831853)))
+    if mode==21:
+        streak=exp(-y*y*120)*exp(-abs(x)*.65)*.65
+        core=exp(-r2*2.5)*.45
+        ghost=exp(-((x-.85)**2+y*y)*2)*.35
+        return streak+core+ghost
+    if mode==22:
+        u=x-.5*sin(t*.22+phase*6.2831853)
+        v=y-.25*cos(t*.17+phase2*6.2831853)
+        return (exp(-(u*u*.55+v*v*.35)*1.2)*.55
+                +exp(-((u+.55)**2*.8+(v-.45)**2*.65))*.35
+                +exp(-((u-.5)**2*.7+(v+.55)**2*.5))*.25)
+    if mode==23:
+        speck=exp(-r2*5)*(.25+.75*abs(sin(t*1.7+phase*6.2831853)))
+        scratch=exp(-x*x*70-abs(y)*.08)*.12
+        return speck+scratch
     return exp(-r2*3)
 
 def blend_reference(base, color, amount, mode):
@@ -191,7 +217,7 @@ extern "C" __global__ void particle_overlay(const float4* src,float4* out,int wi
  float t,float density,float size,float variance,float speed,float direction,float seed,float lifetime,float fade,
  float opacity,float red,float green,float blue,float glow,float twinkle,float points,float blend_mode) {
  long long i=(long long)blockIdx.x*blockDim.x+threadIdx.x;if(i>=(long long)width*height)return;
- float grid_scale=6.f; if(mode==12)grid_scale=30.f; if(mode==13)grid_scale=20.f; if(mode==14)grid_scale=7.f; if(mode==15)grid_scale=25.f; if(mode==16)grid_scale=15.f; if(mode==17)grid_scale=24.f; if(mode==18)grid_scale=420.f; if(mode==19)grid_scale=10.f;
+ float grid_scale=6.f; if(mode==12)grid_scale=30.f; if(mode==13)grid_scale=20.f; if(mode==14)grid_scale=7.f; if(mode==15)grid_scale=25.f; if(mode==16)grid_scale=15.f; if(mode==17)grid_scale=24.f; if(mode==18)grid_scale=420.f; if(mode==19)grid_scale=10.f; if(mode==20)grid_scale=18.f; if(mode==21)grid_scale=4.f; if(mode==22)grid_scale=6.f; if(mode==23)grid_scale=38.f;
  float grid=2.f+grid_scale*density/100.f,angle=direction*.01745329252f;
  float qx=((i%width)+.5f)/height*grid-cosf(angle)*t*speed;
  float qy=((i/width)+.5f)/height*grid-sinf(angle)*t*speed;
@@ -220,6 +246,10 @@ extern "C" __global__ void particle_overlay(const float4* src,float4* out,int wi
   else if(mode==17)shape=expf(-r2*1.5f)*fminf(1.f,fmaxf(0.f,.45f+.35f*sinf(dx*7.f+dy*3.f+h*6.2831853f)+.2f*cosf(dy*11.f-dx*4.f)));
   else if(mode==18)shape=expf(-r2*2.f)*phash(x,y,seed,(unsigned int)floorf(t*30.f)+2u);
   else if(mode==19){float pulse=.85f+.25f*sinf(t*.6f+h*6.2831853f),edge=1.f+.28f*sinf(atan2f(dy,dx)*5.f+h*6.2831853f);shape=expf(-powf(sqrtf(r2)/fmaxf(.2f,pulse*edge),4.f)*1.2f);}
+  else if(mode==20)shape=expf(-dx*dx*32.f-fabsf(dy)*.18f)*(.35f+.65f*fabsf(sinf(dy*4.f+h*6.2831853f)));
+  else if(mode==21){float streak=expf(-dy*dy*120.f)*expf(-fabsf(dx)*.65f)*.65f;float core=expf(-r2*2.5f)*.45f;float ghost=expf(-((dx-.85f)*(dx-.85f)+dy*dy)*2.f)*.35f;shape=streak+core+ghost;}
+  else if(mode==22){float u=dx-.5f*sinf(t*.22f+h*6.2831853f),v=dy-.25f*cosf(t*.17f+h2*6.2831853f);shape=expf(-(u*u*.55f+v*v*.35f)*1.2f)*.55f+expf(-((u+.55f)*(u+.55f)*.8f+(v-.45f)*(v-.45f)*.65f))*.35f+expf(-((u-.5f)*(u-.5f)*.7f+(v+.55f)*(v+.55f)*.5f))*.25f;}
+  else if(mode==23){float speck=expf(-r2*5.f)*(.25f+.75f*fabsf(sinf(t*1.7f+h*6.2831853f)));float scratch=expf(-dx*dx*70.f-fabsf(dy)*.08f)*.12f;shape=speck+scratch;}
   float blink=twinkle<=0.f?1.f:.55f+.45f*sinf(t*twinkle*6.2831853f+h*6.2831853f);
   amount+=(shape+glow*.15f*expf(-r2*.5f))*env*blink;
  }

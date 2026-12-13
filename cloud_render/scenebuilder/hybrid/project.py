@@ -19,10 +19,11 @@ from .particles import PARTICLE_IDS, ParticleEffect, parse_effect
 from .captions import CaptionAccent, CaptionStyle, Cue, WordTiming
 from .fonts import resolve_font, CANONICAL, ALIASES, DEFAULT_FAMILY
 from .contract import FrameSpan
-from .filters import FilterSettings, CINEMATIC_LUT_IDS
+from .filters import FilterSettings, CINEMATIC_LUT_IDS, CINEMATIC_EFFECT_PARAMS
 from .adjust import ADJUST, Adjust, parse_adjust
 from .looks import FILTER_LOOKS
-from .transitions import NATIVE_TRANSITIONS, Transition
+from .transitions import (NATIVE_TRANSITIONS, TRANSITION_TIMINGS, Transition,
+                          split_transition_shutter_params)
 from .transition_sfx import project_transition_audio, local_sfx_available
 
 FPS = 30
@@ -225,16 +226,20 @@ def _validated_timeline(document):
                             or effect_id == ADJUST
                             or (kind != "layer" and effect_id in NATIVE_COLOR_PARAMS)
                             or effect_id in CINEMATIC_LUT_IDS
-                            or effect_id == VIGNETTE
+                            or effect_id in CINEMATIC_EFFECT_PARAMS
                             or (kind == "layer" and effect_id in FILTER_LOOKS)
                             or effect_id in PARTICLE_IDS)):
                 raise ValueError(f"Unsupported GPU effect {effect_id} on clip {ident}")
         transition = clip.get("transitionIn")
         if transition is not None:
-            transition_id = transition.get("id") if isinstance(transition, dict) else None
+            if not isinstance(transition, dict):
+                raise ValueError(f"Unsupported GPU transition on clip {ident}")
+            transition_id = transition.get("id")
             if (kind not in ("image", "video") or not isinstance(transition_id, str)
                     or (transition_id not in TRANSITIONS and transition_id not in NATIVE_TRANSITIONS)
-                    or set(transition) - {"id", "duration", "intensity", "params"}):
+                    or type(transition.get("timing", "linear")) is not str
+                    or transition.get("timing", "linear") not in TRANSITION_TIMINGS
+                    or set(transition) - {"id", "duration", "intensity", "params", "timing"}):
                 raise ValueError(f"Unsupported GPU transition {transition_id} on clip {ident}")
         if kind == "text" and any(clip.get(field) for field in ("flipH", "flipV")):
             raise ValueError(f"Unsupported text mirroring on clip {ident}")
@@ -549,6 +554,7 @@ def _parent_transition_records(timeline):
         if (not isinstance(params, dict) or len(params) > 64
                 or any(not isinstance(key, str) or not 1 <= len(key) <= 128 for key in params)):
             raise ValueError("Invalid compound parent transition parameters")
+        params, shutter_angle, shutter_samples = split_transition_shutter_params(params)
         params = {key: number(value, f"parent transition {key}") for key, value in params.items()}
         records.append({
             "scope_id": scope_id,
@@ -558,6 +564,8 @@ def _parent_transition_records(timeline):
             "duration": duration,
             "intensity": intensity,
             "params": params,
+            "shutter_angle": shutter_angle,
+            "shutter_samples": shutter_samples,
         })
     return tuple(records)
 
@@ -645,7 +653,7 @@ def _compound_plan(timeline, track_order, transition_groups=(), *, details=False
               "rotation": (-36000, 36000), "opacity": (0, 1),
               "stretchX": (.1, 10), "stretchY": (.1, 10)}
     allowed = {"concat.box-blur", "concat.gaussian-blur", MOTION_BLUR, ANIMATION_BLUR,
-               ADJUST, *NATIVE_COLOR_PARAMS, *FILTER_LOOKS, *CINEMATIC_LUT_IDS, *PARTICLE_IDS}
+               ADJUST, *NATIVE_COLOR_PARAMS, *FILTER_LOOKS, *CINEMATIC_LUT_IDS, *CINEMATIC_EFFECT_PARAMS, *PARTICLE_IDS}
     for ident, style in styles.items():
         if not isinstance(ident, str) or not 1 <= len(ident) <= 128 or not isinstance(style, dict) or set(style) - {*bounds, "keys", "effects", "mask", "motion", "animationClock"}:
             raise ValueError(f"Invalid compound parent style {ident}")
@@ -849,7 +857,10 @@ def _plan_parent_transitions(timeline, track_order, lanes, compound_parents, rec
         try:
             transition = Transition(
                 kind, FrameSpan(start_frame, end_frame), direction,
-                record["intensity"], tuple(sorted(record["params"].items())))
+                record["intensity"], tuple(sorted(record["params"].items())),
+                record.get("timing", "linear"),
+                shutter_angle=record["shutter_angle"],
+                shutter_samples=record["shutter_samples"])
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Unsupported CUDA parent transition {ident} on {incoming_id}: {exc}") from exc
         cuts.append(NativeCut(
@@ -873,7 +884,7 @@ def _transition_boundary_matches(previous: Picture, incoming: Picture) -> bool:
     return abs((previous_start + previous_duration) - incoming_start) < 0.5 / FPS
 
 
-def _native_cut(rank, previous, incoming, ident, duration, media_duration, intensity=None):
+def _native_cut(rank, previous, incoming, ident, duration, media_duration, intensity=None, timing="linear"):
     length = min(duration, (previous.span.end - previous.span.start) / FPS,
                  (incoming.span.end - incoming.span.start) / FPS)
     frames = floor(length * FPS + .5)
@@ -896,7 +907,7 @@ def _native_cut(rank, previous, incoming, ident, duration, media_duration, inten
     hold = previous.kind == "video" and (bool(previous.speed_curve) or
                                             (available * FPS - previous_frames - 1) < tail - .5)
     return NativeCut(rank, Transition(NATIVE_TRANSITIONS[ident], FrameSpan(start, end),
-                                      intensity=intensity),
+                                      intensity=intensity, timing=timing),
                      previous, incoming, hold)
 
 
@@ -985,10 +996,10 @@ def filters_for(clip, start, duration):
                     parameter_range=("radius", 1, 50), default=10)
                 settings = (GaussianBlur(radius) if radius.keys else
                             FilterSettings(gaussian_radius=radius.value))
-            elif ident == VIGNETTE:
-                settings = _native_color_effect(
-                    effect, params, start, duration,
-                    parameter_range=("strength", 10, 100), default=50)
+            elif ident in CINEMATIC_EFFECT_PARAMS:
+                parameter, minimum, maximum, default = CINEMATIC_EFFECT_PARAMS[ident]
+                settings = _native_color_effect(effect, params, start, duration,
+                    parameter_range=(parameter, minimum, maximum), default=default)
             elif ident in NATIVE_COLOR_PARAMS:
                 settings = _native_color_effect(effect, params, start, duration)
             elif ident in CINEMATIC_LUT_IDS:
@@ -1633,21 +1644,30 @@ def _plan_project(document, timeline, resolve_media):
             if not _transition_boundary_matches(previous, incoming):
                 raise ValueError(f"Unsupported or unaligned GPU transition {ident} on {incoming.id}")
             if ident in NATIVE_TRANSITIONS:
-                cut=_native_cut(rank, previous, incoming, ident, duration, media_durations[previous.id], intensity)
-                parameters=spec.get("params",{})
-                if not isinstance(parameters,dict):raise ValueError("Invalid transition parameters")
+                cut=_native_cut(rank, previous, incoming, ident, duration, media_durations[previous.id],
+                                 intensity, spec.get("timing", "linear"))
+                parameters, shutter_angle, shutter_samples = split_transition_shutter_params(
+                    spec.get("params", {}))
                 if compound_cut and legacy_ident in ("wipe-left", "wipe-right"):
                     parameters = {"direction": 1 if legacy_ident == "wipe-left" else 0,
                                   "softness": 0, **parameters}
-                if parameters:
-                    cut=replace(cut,transition=replace(cut.transition,params=tuple(sorted(parameters.items()))))
+                cut = replace(cut, transition=replace(
+                    cut.transition, params=tuple(sorted(parameters.items())),
+                    shutter_angle=shutter_angle, shutter_samples=shutter_samples))
                 native_cuts.append(replace(cut, compound=compound_cut))
                 continue
             mode = TRANSITIONS[ident]
             length = floor(duration * FPS + .5)
             if not 2 <= length <= span.end - span.start:
                 raise ValueError(f"Unsupported or unaligned GPU transition {ident} on {incoming.id}")
-            transition = Transition(mode[0], FrameSpan(span.start, span.start+length), mode[1])
+            parameters, shutter_angle, shutter_samples = split_transition_shutter_params(
+                spec.get("params", {}))
+            if parameters:
+                raise ValueError(f"Unsupported transition parameters for {ident} on {incoming.id}")
+            transition = Transition(mode[0], FrameSpan(span.start, span.start+length), mode[1],
+                                    timing=spec.get("timing", "linear"),
+                                    shutter_angle=shutter_angle,
+                                    shutter_samples=shutter_samples)
             if compound_cut:
                 # All compound cuts, even legacy cuts between siblings, must
                 # blend two independently composed scope surfaces. Keep the

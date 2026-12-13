@@ -635,6 +635,7 @@ mod mask_transition_behavior_tests {
         let mut project=Project::new();
         let mut clip=Clip::blank("c1","T1",ClipKind::Video,"clip",0.0,5.0);
         clip.transition_in=Some(Transition {
+            timing: Default::default(),
             id:"cross-fade".into(),
             duration:1.0,
             intensity:None,
