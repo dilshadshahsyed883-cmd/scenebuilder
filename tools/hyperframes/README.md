@@ -6,7 +6,7 @@ HyperFrames is integrated into the existing Scene Builder MCP. There is **no sec
 
 1. Read the open Scene Builder timeline with hyperframes_context.
 2. Run hyperframes_media_audit before selecting supporting footage. It reports usage/repetition, unused sources, duplicate paths, resolution and aspect-ratio warnings; it does not inspect frames or decide what a shot depicts.
-3. Copy only the selected source footage into HyperFrames/assets with hyperframes_prepare_sources. The originals are never moved or modified. The returned relativePath values are relative to the HyperFrames workspace and can be used directly in composition HTML.
+3. Reference selected Scene Builder media in HyperFrames/assets with hyperframes_prepare_sources. It creates a hard link to the existing media when possible and makes an automatic portable copy only when the workspace is on another volume or the filesystem cannot link. The originals are never moved or modified; returned relativePath values are ready for composition HTML.
 4. Search or list the official HyperFrames registry with hyperframes_catalog.
 5. Install blocks/components with hyperframes_add. Blocks are mounted using HyperFrames' native data-composition-src nested-composition contract; the MCP does not create ordinary iframes. Optional variables are passed to the official CLI and mounted as data-variable-values.
 6. Or author an editable HTML/CSS/JavaScript composition with hyperframes_compose. The supplied HTML must wrap its div#root with data-composition-id inside a template element, as required by HyperFrames for external nested compositions.
@@ -38,7 +38,7 @@ HyperFrames is integrated into the existing Scene Builder MCP. There is **no sec
 - hyperframes_project: create/open SceneBuilderProject/HyperFrames; synchronize canvas dimensions and exact rational frame rate from the active Scene Builder timeline.
 - hyperframes_context: inspect active timeline, tracks, media and clip timing with a revision token.
 - hyperframes_media_audit: read-only metadata audit of media usage, repeated sources, unused assets, duplicate paths, source dimensions, aspect ratios and orphaned media references. It does not inspect video frames or determine shot subject matter.
-- hyperframes_prepare_sources: copy selected media to workspace-relative assets/ paths. Absolute media paths and paths relative to the Scene Builder project root are supported. Existing files are compared byte-for-byte before reuse; content-fingerprint suffixes make changed source copies repeatable; symlink destinations are refused.
+- hyperframes_prepare_sources: expose selected media under workspace-relative assets/ paths. Same-volume sources are hard-linked so the native project and HyperFrames share the same bytes; cross-volume or unsupported links use an automatic portable copy. Existing files are compared byte-for-byte before reuse; content-fingerprint suffixes make changed source references repeatable; symlink destinations are refused.
 - hyperframes_catalog: list the official registry or search by query/tag/type. Defaults to 50 results and supports a limit up to 100; reports totalItems and whether the result was truncated.
 - hyperframes_add: install an exact registry item. Accepts optional per-instance variables and trackIndex. Returns written and preserved workspace-relative files and mounts supported blocks natively.
 - hyperframes_compose: write and mount a custom nested composition. Requires a template-wrapped div#root with a matching data-composition-id. trackIndex controls stacking order. Existing files are protected unless replaceExisting=true.
@@ -101,7 +101,7 @@ For cut placement, the incoming and outgoing picture clips must be ungrouped and
 
 - No new MCP server, separate editor, main-branch merge, EXE build, GPU worker rebuild or deployment is performed by the source integration.
 - Registry items are fetched from the official HyperFrames registry by the local CLI.
-- Existing footage is copied, never moved or overwritten. Existing files are compared byte-for-byte before reuse.
+- Existing footage is hard-linked when possible and copied only when a link cannot be created; originals are never moved or overwritten. Existing files are compared byte-for-byte before reuse.
 - Workspace, assets, compositions, render and index paths are canonicalized; symlinks that resolve outside the HyperFrames workspace are refused.
 - New render and temporary filenames are unique; existing outputs are not overwritten.
 - hyperframes_render checks the Scene Builder project revision before rendering, after rendering, and immediately before timeline insertion. If the project changes during rendering, it leaves the rendered file in the workspace but does not insert it into a stale timeline.
