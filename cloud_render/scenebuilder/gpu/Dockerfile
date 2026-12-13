@@ -30,8 +30,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-liberation fonts-noto-core fonts-noto-color-emoji \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /worker/jobs /worker/outputs /worker/state /worker/.config /worker/.local/share \
-       /worker/.cache/puppeteer /worker/.cache/ms-playwright \
-    && chmod 700 /worker /worker/.cache /worker/.cache/puppeteer /worker/.cache/ms-playwright \
+       /worker/.cache/puppeteer /worker/.cache/ms-playwright /worker/.cache/hyperframes \
+    && chmod 700 /worker /worker/.cache /worker/.cache/puppeteer /worker/.cache/ms-playwright /worker/.cache/hyperframes \
     && chown -R 10001:10001 /worker
 
 COPY --from=motion-generator /src/target/release/concat-motion-expand /usr/local/bin/concat-motion-expand
@@ -45,7 +45,7 @@ RUN set -eu; \
     mkdir -p /opt/node; \
     tar -xJf "node-v${NODE_VERSION}-linux-x64.tar.xz" --strip-components=1 -C /opt/node; \
     export PATH="/opt/node/bin:$PATH"; \
-    HOME=/worker PUPPETEER_CACHE_DIR=/worker/.cache/puppeteer PLAYWRIGHT_BROWSERS_PATH=/worker/.cache/ms-playwright HYPERFRAMES_NO_TELEMETRY=1 DO_NOT_TRACK=1 \
+    HOME=/worker HYPERFRAMES_CACHE_DIR=/worker/.cache/hyperframes PUPPETEER_CACHE_DIR=/worker/.cache/puppeteer PLAYWRIGHT_BROWSERS_PATH=/worker/.cache/ms-playwright HYPERFRAMES_NO_TELEMETRY=1 DO_NOT_TRACK=1 \
       /opt/node/bin/npm install --global --prefix /opt/node --no-audit --no-fund "hyperframes@${HYPERFRAMES_VERSION}"; \
     /opt/node/bin/node -e "const p=require('/opt/node/lib/node_modules/hyperframes/package.json'); if(p.version !== '${HYPERFRAMES_VERSION}') process.exit(1)"; \
     rm -f "node-v${NODE_VERSION}-linux-x64.tar.xz" "SHASUMS256.txt"; \
@@ -56,7 +56,7 @@ USER 10001:10001
 RUN set -eu; \
     PATH="/opt/node/bin:$PATH" HOME=/worker PUPPETEER_CACHE_DIR=/worker/.cache/puppeteer PLAYWRIGHT_BROWSERS_PATH=/worker/.cache/ms-playwright HYPERFRAMES_NO_TELEMETRY=1 DO_NOT_TRACK=1 \
       /opt/node/bin/hyperframes browser ensure; \
-    test -n "$(find /worker/.cache/puppeteer -type f -name chrome-headless-shell -perm -111 -print -quit)"
+    test -n "$(find /worker/.cache/hyperframes/chrome -type f -name chrome-headless-shell -perm -111 -print -quit)"
 USER root
 COPY cloud_render/scenebuilder/hybrid/ /opt/app/cloud_render/scenebuilder/hybrid/
 COPY upstream/src/crates/concat-effects/cinematic-luts/ /opt/app/cloud_render/scenebuilder/hybrid/cinematic_luts/
@@ -90,6 +90,7 @@ ENV PATH=/opt/node/bin:/opt/venv/bin:$PATH
 ENV HYPERFRAMES_NO_TELEMETRY=1
 ENV DO_NOT_TRACK=1
 ENV NO_COLOR=1
+ENV HYPERFRAMES_CACHE_DIR=/worker/.cache/hyperframes
 ENV PUPPETEER_CACHE_DIR=/worker/.cache/puppeteer
 ENV PLAYWRIGHT_BROWSERS_PATH=/worker/.cache/ms-playwright
 ENV LD_LIBRARY_PATH=/opt/venv/lib/python3.12/site-packages/nvidia/cublas/lib:/opt/venv/lib/python3.12/site-packages/nvidia/cudnn/lib:/opt/venv/lib/python3.12/site-packages/nvidia/cuda_runtime/lib:/opt/venv/lib/python3.12/site-packages/nvidia/cuda_nvrtc/lib:/usr/local/nvidia/lib64
