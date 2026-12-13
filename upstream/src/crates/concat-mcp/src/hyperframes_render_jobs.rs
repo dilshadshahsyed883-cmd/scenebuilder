@@ -654,9 +654,9 @@ fn capture_frame(
     // The first request includes the browser's page load and WebGL check;
     // later seeks reuse that page and only need the short frame deadline.
     let timeout = if capture.last_frame.is_none() {
-        Duration::from_secs(45)
+        Duration::from_secs(10)
     } else {
-        Duration::from_secs(5)
+        Duration::from_secs(3)
     };
     let deadline = Instant::now() + timeout;
     let response = loop {
