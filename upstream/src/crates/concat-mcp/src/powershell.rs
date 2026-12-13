@@ -451,6 +451,27 @@ fn execute(args: Value) -> Result<Value, ApiError> {
     })
 }
 
+/// Stop and forget jobs owned by a project when the GUI closes that project.
+/// This prevents a background script from continuing against a project after
+/// the user has left it. Other project sessions in the same MCP process remain
+/// untouched.
+pub fn project_closed(path: &str) {
+    let canonical = Path::new(path).canonicalize().unwrap_or_else(|_| PathBuf::from(path));
+    let selected = {
+        let Ok(mut registry) = jobs().lock() else { return; };
+        let ids: Vec<String> = registry.iter()
+            .filter(|(_, job)| job.project == canonical)
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.into_iter().filter_map(|id| registry.remove(&id)).collect::<Vec<_>>()
+    };
+    for job in selected {
+        let running = job.state.lock().map(|state| state.phase == "running").unwrap_or(false);
+        if running { let _ = stop_job(&job, false); }
+        join_readers(&job);
+    }
+}
+
 /// Reap all processes owned by this MCP session when its transport closes.
 pub fn shutdown() {
     let active = match jobs().lock() {

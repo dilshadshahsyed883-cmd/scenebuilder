@@ -34,6 +34,11 @@ pub mod tools;
 
 pub use backend::{Backend, Headless, Mode, Window};
 
+/// Called by the GUI after a project has been saved and released.
+pub fn project_closed(path: &str) {
+    powershell::project_closed(path);
+}
+
 /// Serves MCP on standard input and output until the client closes its
 /// end, through the backend `mode` picks. Logs to standard error, which
 /// MCP clients show as the server's log; standard output carries nothing

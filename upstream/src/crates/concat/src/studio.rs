@@ -11352,6 +11352,9 @@ impl Studio {
         // The old poster stays up until the new one replaces it.
         if let Some(session) = self.session.as_ref() {
             self.lengths.remove(session.path());
+            // Background MCP PowerShell jobs are tied to this exact project.
+            // Stop them only after the save succeeded and the close is certain.
+            concat_mcp::project_closed(session.path());
         }
         if let Some(session) = self.session.as_ref() {
             self.host.open_projects.release(session.path());
