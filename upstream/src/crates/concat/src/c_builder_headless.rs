@@ -578,7 +578,7 @@ impl Drop for Scratch {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
 
 pub struct Snapshot {
     package:Option<crate::c_builder_package::ProjectPackage>,
-    desktop:PathBuf, media:PathBuf, intro:Option<PathBuf>, project_intro:Option<c_builder::ProjectIntro>,
+    desktop:PathBuf, library:PathBuf, media:PathBuf, intro:Option<PathBuf>, project_intro:Option<c_builder::ProjectIntro>,
     supporting:Option<PathBuf>, supporting_assets:Vec<Asset>, supporting_assigned:usize,
     narration:PathBuf, json_path:PathBuf, audio_stamp:(u64,u64), transcript_hash:String, story:String,
     duration:f64, opening:Value, normalization:Value, narration_segments:Vec<Value>,
@@ -699,7 +699,7 @@ impl Snapshot {
             Err(error)=>readiness_issues.push(error),
         }
         let timeline_ready=readiness_issues.is_empty();
-        let s=Self{package:None,desktop,media,intro,project_intro,supporting,supporting_assets,supporting_assigned,
+        let s=Self{package:None,desktop,library,media,intro,project_intro,supporting,supporting_assets,supporting_assigned,
             narration,json_path,audio_stamp,transcript_hash,story,duration,opening,normalization,narration_segments,project_intro_revision,
             assets:normal.assets,intros,audio_assets,intro_settings,revision,failures:failures+supporting_failures+normal.failures.len()+audio_failures,profile,alignment,rules_signature,music_source,
             timeline_ready,readiness_issues};
@@ -708,9 +708,9 @@ impl Snapshot {
     pub fn inspect_package(desktop:&Path,root:&Path)->Result<(Option<Self>,Value),String>{
         let desktop=desktop.canonicalize().map_err(err)?;
         let library=direct_dir(&desktop,"Scene builder")?;
-        let media=direct_dir(&library,"clips")?;
         let scratch=Scratch::create()?;
         let package=crate::c_builder_package::ProjectPackage::load(root,None,&scratch.0)?;
+        let media=package.clips_folder.clone().ok_or("Project folder is missing Clips/")?;
         let duration=package.duration();
         let mut normal=c_builder::scan(&media,&scratch.0.join("normal.json"),|_,_|{})?;
         let protected=existing_sources(&desktop,None)?;
@@ -763,7 +763,7 @@ impl Snapshot {
         supporting_assets.retain(|asset|!protected.contains(Path::new(&asset.path)));
         let supporting_assigned=package.placements.len();
         let revision=format!("{:x}",Sha256::digest(format!("{package:?}{:?}{music_source}{rules_signature}{project_intro_revision}{audio_assets:?}{supporting_assets:?}",normal.assets).as_bytes()));
-        let snapshot=Self{story:package.name.clone(),package:Some(package),desktop,media,intro:None,project_intro,
+        let snapshot=Self{story:package.name.clone(),package:Some(package),desktop,library,media,intro:None,project_intro,
             supporting,supporting_assets,supporting_assigned,narration,json_path,audio_stamp,transcript_hash:String::new(),duration,
             opening,normalization:json!({}),narration_segments,project_intro_revision,assets:normal.assets,intros:Vec::new(),audio_assets,intro_settings,revision,failures:normal.failures.len()+audio_failures,
             profile,alignment,rules_signature,music_source,timeline_ready:readiness_issues.is_empty(),readiness_issues};
@@ -907,7 +907,7 @@ impl Snapshot {
         if revision!=self.revision{return Err("Stale builder revision; inspect again".into());}
         if let Some(plan)=timeline_plan{return self.generate_timeline_plan(revision,plan);}
         if !self.timeline_ready{return Err(format!("Timeline is not ready: {}",self.readiness_issues.join("; ")));}
-        let library=self.media.parent().ok_or("Media library has no parent folder")?;
+        let library=self.library.as_path();
         if crate::c_builder::load_project_intro_settings(library)?!=self.intro_settings {
             return Err("Project intro settings changed; inspect again".into());
         }
@@ -1001,7 +1001,7 @@ impl Snapshot {
                 };
                 learned_state.remember_manual_selection(selection);
                 crate::c_builder::save_intelligence_rules(
-                    self.media.parent().ok_or("Media library has no parent folder")?,
+                    self.library.as_path(),
                     &learned_state
                 ).err()
             } else {None}
@@ -1027,7 +1027,7 @@ impl Snapshot {
 
     fn generate_timeline_plan(&self,revision:&str,plan:Value)->Result<Value,String>{
         if revision!=self.revision{return Err("Stale builder revision; inspect again".into());}
-        let library=self.media.parent().ok_or("Media library has no parent folder")?;
+        let library=self.library.as_path();
         if crate::c_builder::load_project_intro_settings(library)?!=self.intro_settings {
             return Err("Project intro settings changed; inspect again".into());
         }

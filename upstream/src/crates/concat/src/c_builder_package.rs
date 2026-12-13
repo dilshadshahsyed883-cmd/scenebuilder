@@ -17,6 +17,8 @@ pub struct Section {
 pub struct ProjectPackage {
     /// None for a manually selected transcript outside a project package.
     pub root: Option<PathBuf>,
+    /// The selected project's own normal-media library; never borrowed from a sibling project.
+    pub clips_folder: Option<PathBuf>,
     pub name: String,
     pub manifest: Option<PathBuf>,
     pub sections: Vec<Section>,
@@ -179,7 +181,7 @@ impl ProjectPackage {
         self.verify()?;
         if self.placements.is_empty(){Ok(None)}else{cb::assemble_supporting_clips(shots,self.duration(),&self.placements).map(Some)}
     }
-    fn empty(root:Option<PathBuf>,name:String)->Self{Self{root,name,manifest:None,sections:Vec::new(),analysis:None,
+    fn empty(root:Option<PathBuf>,name:String)->Self{Self{root,clips_folder:None,name,manifest:None,sections:Vec::new(),analysis:None,
         supporting_folder:None,placements:Vec::new(),planning:None,identities:Vec::new()}}
     fn add_section(&mut self,id:String,audio:PathBuf,transcript:Option<PathBuf>,script_text:Option<&str>)->Result<(),String>{
         if !is_audio(&audio){return Err("Section audio must be a supported audio file".into());}
@@ -216,9 +218,11 @@ impl ProjectPackage {
     pub fn load(root:&Path,selected_manifest:Option<&Path>,cache:&Path)->Result<Self,String>{
         let root=root.canonicalize().map_err(|e|e.to_string())?;
         let narration=cb::direct_child_dir_case_insensitive(&root,"Narration")?.ok_or("Project folder is missing Narration/")?;
+        let clips_folder=cb::direct_child_dir_case_insensitive(&root,"Clips")?.ok_or("Project folder is missing Clips/")?;
         let name=root.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let mut package=Self::empty(Some(root.clone()),name);
-        let manifest=match selected_manifest {Some(path)=>Some(path.canonicalize().map_err(|e|e.to_string())?),None=>unique(files(&root)?.into_iter().filter(|p|extension(p)=="json"&&!matches!(p.file_name().unwrap_or_default().to_str(),Some("concat.json"|"planning-profile.json"|"timeline-plan.json"))&&!p.file_name().unwrap_or_default().to_string_lossy().starts_with("narration.")).collect(),"root project JSON files")?};
+        let mut package=Self::empty(Some(root.clone()),name.clone());
+        package.clips_folder=Some(clips_folder);
+        let manifest=match selected_manifest {Some(path)=>Some(path.canonicalize().map_err(|e|e.to_string())?),None=>discover_manifest(&root)?};
         if manifest.as_ref().is_some_and(|path|path.parent()!=Some(root.as_path())){return Err("Main project JSON must be in the project root".into());}
         let value=manifest.as_ref().map(|path|read_json(path).map(|r|r.0)).transpose()?;
         if let Some(path)=manifest.as_ref(){package.remember(path,true)?;package.manifest=Some(path.clone());}
@@ -319,17 +323,63 @@ impl ProjectPackage {
 fn matching_named_transcript(audio:&Path,files:&[PathBuf])->Result<Option<PathBuf>,String>{
     unique(files.iter().filter(|p|extension(p)=="json"&&p.file_stem().is_some_and(|s|s.to_string_lossy().eq_ignore_ascii_case(&audio.file_stem().unwrap_or_default().to_string_lossy()))).cloned().collect(),"matching transcripts")
 }
+fn is_narration_index(path:&Path)->bool {
+    path.file_name().unwrap_or_default().to_string_lossy().eq_ignore_ascii_case("narration_sections.json")
+        || path.file_name().unwrap_or_default().to_string_lossy().eq_ignore_ascii_case("narration-sections.json")
+}
 fn matching_transcript(audio:&Path,files:&[PathBuf])->Result<Option<PathBuf>,String>{
     let exact=matching_named_transcript(audio,files)?;
     if exact.is_some(){return Ok(exact);}
-    unique(files.iter().filter(|p|extension(p)=="json").cloned().collect(),"transcripts without an audio filename match")
+    unique(files.iter().filter(|p|extension(p)=="json"&&!is_narration_index(p)).cloned().collect(),"transcripts without an audio filename match")
+}
+fn reserved_root_json(path:&Path)->bool {
+    let name=path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    matches!(name.as_str(),"concat.json"|"planning-profile.json"|"timeline-plan.json")
+        || name.starts_with("narration.") || is_narration_index(path)
+}
+fn is_manifest_value(path:&Path,value:&Value)->Result<bool,String>{
+    if value.get("schema").and_then(Value::as_str)==Some(SCHEMA)||value.get("sections").is_some(){return Ok(true);}
+    let root_layout=path.parent().map(|parent|cb::direct_child_dir_case_insensitive(parent,"Narration")).transpose()?.flatten().is_some();
+    Ok(root_layout&&(crate::c_builder_input::is_v2(value)||value.get("supportingClips").is_some()
+        ||value.get("supportingClipsVersion").is_some()||value.get("schema").is_some()))
+}
+fn manifest_priority(path:&Path,project_name:&str)->u8{
+    let stem=path.file_stem().unwrap_or_default().to_string_lossy();
+    let lower=stem.to_ascii_lowercase();
+    if lower=="main"||lower.starts_with("main_")||lower.starts_with("main-"){0}
+    else if stem.eq_ignore_ascii_case(project_name){1}
+    else{2}
+}
+fn discover_manifest(root:&Path)->Result<Option<PathBuf>,String>{
+    let project_name=root.file_name().unwrap_or_default().to_string_lossy();
+    let mut candidates=Vec::new();
+    for path in files(root)?.into_iter().filter(|path|extension(path)=="json"&&!reserved_root_json(path)){
+        match read_json(&path){
+            Ok((value,_)) if is_manifest_value(&path,&value)?=>candidates.push(path),
+            Ok(_)=>{},
+            Err(error)=>{
+                let stem=path.file_stem().unwrap_or_default().to_string_lossy();
+                if stem.eq_ignore_ascii_case("main")||stem.to_ascii_lowercase().starts_with("main_")
+                    ||stem.eq_ignore_ascii_case(&project_name){
+                    return Err(format!("Could not read candidate main project JSON {}: {error}",path.display()));
+                }
+            }
+        }
+    }
+    if candidates.is_empty(){return Ok(None);}
+    let best=candidates.iter().map(|path|manifest_priority(path,&project_name)).min().unwrap_or(2);
+    let mut preferred=candidates.into_iter().filter(|path|manifest_priority(path,&project_name)==best).collect::<Vec<_>>();
+    preferred.sort();
+    if preferred.len()>1{
+        let names=preferred.iter().map(|path|path.file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", ");
+        return Err(format!("Multiple valid main project JSON files found: {names}. Keep one preferred main JSON."));
+    }
+    Ok(preferred.pop())
 }
 /// Detect root instructions by structure; transcript-only JSON retains its old meaning.
 pub fn is_manifest(path:&Path)->Result<bool,String>{
     let (value,_)=read_json(path)?;
-    if value.get("schema").and_then(Value::as_str)==Some(SCHEMA)||value.get("sections").is_some(){return Ok(true);}
-    let root_layout=path.parent().map(|parent|cb::direct_child_dir_case_insensitive(parent,"Narration")).transpose()?.flatten().is_some();
-    Ok(root_layout&&(crate::c_builder_input::is_v2(&value)||value.get("supportingClips").is_some()||value.get("schema").is_some()))
+    is_manifest_value(path,&value)
 }
 
 #[cfg(test)]
@@ -490,5 +540,45 @@ mod refreshed_transcript_tests {
     fn ambiguous_case_variants_are_reported_instead_of_picking_an_arbitrary_transcript(){
         let audio=PathBuf::from("section_001.mp3");
         assert!(matching_named_transcript(&audio,&["section_001.json".into(),"SECTION_001.JSON".into()]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod manifest_discovery_tests {
+    use super::*;
+    fn scratch()->PathBuf{
+        let root=std::env::temp_dir().join(format!("cb-manifest-{}-{}",std::process::id(),cb::random_seed()));
+        fs::create_dir(&root).unwrap();root
+    }
+    #[test]
+    fn main_named_manifest_wins_over_project_named_and_unrelated_json(){
+        let root=scratch();
+        fs::create_dir(root.join("Narration")).unwrap();
+        let main=root.join("main_story.json");
+        let project=root.join("story.json");
+        fs::write(&main,json!({"schema":SCHEMA,"version":1,"sections":[{"id":"S1","audio":"voice.mp3"}]}).to_string()).unwrap();
+        fs::write(&project,json!({"schema":SCHEMA,"version":1,"sections":[{"id":"S2","audio":"other.mp3"}]}).to_string()).unwrap();
+        fs::write(root.join("notes.json"),json!({"segments":[]}).to_string()).unwrap();
+        assert_eq!(discover_manifest(&root).unwrap(),Some(main));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn transcript_only_json_does_not_block_audio_only_fallback(){
+        let root=scratch();
+        fs::create_dir(root.join("Narration")).unwrap();
+        fs::write(root.join("transcript.json"),json!({"segments":[{"start":0,"end":1,"text":"hello"}]}).to_string()).unwrap();
+        assert_eq!(discover_manifest(&root).unwrap(),None);
+        assert_eq!(matching_transcript(Path::new("voice.mp3"),&[root.join("Narration/narration_sections.json")]).unwrap(),None);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn equally_preferred_main_manifests_are_reported_as_ambiguous(){
+        let root=scratch();
+        fs::create_dir(root.join("Narration")).unwrap();
+        for name in ["main_story.json","main_story_copy.json"]{
+            fs::write(root.join(name),json!({"schema":SCHEMA,"version":1,"sections":[{"id":"S1","audio":"voice.mp3"}]}).to_string()).unwrap();
+        }
+        assert!(discover_manifest(&root).unwrap_err().contains("Multiple valid main project JSON files"));
+        fs::remove_dir_all(root).unwrap();
     }
 }

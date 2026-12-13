@@ -222,12 +222,11 @@ export component CBuilderPane inherits VerticalLayout {
             Text { row:0; col:0; horizontal-stretch:1; text:"Media Library"; color:Theme.fg; font-size:Theme.fs-lg; font-weight:Theme.weight-title; vertical-alignment:top; }
             HorizontalLayout {
                 row:1; col:0; spacing:6px;
-                Button { label:"Import Folder"; enabled:!root.busy; clicked=>{root.import-folder();} }
                 Button { label:"Refresh"; enabled:!root.busy && root.media-folder!=""; clicked=>{root.refresh-folder();} }
             }
             Text {
                 row:2; col:0; vertical-alignment:top;
-                text:root.media-folder==""?"Choose a media folder. Successful generation moves consumed media into used/Project Name/.":root.media-folder;
+                text:root.media-folder==""?"Select a project folder in Timeline Builder. Its Clips/ folder is scanned here automatically.":root.media-folder;
                 color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap;
             }
             Text { row:3; col:0; vertical-alignment:top; text:"Images: \{root.image-count}     Videos: \{root.video-count}"; color:Theme.fg; font-size:Theme.fs; }
@@ -273,8 +272,6 @@ export component CBuilderPane inherits VerticalLayout {
                 HorizontalLayout {
                     spacing: 8px;
                     Button { label: "Select Project Folder"; enabled: !root.busy; clicked => { root.choose-project-folder(); } }
-                    Button { label: "Select Audio"; enabled: !root.busy; clicked => { root.choose-narration(); } }
-                    Button { label: "Select JSON"; enabled: !root.busy; clicked => { root.choose-narration-json(); } }
                     Text {
                         text: "Duration: \{Math.round(root.narration-duration * 100) / 100}s";
                         color: Theme.fg-muted;
