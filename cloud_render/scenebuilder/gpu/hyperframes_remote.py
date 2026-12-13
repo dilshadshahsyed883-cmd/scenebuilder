@@ -312,6 +312,7 @@ def _run(command, cwd: Path, timeout: int, cancel, status, stage: str, compositi
 
 
 
+FRAME_TRANSFER_CONTRACT_VERSION = 2
 MAX_FRAME_BYTES = 64 * 1024 * 1024
 MAX_CAPTURE_LINE = 64 * 1024
 MAX_CACHED_FRAMES = 4
@@ -654,6 +655,8 @@ class HyperFramesCapture:
         ready = self._read_message(CAPTURE_TIMEOUT_SECONDS)
         if ready.get("ready") is not True:
             raise RuntimeError("Hardware HyperFrames browser did not become ready: " + str(ready.get("error", self._stderr())))
+        if ready.get("protocolVersion") != FRAME_TRANSFER_CONTRACT_VERSION:
+            raise RuntimeError("Browser frame protocol version does not match the CUDA worker contract")
         renderer = str(ready.get("gpuRenderer", ""))
         vendor = str(ready.get("gpuVendor", ""))
         features = ready.get("gpuFeatures")
@@ -801,7 +804,8 @@ class HyperFramesCapture:
             "timeSeconds": source_time, "frameIndex": source_frame, "frameRate": FPS,
             "width": WIDTH, "height": HEIGHT, "transform": transform,
         })
-        if (reply.get("compositionId") != binding["compositionId"]
+        if (reply.get("protocolVersion") != FRAME_TRANSFER_CONTRACT_VERSION
+                or reply.get("compositionId") != binding["compositionId"]
                 or reply.get("frameIndex") != source_frame or reply.get("frameRate") != FPS
                 or reply.get("timeSeconds") != source_time
                 or reply.get("width") != WIDTH or reply.get("height") != HEIGHT
@@ -883,6 +887,7 @@ class HyperFramesCapture:
             "hyperframes_frames": sum(max(0, math.ceil((item["timelineStart"] + item["timelineDuration"]) * FPS)
                                                - math.ceil(item["timelineStart"] * FPS - 1e-9))
                                        for item in self.bindings),
+            "hyperframes_transfer_contract_version": FRAME_TRANSFER_CONTRACT_VERSION,
             "hyperframes_frame_transport": "browser-gpu-png-host-staging-cuda-h2d",
             "hyperframes_frame_transfer_verified": self.uploaded_frames > 0,
             "hyperframes_zero_copy": False,
@@ -984,6 +989,7 @@ def render_and_composite(project: Path, candidate: Path, attempt_dir: Path, *, s
         raise RuntimeError("Inline HyperFrames output receipt checksum mismatch")
     report = document.get("report")
     if (not isinstance(report, dict)
+            or report.get("hyperframes_transfer_contract_version") != FRAME_TRANSFER_CONTRACT_VERSION
             or report.get("hyperframes_frame_transfer_verified") is not True
             or report.get("hyperframes_intermediate_video_encodes") != 0
             or report.get("hyperframes_final_video_encodes") != 1):
@@ -995,6 +1001,7 @@ def render_and_composite(project: Path, candidate: Path, attempt_dir: Path, *, s
         hyperframes_compositions_total=report.get("hyperframes_compositions", 0),
         hyperframes_intermediate_video_encodes=0,
         hyperframes_final_video_encodes=1,
+        hyperframes_transfer_contract_version=report.get("hyperframes_transfer_contract_version"),
         hyperframes_frame_transfer_verified=True,
         hyperframes_frame_transport=report.get("hyperframes_frame_transport"),
         hyperframes_zero_copy=report.get("hyperframes_zero_copy"),

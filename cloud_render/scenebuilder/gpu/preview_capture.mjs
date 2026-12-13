@@ -13,6 +13,7 @@ if (!browserPath || !previewUrl || !userDataDir) throw new Error("Browser path, 
 const maxPages = Math.max(1, Math.min(4, Number(process.env.HYPERFRAMES_MAX_PAGES) || 4));
 const softwareRenderer = /swiftshader|llvmpipe|softpipe|software rasterizer/i;
 const enabled = value => typeof value === "string" && value.startsWith("enabled");
+const frameProtocolVersion = 2;
 let browser;
 const pages = new Map();
 const origin = new URL(previewUrl).origin;
@@ -137,7 +138,7 @@ try {
     throw new Error("Chrome did not expose a valid NVIDIA PCI vendor/device identity");
   }
   process.stdout.write(JSON.stringify({
-    ready: true, gpuRenderer, gpuVendor,
+    ready: true, protocolVersion: frameProtocolVersion, gpuRenderer, gpuVendor,
     gpuFeatures: { gpuCompositing, webglEnabled },
     gpuDevice, activeGpuDeviceCount: activeDevices.length
   }) + "\n");
@@ -182,7 +183,8 @@ try {
       }
       const renderer = page.__sceneBuilderGpu || {};
       await writeFrame({
-        id: request.id, ok: true, compositionId, frameIndex, frameRate, timeSeconds,
+        id: request.id, ok: true, protocolVersion: frameProtocolVersion,
+        compositionId, frameIndex, frameRate, timeSeconds,
         width, height, format: "png", bitDepth, colorType, alphaMode: "straight",
         colorSpace: "srgb", transferMode: "png-host-staging",
         gpuRenderer, gpuVendor, webglRenderer: renderer.renderer || "",
