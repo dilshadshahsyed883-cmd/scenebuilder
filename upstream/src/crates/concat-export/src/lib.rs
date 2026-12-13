@@ -3872,35 +3872,27 @@ where
         return Ok(sources);
     }
 
-    // Capture/decode each neighbouring source before taking the shared
-    // headless compositor lock. Only compositing and shutter blending happen
-    // inside it; the window's own device is never submitted from this worker.
-    let mut sampled_sources = Vec::with_capacity(weights.len());
-    for (sample_frame, _) in &weights {
-        if *sample_frame == frame_index {
-            sampled_sources.push(None);
-            continue;
-        }
-        let sample_time = plan.rate.frame_duration() * Rational::from_int(*sample_frame);
-        let mut sample = match preview_sources_of_single(pool, plan, sample_time.as_f64(), proxy) {
-            Ok(sample) => sample,
-            Err(error) => {
-                log::warn!("Temporal transition preview unavailable: {error}");
-                return Ok(sources);
-            }
-        };
-        // A capture error is not a partially valid sample: let the monitor
-        // retain its last good frame rather than blend stale or missing art.
-        populate_external_layers(&mut sample)?;
-        sampled_sources.push(Some(sample));
-    }
-
+    // Sample one neighboring instant at a time so source frames do not
+    // accumulate in host memory. Browser capture and native decoding share
+    // the monitor's serialized headless worker; the window's device is never
+    // submitted from this thread.
+    let mut external_error = None;
     match headless(|gpu| -> Result<Frame, String> {
         let mut rendered = Vec::with_capacity(weights.len());
-        for ((_, weight), sample_sources) in weights.into_iter().zip(sampled_sources) {
-            let sample = match sample_sources {
-                Some(sample_sources) => sample_sources.try_composite(gpu)?,
-                None => sources.try_composite(gpu)?,
+        for (sample_frame, weight) in weights {
+            let sample = if sample_frame == frame_index {
+                sources.try_composite(gpu)?
+            } else {
+                let sample_time = plan.rate.frame_duration() * Rational::from_int(sample_frame);
+                let mut sample_sources =
+                    preview_sources_of_single(pool, plan, sample_time.as_f64(), proxy)?;
+                // A failed browser capture is not a valid shutter sample.
+                // Propagate it so the monitor retains its last good image.
+                if let Err(error) = populate_external_layers(&mut sample_sources) {
+                    external_error = Some(error.clone());
+                    return Err(error);
+                }
+                sample_sources.try_composite(gpu)?
             };
             rendered.push((sample, weight));
         }
@@ -3908,8 +3900,11 @@ where
     }) {
         Ok(Ok(frame)) => sources.temporal_frame = Some(Arc::new(frame)),
         Ok(Err(error)) | Err(error) => {
-            // A native compositor failure falls back to the fully populated
-            // playhead frame. Capture failures above remain hard errors.
+            if let Some(capture_error) = external_error {
+                return Err(capture_error);
+            }
+            // A native decode/compositor failure falls back to the fully
+            // populated playhead frame rather than replacing it with black.
             log::warn!("Temporal transition preview unavailable: {error}");
         }
     }
