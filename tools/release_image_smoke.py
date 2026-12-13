@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory() as work:
         assert capabilities['gpu_captions']['available'] is False, 'CI smoke must not claim an untested NVIDIA device'
         conn.close()
     finally:
-        server.shutdown(); server.server_close(); worker.pool.shutdown(wait=True); thread.join()
+        server.shutdown(); server.server_close(); worker.shutdown(); thread.join()
 # Add only the test source namespace; application modules above came from /opt/app.
 sys.path.append('/src')
 suite = unittest.defaultTestLoader.loadTestsFromNames([
@@ -83,6 +83,8 @@ suite = unittest.defaultTestLoader.loadTestsFromNames([
     'cloud_render.scenebuilder.tests.test_gpu_png_support',
     'cloud_render.scenebuilder.tests.test_gpu_caption_jobs',
     'cloud_render.scenebuilder.tests.test_gpu_compat_validation',
+    'cloud_render.scenebuilder.tests.test_gpu_worker',
+    'cloud_render.scenebuilder.tests.test_gpu_render_concurrency',
     'cloud_render.scenebuilder.tests.test_hyperframes_remote_browser',
     'cloud_render.scenebuilder.tests.test_hybrid_transitions',
     'cloud_render.scenebuilder.tests.test_parent_transitions_gpu',
