@@ -1237,8 +1237,12 @@ fn cancel_and_join_unimported(controls: Vec<Arc<Control>>) {
 
         if let Ok(mut state) = control.state.lock() {
             if !matches!(state.phase.as_str(), "importing" | "imported") {
-                if let Some(output) = state.output.take() {
-                    let _ = fs::remove_file(output);
+                let rollback_incomplete = state.error.as_deref()
+                    .is_some_and(|message| message.contains("Cleanup requires attention"));
+                if !rollback_incomplete {
+                    if let Some(output) = state.output.take() {
+                        let _ = fs::remove_file(output);
+                    }
                 }
                 if state.phase == "ready" {
                     state.phase = "cancelled".into();
