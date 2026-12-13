@@ -315,9 +315,9 @@ pub fn copy(root:&Path,src:&str,dst:&str,cancel:&AtomicBool)->Result<(u64,String
     if !src.metadata.is_file(){return Err(refused("Copy requires a regular file"));}
     one_link(src.file())?;
     let dst=scoped_path(root,dst)?;
-    let p=parent(root,&dst)?;
     let mut f=src.file().try_clone().map_err(io_error)?;
     drop(src);
+    let p=parent(root,&dst)?;
     publish(&p,&dst,&mut f,false,cancel)
 }
 pub fn write(root:&Path,dst:&str,content:&str,cancel:&AtomicBool)->Result<(u64,String),String>{
