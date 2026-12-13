@@ -43,6 +43,7 @@ RUN set -eu; \
     grep " node-v${NODE_VERSION}-linux-x64.tar.xz$" "SHASUMS256.txt" | sha256sum -c -; \
     mkdir -p /opt/node; \
     tar -xJf "node-v${NODE_VERSION}-linux-x64.tar.xz" --strip-components=1 -C /opt/node; \
+    export PATH="/opt/node/bin:$PATH"; \
     HOME=/worker PUPPETEER_CACHE_DIR=/worker/.cache/puppeteer PLAYWRIGHT_BROWSERS_PATH=/worker/.cache/ms-playwright \
       /opt/node/bin/npm install --global --prefix /opt/node --no-audit --no-fund "hyperframes@${HYPERFRAMES_VERSION}"; \
     /opt/node/bin/node -e "const p=require('/opt/node/lib/node_modules/hyperframes/package.json'); if(p.version !== '${HYPERFRAMES_VERSION}') process.exit(1)"; \
