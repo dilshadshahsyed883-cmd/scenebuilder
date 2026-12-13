@@ -489,10 +489,12 @@ def _find_browser() -> Path:
         if found:
             candidates.append(found)
     roots = (
+        Path(os.environ.get("HYPERFRAMES_CACHE_DIR", str(Path.home() / ".cache" / "hyperframes"))),
         Path(os.environ.get("PUPPETEER_CACHE_DIR", str(Path.home() / ".cache" / "puppeteer"))),
         Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH", str(Path.home() / ".cache" / "ms-playwright"))),
     )
     patterns = (
+        "chrome/chrome-headless-shell/linux-*/chrome-headless-shell-linux64/chrome-headless-shell",
         "chrome/linux-*/chrome-linux64/chrome",
         "chrome-headless-shell/linux-*/chrome-headless-shell-linux64/chrome-headless-shell",
         "chrome/linux-*/chrome-linux/chrome",
