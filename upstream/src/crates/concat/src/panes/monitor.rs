@@ -410,9 +410,11 @@ impl MonitorPane {
                                 // The persistent browser capture runs at its fixed
                                 // full-HD viewport; resize its straight-alpha RGBA PNG
                                 // below to the monitor's selected quality tier.
-                                let png = concat_mcp::hyperframes_preview_frame(
+                                let frame_rate = settings.rate_num as f64 / settings.rate_den.max(1) as f64;
+                                let png = concat_mcp::hyperframes_preview_frame_at_rate(
                                     &project_root.to_string_lossy(),
                                     external.source_time,
+                                    frame_rate,
                                     1920,
                                     1080,
                                     serde_json::Value::Null,

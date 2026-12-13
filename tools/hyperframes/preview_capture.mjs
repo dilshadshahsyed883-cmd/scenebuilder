@@ -180,7 +180,8 @@ try {
       if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(compositionId)
           || !Number.isFinite(timeSeconds) || timeSeconds < 0
           || !Number.isSafeInteger(frameIndex) || frameIndex < 0
-          || frameRate !== 30 || Math.abs(timeSeconds * frameRate - frameIndex) > 1e-6
+          || !Number.isFinite(frameRate) || frameRate < 1 || frameRate > 240
+          || Math.abs(timeSeconds * frameRate - frameIndex) > 1e-6
           || request.width !== 1920 || request.height !== 1080) throw new Error("Invalid frame request");
       const page = await getPage(compositionId);
       const seek = await page.evaluate(async ({ time, transform, compositionId }) => {

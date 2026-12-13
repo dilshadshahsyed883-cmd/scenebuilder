@@ -45,6 +45,18 @@ pub fn hyperframes_preview_frame(
     hyperframes::preview_frame(project_root, time, width, height, transform)
 }
 
+/// Captures a native-monitor frame on the open project's exact frame-rate grid.
+pub fn hyperframes_preview_frame_at_rate(
+    project_root: &str,
+    time: f64,
+    frame_rate: f64,
+    width: u32,
+    height: u32,
+    transform: serde_json::Value,
+) -> Result<Vec<u8>, concat_api::ApiError> {
+    hyperframes::preview_frame_at_rate(project_root, time, frame_rate, width, height, transform)
+}
+
 /// Current revision of the project-local HyperFrames preview sources.
 pub fn hyperframes_preview_revision(project_root: &str) -> Result<u64, concat_api::ApiError> {
     hyperframes::preview_revision(project_root)

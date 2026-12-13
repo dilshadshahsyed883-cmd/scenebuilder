@@ -686,6 +686,7 @@ fn ensure_capture_session(
 fn capture_frame(
     session: &Arc<Mutex<CaptureSession>>,
     time: f64,
+    frame_rate: f64,
     width: u32,
     height: u32,
     transform: &Value,
@@ -693,12 +694,15 @@ fn capture_frame(
     if width != 1920 || height != 1080 {
         return Err(invalid("HyperFrames monitor capture requires the fixed 1920x1080 browser viewport"));
     }
-    let frame_index = (time * 30.0).round();
+    if !frame_rate.is_finite() || !(1.0..=240.0).contains(&frame_rate) {
+        return Err(invalid("HyperFrames monitor frame rate must be finite and within 1..240 fps"));
+    }
+    let frame_index = (time * frame_rate).round();
     if !frame_index.is_finite() || frame_index < 0.0 || frame_index > 9_007_199_254_740_991.0 {
-        return Err(invalid("HyperFrames monitor time is outside the supported 30-fps frame range"));
+        return Err(invalid("HyperFrames monitor time is outside the supported frame range"));
     }
     let frame_index = frame_index as u64;
-    let capture_time = frame_index as f64 / 30.0;
+    let capture_time = frame_index as f64 / frame_rate;
     let mut capture = session.lock().map_err(|_| failed("HyperFrames capture session unavailable"))?;
     let cache_candidate = capture.last_size == (width, height)
         && (capture.last_time - capture_time).abs() < 0.0005
@@ -714,7 +718,7 @@ fn capture_frame(
         "compositionId":"root",
         "timeSeconds":capture_time,
         "frameIndex":frame_index,
-        "frameRate":30,
+        "frameRate":frame_rate,
         "width":width,
         "height":height,
         "transform":transform
@@ -743,6 +747,7 @@ fn capture_frame(
             }))?;
         let same_frame = response.header.get("compositionId").and_then(Value::as_str) == Some("root")
             && response.header.get("frameIndex").and_then(Value::as_u64) == Some(frame_index)
+            && response.header.get("frameRate").and_then(Value::as_f64) == Some(frame_rate)
             && response.header.get("timeSeconds").and_then(Value::as_f64) == Some(capture_time);
         if response.header.get("id").and_then(Value::as_u64) == Some(id) || same_frame {
             break response;
@@ -758,7 +763,7 @@ fn capture_frame(
     if header.get("protocolVersion").and_then(Value::as_u64) != Some(FRAME_TRANSFER_PROTOCOL_VERSION)
         || header.get("compositionId").and_then(Value::as_str) != Some("root")
         || header.get("frameIndex").and_then(Value::as_u64) != Some(frame_index)
-        || header.get("frameRate").and_then(Value::as_u64) != Some(30)
+        || header.get("frameRate").and_then(Value::as_f64) != Some(frame_rate)
         || header.get("timeSeconds").and_then(Value::as_f64) != Some(capture_time)
         || header.get("width").and_then(Value::as_u64) != Some(1920)
         || header.get("height").and_then(Value::as_u64) != Some(1080)
@@ -833,10 +838,23 @@ pub(super) fn preview_frame(
     height: u32,
     transform: Value,
 ) -> Result<Vec<u8>, ApiError> {
-    if !time.is_finite() || time < 0.0 || !(2..=4096).contains(&width) || !(2..=4096).contains(&height)
+    preview_frame_at_rate(project_root, time, 30.0, width, height, transform)
+}
+
+pub(super) fn preview_frame_at_rate(
+    project_root: &str,
+    time: f64,
+    frame_rate: f64,
+    width: u32,
+    height: u32,
+    transform: Value,
+) -> Result<Vec<u8>, ApiError> {
+    if !time.is_finite() || time < 0.0 || !frame_rate.is_finite()
+        || !(1.0..=240.0).contains(&frame_rate)
+        || !(2..=4096).contains(&width) || !(2..=4096).contains(&height)
         || u64::from(width) * u64::from(height) > 16_777_216
     {
-        return Err(invalid("Invalid HyperFrames preview time or frame dimensions"));
+        return Err(invalid("Invalid HyperFrames preview time, frame rate or frame dimensions"));
     }
     let root = canonical_project(project_root)?;
     let workspace = root.join(WORKSPACE_NAME);
@@ -858,7 +876,7 @@ pub(super) fn preview_frame(
         stop_capture(&root);
         return Err(error);
     }
-    capture_frame(&capture, time, width, height, &transform)
+    capture_frame(&capture, time, frame_rate, width, height, &transform)
 }
 
 fn preview_session(args: &Value) -> Result<PreviewSession, ApiError> {

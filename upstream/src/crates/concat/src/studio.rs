@@ -2476,16 +2476,21 @@ fn live_hyperframes_revision(session: &Session) -> Result<Option<String>, concat
     Ok(Some(revisions.join("\n")))
 }
 
-fn hyperframes_preview_provider() -> concat_api::ExternalLayerProvider {
-    Arc::new(|sources| {
+fn live_hyperframes_frame_rate(session: &Session) -> f64 {
+    let settings = session.settings();
+    settings.rate_num as f64 / settings.rate_den.max(1) as f64
+}
+
+fn hyperframes_preview_provider(frame_rate: f64) -> concat_api::ExternalLayerProvider {
+    Arc::new(move |sources| {
         let (width, height) = sources.dimensions();
         for external in sources.external_layers() {
             let workspace = external.path.strip_prefix("hyperframes://")
                 .ok_or_else(|| "Invalid HyperFrames workspace reference".to_owned())?;
             let project_root = Path::new(workspace).parent()
                 .ok_or_else(|| "HyperFrames workspace has no project root".to_owned())?;
-            let png = concat_mcp::hyperframes_preview_frame(
-                &project_root.to_string_lossy(), external.source_time, 1920, 1080,
+            let png = concat_mcp::hyperframes_preview_frame_at_rate(
+                &project_root.to_string_lossy(), external.source_time, frame_rate, 1920, 1080,
                 serde_json::Value::Null,
             ).map_err(|error| error.to_string())?;
             let mut overlay = image::load_from_memory(&png)
@@ -3373,6 +3378,7 @@ impl Studio {
             if output.is_some() { return Err(ApiError::new(ErrorCode::Refused,"Live preview is inline only")); }
             if width.is_some()!=height.is_some(){return Err(ApiError::invalid("Supply both preview dimensions"));}
             let session=self.session.as_ref().ok_or_else(||ApiError::new(ErrorCode::NotOpen,"Project closed"))?;
+            let frame_rate = live_hyperframes_frame_rate(session);
             return concat_api::live_session_picture_with_external_layers(
                 session,
                 &self.host.titles,
@@ -3386,9 +3392,10 @@ impl Studio {
                             .ok_or_else(|| "Invalid HyperFrames workspace reference".to_owned())?;
                         let project_root = Path::new(workspace).parent()
                             .ok_or_else(|| "HyperFrames workspace has no project root".to_owned())?;
-                        let png = concat_mcp::hyperframes_preview_frame(
+                        let png = concat_mcp::hyperframes_preview_frame_at_rate(
                             &project_root.to_string_lossy(),
                             external.source_time,
+                            frame_rate,
                             1920,
                             1080,
                             serde_json::Value::Null,
@@ -3429,7 +3436,7 @@ impl Studio {
                         frame_ids: frame_ids.clone(), max_side: *max_side, start_index: *start_index,
                         batch_limit: *batch_limit, concurrency: *concurrency, external_revision,
                     },
-                    hyperframes_preview_provider(),
+                    hyperframes_preview_provider(live_hyperframes_frame_rate(session)),
                 )?;
                 return Ok(Reply::Document(result));
             }
@@ -3448,7 +3455,7 @@ impl Studio {
                 let external_revision = live_hyperframes_revision(session)?;
                 let result = self.host.preview_jobs.resume_with_external_layers(
                     session, &self.host.titles, &self.host.monitor, job, mode, *concurrency,
-                    external_revision, hyperframes_preview_provider(),
+                    external_revision, hyperframes_preview_provider(live_hyperframes_frame_rate(session)),
                 )?;
                 return Ok(Reply::Document(result));
             }
