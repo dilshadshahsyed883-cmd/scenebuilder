@@ -578,13 +578,36 @@ impl Backend for ReplayBackend<'_> {
     fn call(&mut self, request: Request) -> Result<Value, ApiError> {
         match request {
             request @ Request::HyperFramesImport { .. } => {
-                let result = self.inner.call(request)?;
+                let mut result = self.inner.call(request)?;
+                let active_id = super::active(&result)?
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                if active_id != self.existing.timeline_id {
+                    return Err(ApiError::new(
+                        ErrorCode::Refused,
+                        "The active timeline changed during import retry. Select the timeline containing the existing render clip and retry.",
+                    ));
+                }
+                hide_existing_clip(&mut result, &self.existing);
                 self.after_media_import = true;
                 Ok(result)
             }
             Request::ProjectGet { path } => {
                 let mut view = self.inner.call(Request::ProjectGet { path })?;
                 if self.after_media_import && !self.replayed_add {
+                    let active_id = super::active(&view)?
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    if active_id != self.existing.timeline_id {
+                        return Err(ApiError::new(
+                            ErrorCode::Refused,
+                            "The active timeline changed during import retry. Select the timeline containing the existing render clip and retry.",
+                        ));
+                    }
                     hide_existing_clip(&mut view, &self.existing);
                 }
                 Ok(view)
