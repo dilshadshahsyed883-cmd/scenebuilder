@@ -234,8 +234,15 @@ pub(super) fn cancel(args: Value) -> Result<Value,ApiError> {
         if matches!(state.phase.as_str(),"importing"|"imported") { return Err(refused("Import has started or completed; render cancellation cannot undo timeline edits")); }
         control.cancel.store(true,Ordering::SeqCst);
         if state.phase == "ready" {
-            if let Some(output) = &state.output { fs::remove_file(output).map_err(|e|failed(format!("Could not remove cancelled render: {e}")))?; }
-            state.output = None; state.phase = "cancelled".into();
+            if let Some(output) = &state.output {
+                match fs::remove_file(output) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(failed(format!("Could not remove cancelled render {}: {error}",output.display()))),
+                }
+            }
+            state.output = None;
+            state.phase = "cancelled".into();
             state.progress = Some(json!({"stage":"cancelled","percent":null}));
         }
     }
@@ -1070,12 +1077,50 @@ impl Drop for WorkspaceLock { fn drop(&mut self) { let _ = fs::remove_file(&self
 
 /// Cancel and reap capture/encoding before the MCP backend is torn down.
 pub(super) fn shutdown() {
-    let controls = match jobs().lock() { Ok(jobs) => jobs.values().cloned().collect::<Vec<_>>(), Err(_) => return };
-    for control in &controls { control.cancel.store(true,Ordering::SeqCst); }
+    let controls = match jobs().lock() {
+        Ok(jobs) => jobs.values().cloned().collect::<Vec<_>>(),
+        Err(_) => return,
+    };
+
+    // Imported media belongs to the project and must survive MCP shutdown.
+    // Importing is a foreground GUI transaction; do not race it by deleting
+    // its source file while the edit is being committed.
+    for control in &controls {
+        if let Ok(mut state) = control.state.lock() {
+            if matches!(state.phase.as_str(), "importing" | "imported") {
+                continue;
+            }
+            control.cancel.store(true, Ordering::SeqCst);
+            if state.phase == "ready" {
+                if let Some(output) = state.output.take() {
+                    let _ = fs::remove_file(output);
+                }
+                state.phase = "cancelled".into();
+                state.progress = Some(json!({"stage":"cancelled","percent":null}));
+            }
+        }
+    }
+
     for control in controls {
         if let Ok(mut handle) = control.worker.lock() {
-            if let Some(handle) = handle.take() { let _ = handle.join(); }
-        };
+            if let Some(handle) = handle.take() {
+                let _ = handle.join();
+            }
+        }
+
+        // A worker can finish between the cancellation signal and join.
+        // Reconcile its final state and remove every unimported output.
+        if let Ok(mut state) = control.state.lock() {
+            if !matches!(state.phase.as_str(), "importing" | "imported") {
+                if let Some(output) = state.output.take() {
+                    let _ = fs::remove_file(output);
+                }
+                if state.phase == "ready" {
+                    state.phase = "cancelled".into();
+                    state.progress = Some(json!({"stage":"cancelled","percent":null}));
+                }
+            }
+        }
     }
 }
 

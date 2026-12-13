@@ -420,15 +420,22 @@ fn status(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
 fn cancel(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     let path = required_string(&args, "path")?;
     let job_id = required_string(&args, "jobId")?;
-    if let Some(meta) = metadata_for(job_id, path)? {
-        if meta.receipt.is_some() || meta.phase == "imported" {
-            return Err(ApiError::new(
-                ErrorCode::Refused,
-                "This render is already imported. Use the editor Undo action to reverse its timeline insertion.",
-            ));
-        }
+    let meta = metadata_for(job_id, path)?.ok_or_else(|| {
+        ApiError::new(
+            ErrorCode::Refused,
+            "Unknown render job. Cancellation is limited to jobs started in this MCP session.",
+        )
+    })?;
+    if meta.receipt.is_some() || meta.phase == "imported" {
+        return Err(ApiError::new(
+            ErrorCode::Refused,
+            "This render is already imported. Use the editor Undo action to reverse its timeline insertion.",
+        ));
     }
-    let result = crate::hyperframes::run("hyperframes_render_cancel", args, backend)?;
+
+    // Do not report cancellation as complete until the worker has reaped its
+    // browser/encoder process tree and finalized output cleanup.
+    let result = cancel_and_wait(path, job_id, backend)?;
     remember_phase(job_id, result["phase"].as_str().unwrap_or("unknown"));
     Ok(result)
 }
