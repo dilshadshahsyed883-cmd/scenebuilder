@@ -2551,6 +2551,14 @@ fn expand_hyperframes_timeline_clips(
         if workspace != expected_workspace || !workspace.starts_with(&project_root) {
             return Err("HyperFrames preview source must reference this project's HyperFrames workspace".into());
         }
+        let index_path = workspace.join("index.html");
+        let index_meta = std::fs::symlink_metadata(&index_path)
+            .map_err(|error| format!("HyperFrames index.html is unavailable: {error}"))?;
+        if index_meta.file_type().is_symlink() || !index_meta.is_file()
+            || !index_path.canonicalize().map_err(|error| error.to_string())?.starts_with(&workspace)
+        {
+            return Err("HyperFrames index.html must be a regular file inside its workspace".into());
+        }
         let manifest_path = workspace.join("scene-builder-bindings.json");
         let manifest_meta = match std::fs::symlink_metadata(&manifest_path) {
             Ok(metadata) => metadata,
@@ -2677,6 +2685,7 @@ fn expand_hyperframes_timeline_clips(
             layer.id = format!("{}__hf__{}", clip.id, composition_id);
             layer.hyperframes_composition_id = Some(composition_id.to_owned());
             layer.kind = concat_export::ClipKind::Layer;
+            layer.hidden = false;
             layer.start = timeline_start;
             layer.duration = duration;
             layer.source_start = source_offset;
