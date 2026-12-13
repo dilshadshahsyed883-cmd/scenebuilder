@@ -45,7 +45,7 @@ RUN set -eu; \
     tar -xJf "node-v${NODE_VERSION}-linux-x64.tar.xz" --strip-components=1 -C /opt/node; \
     HOME=/worker PUPPETEER_CACHE_DIR=/worker/.cache/puppeteer PLAYWRIGHT_BROWSERS_PATH=/worker/.cache/ms-playwright \
       /opt/node/bin/npm install --global --prefix /opt/node --no-audit --no-fund "hyperframes@${HYPERFRAMES_VERSION}"; \
-    /opt/node/bin/node -e "const p=require('/opt/node/lib/node_modules/hyperframes/package.json'); if(p.version !== process.env.HYPERFRAMES_VERSION) process.exit(1)"; \
+    /opt/node/bin/node -e "const p=require('/opt/node/lib/node_modules/hyperframes/package.json'); if(p.version !== '${HYPERFRAMES_VERSION}') process.exit(1)"; \
     rm -f "node-v${NODE_VERSION}-linux-x64.tar.xz" "SHASUMS256.txt"; \
     chown -R 10001:10001 /worker/.cache
 COPY cloud_render/scenebuilder/hybrid/ /opt/app/cloud_render/scenebuilder/hybrid/
@@ -75,6 +75,7 @@ RUN set -eu; \
 RUN /opt/venv/bin/python -c "from faster_whisper import download_model; download_model('small', cache_dir='/worker/asr-models')" \
     && chown -R 10001:10001 /worker/asr-models
 ENV CONCAT_ASR_MODEL_CACHE=/worker/asr-models
+ENV HOME=/worker
 ENV PATH=/opt/node/bin:/opt/venv/bin:$PATH
 ENV HYPERFRAMES_NO_TELEMETRY=1
 ENV DO_NOT_TRACK=1
