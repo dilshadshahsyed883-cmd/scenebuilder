@@ -292,7 +292,13 @@ fn rename_handle(
     // Retry only transient sharing/lock violations; never switch to a
     // path-based rename, overwrite, or weaker authorization path.
     let off=std::mem::offset_of!(RenameInfo,name);
-    let bytes=(off+name.len()*std::mem::size_of::<u16>()).max(std::mem::size_of::<RenameInfo>());
+    let file_name_bytes=(name.len()-1)*std::mem::size_of::<u16>();
+    // Windows validates FILE_INFORMATION_LENGTH against sizeof(FILE_RENAME_INFO)
+    // plus FileNameLength (the fixed struct includes one WCHAR and tail padding).
+    // Keep the NUL terminator in the copied buffer, but do not count it in
+    // FileNameLength.
+    let bytes=(std::mem::size_of::<RenameInfo>()+file_name_bytes)
+        .max(off+name.len()*std::mem::size_of::<u16>());
     let mut storage=vec![0usize;bytes.div_ceil(std::mem::size_of::<usize>())];
     let info=storage.as_mut_ptr().cast::<RenameInfo>();
     unsafe{
