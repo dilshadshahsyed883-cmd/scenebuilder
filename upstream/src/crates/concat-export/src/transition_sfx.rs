@@ -701,6 +701,7 @@ mod tests {
             std::sync::Arc::new(Clip::blank("in", "T1", ModelClipKind::Image, "still", 2.0, 2.0)),
         ]);
         let transition = Transition {
+            timing: Default::default(),
             id: "zoom".into(),
             duration: 0.4,
             intensity: None,
@@ -744,6 +745,7 @@ mod tests {
             std::sync::Arc::new(right),
         ]);
         let transition = Transition {
+            timing: Default::default(),
             id: "zoom".into(),
             duration: 0.4,
             intensity: Some(0.7),
@@ -803,6 +805,7 @@ mod tests {
         };
         project.active_mut().clips.extend([Arc::new(outgoing), Arc::new(incoming)]);
         let transition = Transition {
+            timing: Default::default(),
             id: "zoom".into(),
             duration: 0.5,
             intensity: Some(0.7),

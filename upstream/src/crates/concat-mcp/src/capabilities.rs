@@ -158,6 +158,21 @@ fn batch_limits() -> Value {
 
 fn policy(name: &str) -> Option<Policy> {
     Some(match name {
+        "hyperframes_doctor" => policy!(
+            PROJECT_READ, NO_BATCH, NO_TARGETS,
+            "Checks local HyperFrames prerequisites without changing project state.",
+            "environment_metadata_only", "not_applicable", "not_applicable"
+        ),
+        "hyperframes_project" | "hyperframes_context" | "hyperframes_media_audit"
+        | "hyperframes_prepare_sources" | "hyperframes_catalog" | "hyperframes_add"
+        | "hyperframes_compose" | "hyperframes_motion_assert" | "hyperframes_check"
+        | "hyperframes_media" | "hyperframes_captions" | "hyperframes_render" => policy!(
+            LIVE_HEADLESS, NO_BATCH, NO_TARGETS,
+            "Project-scoped HyperFrames workspace operation; declared schemas govern file replacement, revision checks and render insertion. ChatGPT makes editorial decisions.",
+            "hyperframes_quality_checks_and_scene_builder_preview_after_import",
+            "flattened_muted_mp4_then_native_project_export",
+            "browser_gpu_capture_and_encoding_required_not_verified"
+        ),
         "preset_catalogue" => policy!(
             LIVE_HEADLESS,
             NO_BATCH,
@@ -1117,6 +1132,9 @@ impl Entry {
             | "c_builder_open_generated" => {
                 ("c_builder_home_state", "c_builder_status.builderRevision")
             }
+            "hyperframes_prepare_sources" | "hyperframes_render" => (
+                "project_content", "hyperframes_context.revision",
+            ),
             _ if status("expectedRevision") != "not_present" => {
                 ("project_content", "project_summary.revision")
             }

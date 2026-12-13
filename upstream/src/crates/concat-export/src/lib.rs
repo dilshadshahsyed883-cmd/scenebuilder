@@ -2151,18 +2151,9 @@ fn compose_export_frame(
     effect_offset: Rational,
     frame_duration: Rational,
 ) -> Result<Frame, String> {
-    let (root_transitions, scoped_transitions) =
-        partition_compound_transitions(frame_plan, compound_paths, surface_ids, transitions)?;
-    let final_treatments = root_treatments_after_boundaries(treatments, &scoped_transitions);
-    let resolved_plan = resolve_compound_at(
-        compositor,
-        frame_plan,
-        compound_paths,
-        surface_ids,
-        treatments,
-        &scoped_transitions,
-        effect_offset,
-        frame_duration,
+    let (resolved_plan, final_treatments, root_transitions, _) = resolve_compound_frame(
+        compositor, frame_plan, compound_paths, surface_ids, treatments, transitions,
+        effect_offset, frame_duration,
     )?;
     Ok(composite_treated(
         &mut EffectClock {

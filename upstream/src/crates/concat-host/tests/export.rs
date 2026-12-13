@@ -1096,6 +1096,7 @@ fn fades_and_wipes_reach_the_picture() {
             clip_id: second.clone(),
             patch: ClipPatch {
                 transition_in: Some(Some(Transition {
+                    timing: Default::default(),
                     id: kind.to_owned(),
                     duration: 1.0,
                     intensity: None,
@@ -1585,6 +1586,7 @@ fn every_edit_still_exports() {
             clip_id: cam_clip.clone(),
             patch: ClipPatch {
                 transition_in: Some(Some(Transition {
+                    timing: Default::default(),
                     id: kind.to_owned(),
                     duration: 0.5,
                     intensity: None,

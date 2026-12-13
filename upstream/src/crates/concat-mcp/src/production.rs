@@ -4492,6 +4492,7 @@ mod compositing_inspect_tests {
             concat_project::model::MaskShape::Circle,
         ));
         overlay.transition_in = Some(concat_project::model::Transition {
+            timing: Default::default(),
             id: "cross-fade".into(),
             duration: 1.0,
             intensity: None,
