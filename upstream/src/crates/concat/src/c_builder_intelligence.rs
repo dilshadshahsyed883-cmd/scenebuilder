@@ -859,7 +859,7 @@ fn preferred_asset<'a>(
 /// Pick a deterministic, center-biased subclip window. Avoiding the extreme
 /// first/last frames reduces accidental black frames and hard cut-ins while
 /// preserving reproducible previews for a fixed seed.
-fn choose_video_trim(max_speed:1.0,trim_us:u64,seed:u64,shot_index:usize)->u64{
+fn choose_video_trim(max_trim_us:u64,seed:u64,shot_index:usize)->u64{
     if max_trim_us==0{return 0;}
     let margin=max_trim_us/4;
     let range=max_trim_us.saturating_sub(margin.saturating_mul(2)).saturating_add(1);
