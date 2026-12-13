@@ -671,16 +671,16 @@ fn capture_frame(
                 mpsc::RecvTimeoutError::Disconnected =>
                     "HyperFrames monitor browser disconnected".to_owned(),
             }))?;
-        if response.header.get("id").and_then(Value::as_u64) == Some(id) {
+        let same_frame = response.header.get("compositionId").and_then(Value::as_str) == Some("root")
+            && response.header.get("frameIndex").and_then(Value::as_u64) == Some(frame_index)
+            && response.header.get("timeSeconds").and_then(Value::as_f64) == Some(capture_time);
+        if response.header.get("id").and_then(Value::as_u64) == Some(id) || same_frame {
             break response;
         }
-        // A previous request can finish after its caller timed out. Its
-        // binary payload has already been drained by the reader thread.
+        // A previous request can finish after its caller timed out. Reuse it
+        // only when its composition and exact source-frame identity match.
     };
     let header = response.header;
-    if header.get("id").and_then(Value::as_u64) != Some(id) {
-        return Err(failed("HyperFrames browser returned a stale frame response"));
-    }
     if header.get("ok").and_then(Value::as_bool) != Some(true) {
         return Err(failed(header.get("error").and_then(Value::as_str)
             .unwrap_or("HyperFrames frame capture failed")));
