@@ -233,19 +233,22 @@ fn prune_metadata() {
     }
 }
 
-fn reap_stale_jobs(path: &str, root: &Path, backend: &mut dyn Backend) -> Result<(), ApiError> {
+fn reap_stale_jobs(backend: &mut dyn Backend) -> Result<(), ApiError> {
     let candidates = {
         let jobs = registry()
             .lock()
             .map_err(|_| ApiError::failed("Render lifecycle metadata is unavailable"))?;
         jobs.iter()
-            .filter(|(_, meta)| meta.project.as_path() == root && meta.receipt.is_none())
-            .map(|(job_id, _)| job_id.clone())
+            .filter(|(_, meta)| meta.receipt.is_none())
+            .map(|(job_id, meta)| (job_id.clone(), meta.clone()))
             .collect::<Vec<_>>()
     };
 
-    for job_id in candidates {
-        let status = match status_raw(path, &job_id, backend) {
+    // The underlying render registry has a process-wide limit. Reap stale
+    // entries across projects, not only the project starting the next job.
+    for (job_id, meta) in candidates {
+        let path = meta.project.to_string_lossy().into_owned();
+        let status = match status_raw(&path, &job_id, backend) {
             Ok(status) => status,
             Err(_) => {
                 remove_metadata(&job_id);
@@ -257,14 +260,13 @@ fn reap_stale_jobs(path: &str, root: &Path, backend: &mut dyn Backend) -> Result
         if matches!(phase.as_str(), "importing" | "imported") {
             continue;
         }
-        let Some(meta) = metadata_for(&job_id, path)? else { continue };
         let expired = meta.started.elapsed() >= JOB_TTL;
-        let stale = match workspace_state(path, root, &meta, &phase) {
+        let stale = match workspace_state(&path, &meta.project, &meta, &phase) {
             Ok((stale, _, _)) => stale,
             Err(_) => true,
         };
         if (expired || stale) && active_phase(&phase) {
-            let stopped = cancel_and_wait(path, &job_id, backend)?;
+            let stopped = cancel_and_wait(&path, &job_id, backend)?;
             remember_phase(&job_id, stopped["phase"].as_str().unwrap_or("cancelled"));
         }
     }
@@ -277,7 +279,7 @@ fn start(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     let expected_revision = required_string(&args, "expectedRevision")?.to_owned();
     let root = canonical_project(path)?;
 
-    reap_stale_jobs(path, &root, backend)?;
+    reap_stale_jobs(backend)?;
     {
         let jobs = registry()
             .lock()
