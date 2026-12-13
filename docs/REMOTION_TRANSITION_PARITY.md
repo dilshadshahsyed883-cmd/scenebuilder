@@ -51,8 +51,9 @@ output frame. The complete owning scope is exposed; simultaneous transitions sha
 strongest active shutter setting. Exact transition endpoints are left unblurred.
 
 This is distinct from a spatial blur or directional motion-blur-slide. Source and
-regression-test changes are committed, but tests/builds have not been run; real NVIDIA
-execution and desktop preview/export visual parity remain unverified.
+regression-test changes now cover the hybrid CUDA worker and desktop WGPU monitor
+preview, but tests/builds have not been run; real NVIDIA execution, visual preview
+acceptance and final local WGPU export parity remain unverified.
 
 ### Transition sound
 
