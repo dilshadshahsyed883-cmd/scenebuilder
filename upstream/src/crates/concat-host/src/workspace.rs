@@ -450,11 +450,13 @@ mod tests {
     fn write_publishes_verified_file_and_never_overwrites() {
         let root = test_root("write");
         let cancel = AtomicBool::new(false);
-        let (size, digest) = write(&root, "scenebuilder\\new.txt", "verified payload", &cancel).unwrap();
+        let target = root.join("new.txt");
+        let target_path = target.to_str().unwrap();
+        let (size, digest) = write(&root, target_path, "verified payload", &cancel).unwrap();
         assert_eq!(size, "verified payload".len() as u64);
         assert_eq!(digest, format!("{:x}", Sha256::digest(b"verified payload")));
-        assert_eq!(fs::read(root.join("new.txt")).unwrap(), b"verified payload");
-        let second = write(&root, "scenebuilder\\new.txt", "replacement", &cancel);
+        assert_eq!(fs::read(&target).unwrap(), b"verified payload");
+        let second = write(&root, target_path, "replacement", &cancel);
         assert!(second.is_err(), "generic filesystem writes must not overwrite existing files");
         assert_eq!(fs::read(root.join("new.txt")).unwrap(), b"verified payload");
         fs::remove_dir_all(root).unwrap();
@@ -469,13 +471,15 @@ mod tests {
 
         // Deliberately deny FILE_SHARE_DELETE as a preview/file watcher can.
         let blocker = OpenOptions::new().read(true).share_mode(1).open(&source).unwrap();
-        let error = move_file(&root, "scenebuilder\\source.txt", "scenebuilder\\destination.txt").unwrap_err();
+        let source_path = source.to_str().unwrap();
+        let destination_path = destination.to_str().unwrap();
+        let error = move_file(&root, source_path, destination_path).unwrap_err();
         assert!(error.contains("error 32"), "expected actionable Windows sharing error, got: {error}");
         assert!(source.exists());
         assert!(!destination.exists());
         drop(blocker);
 
-        move_file(&root, "scenebuilder\\source.txt", "scenebuilder\\destination.txt").unwrap();
+        move_file(&root, source_path, destination_path).unwrap();
         assert!(!source.exists());
         assert_eq!(fs::read(&destination).unwrap(), b"source remains recoverable");
         fs::remove_dir_all(root).unwrap();
