@@ -1,0 +1,7 @@
+# A centre-pixel probe with a visible anamorphic flare, at 8x8.
+[[probe]]
+name = "lens flare on grey"
+input = [0.2, 0.2, 0.2, 1.0]
+params = { density = 100.0, size = 0.04, size_variance = 0.0, speed = 0.0, direction = 0.0, seed = 1.0, lifetime = 8.0, fade = 0.0, opacity = 0.5, glow = 0.0, twinkle = 0.0 }
+expect = [0.21378903, 0.21126738, 0.20710337, 1.0]
+tolerance = 0.02

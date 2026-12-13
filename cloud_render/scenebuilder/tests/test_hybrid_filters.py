@@ -193,6 +193,31 @@ class CudaFilterTests(unittest.TestCase):
         cp.testing.assert_array_equal(first, again)
         self.assertGreater(float(cp.max(cp.abs(first[..., :3] - later[..., :3]))), 0)
 
+    def test_glow_uses_linear_light_premultiplication_and_preserves_alpha(self):
+        cp = self.cp
+        frame = cp.full((32, 32, 4), .5, dtype=cp.float32)
+        frame[..., 3] = .5
+        result = apply_cinematic_effect(frame, "concat.glow", 45)
+        bloom_display = (.5 ** 2.4 * .5) ** (1 / 2.4)
+        screened = 1 - (1 - .5) * (1 - bloom_display)
+        expected = .5 + (screened - .5) * .45
+        cp.testing.assert_allclose(result[..., :3], expected, atol=2e-5)
+        cp.testing.assert_array_equal(result[..., 3], frame[..., 3])
+
+    def test_glow_does_not_miss_off_grid_highlights_or_bloom_transparent_pixels(self):
+        cp = self.cp
+        frame = cp.zeros((32, 32, 4), dtype=cp.float32)
+        frame[..., 3] = 1
+        frame[1, 1, :3] = 1
+        result = apply_cinematic_effect(frame, "concat.glow", 45)
+        self.assertGreater(float(result[4, 4, 0]), 0.0)
+        transparent = cp.zeros((32, 32, 4), dtype=cp.float32)
+        transparent[1, 1, :3] = 1
+        transparent[1, 1, 3] = 0
+        no_bloom = apply_cinematic_effect(transparent, "concat.glow", 45)
+        self.assertEqual(float(no_bloom[4, 4, 0]), 0.0)
+        cp.testing.assert_array_equal(no_bloom[..., 3], transparent[..., 3])
+
     def test_trilinear_identity_with_asymmetric_channels_and_strides(self):
         cp = self.cp
         lut = CubeLut.parse(identity_cube()).upload()

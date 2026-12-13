@@ -17,6 +17,7 @@ fn new_procedural_overlays_load_as_native_gpu_effects() {
             .get(id)
             .unwrap_or_else(|| panic!("{id}: missing from built-in effect catalogue"));
         assert!(package.shader().is_some(), "{id}: missing preview shader");
+        assert!(!package.probes.is_empty(), "{id}: missing GPU colour probes");
         assert!(package.transition().is_none(), "{id}: overlay must not be a transition");
         assert!(
             package.check_fixtures().is_empty(),

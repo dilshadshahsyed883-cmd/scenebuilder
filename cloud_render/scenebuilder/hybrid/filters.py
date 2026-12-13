@@ -580,22 +580,58 @@ def _cinematic_effect_kernel():
 
 
 def _apply_glow(pixels, amount):
-    """Quarter-resolution premultiplied Gaussian bloom and screen blend on CUDA."""
+    """Quarter-resolution, linear-light Gaussian bloom with premultiplied alpha."""
     import cupy as cp
-    from cupyx.scipy.ndimage import gaussian_filter, zoom
+    from cupyx.scipy.ndimage import gaussian_filter
 
     source = cp.ascontiguousarray(rgba(pixels))
     height, width = source.shape[:2]
-    low = source[::4, ::4]
-    alpha = low[..., 3:4]
-    premultiplied = cp.concatenate((low[..., :3] * alpha, alpha), axis=2)
-    blurred = gaussian_filter(premultiplied, sigma=(4.0, 4.0, 0.0),
+    # Native glow blurs scene-linear light, then screens that bloom in the
+    # display encoding. The worker surfaces are BT.1886-encoded RGB.
+    rgb = source[..., :3]
+    linear = cp.sign(rgb) * cp.power(cp.abs(rgb), 2.4)
+    alpha = source[..., 3:4]
+    premultiplied = cp.concatenate((linear * alpha, alpha), axis=2)
+
+    # The native pass evaluates a 4x-shrunk Gaussian at the centre of each
+    # 4x4 source region. Area averaging avoids dropping bright pixels that
+    # happen not to land on a [::4, ::4] sampling coordinate.
+    padded_height = (height + 3) // 4 * 4
+    padded_width = (width + 3) // 4 * 4
+    if padded_height != height or padded_width != width:
+        premultiplied = cp.pad(
+            premultiplied,
+            ((0, padded_height - height), (0, padded_width - width), (0, 0)),
+            mode="edge",
+        )
+    low = premultiplied.reshape(
+        padded_height // 4, 4, padded_width // 4, 4, 4
+    ).mean(axis=(1, 3))
+    blurred = gaussian_filter(low, sigma=(4.0, 4.0, 0.0),
                               mode="nearest", truncate=3.0)
-    enlarged = zoom(blurred, (4.0, 4.0, 1.0), order=1,
-                    mode="nearest", prefilter=False)[:height, :width]
-    # The native WGSL pass screens the blurred premultiplied RGB directly.
-    bloom = cp.clip(enlarged[..., :3], 0.0, 1.0)
-    base = source[..., :3]
+
+    # Sample the quarter-size result with the same clamp-to-edge, bilinear
+    # coordinates as the native down_at(uv) texture read.
+    low_height, low_width = blurred.shape[:2]
+    x = cp.clip(cp.arange(width, dtype=cp.float32) / 4.0 - 0.375,
+                0.0, low_width - 1.0)
+    y = cp.clip(cp.arange(height, dtype=cp.float32) / 4.0 - 0.375,
+                0.0, low_height - 1.0)
+    x0 = cp.floor(x).astype(cp.int32)
+    y0 = cp.floor(y).astype(cp.int32)
+    x1 = cp.minimum(x0 + 1, low_width - 1)
+    y1 = cp.minimum(y0 + 1, low_height - 1)
+    tx = (x - x0)[None, :, None]
+    ty = (y - y0)[:, None, None]
+    top = blurred[y0[:, None], x0[None, :]] * (1.0 - tx) + blurred[y0[:, None], x1[None, :]] * tx
+    bottom = blurred[y1[:, None], x0[None, :]] * (1.0 - tx) + blurred[y1[:, None], x1[None, :]] * tx
+    enlarged = top * (1.0 - ty) + bottom * ty
+
+    # The blurred RGB is still premultiplied. Do not divide by its alpha:
+    # transparent pixels must contribute no bloom.
+    bloom_linear = enlarged[..., :3]
+    bloom = cp.sign(bloom_linear) * cp.power(cp.abs(bloom_linear), 1.0 / 2.4)
+    base = rgb
     bounded = cp.minimum(base, 1.0)
     screen = 1.0 - (1.0 - bounded) * (1.0 - bloom) + (base - bounded)
     result = cp.empty_like(source)
