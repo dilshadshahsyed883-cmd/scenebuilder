@@ -643,7 +643,9 @@ def restore(archive: Path, destination: Path) -> dict:
                     member = item.get("member")
                     digest = item.get("sha256")
                     size = item.get("size")
-                    if (relative in hyperframes_relative_paths or member not in members
+                    if (relative in hyperframes_relative_paths
+                            or not isinstance(member, str) or not SAFE_MEDIA.fullmatch(member)
+                            or member not in members
                             or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)
                             or type(size) is not int or size < 0
                             or members[member] != (digest, size)):
