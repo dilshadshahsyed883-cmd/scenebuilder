@@ -95,3 +95,75 @@ The final acceptance pass should export a representative 1080p timeline containi
 each new transition, clip effect and overlay, then compare the desktop preview and
 CUDA export for timing, alpha edges, highlight handling, frame-to-frame stability and
 render time. Do not mark production-ready until that GPU pass succeeds.
+
+
+## 4. Remotion transition semantics and parity boundary
+
+Remotion is a behavior reference, not a runtime dependency. The native renderer must
+continue to implement supported behavior through the existing Concat/CUDA path.
+
+The relevant Remotion model is:
+
+- A transition overlaps its outgoing and incoming scenes. Its frame duration is
+  subtracted from the combined sequence duration.
+- An overlay is composited over a cut without shortening either adjacent scene. It is
+  centered on the cut by default and may be shifted by an integer-frame offset.
+- A seam accepts one transition or one overlay, not adjacent transition/overlay items.
+  A transition must not exceed either neighboring scene's duration.
+- Timing can be linear or spring-based. Spring timing can be fitted to a fixed integer
+  frame duration; the curve must still reach its declared endpoint.
+- Transition motion blur samples nearby times. Remotion exposes shutter angle and sample
+  count; its documented defaults are 180 degrees and 16 samples. This is a quality/cost
+  trade-off, not a free visual toggle.
+- Transition sound can be attached to the presentation. Scene Builder's existing
+  render-only SFX projection remains the preferred native implementation because it
+  keeps generated cues out of the authored project.
+
+The current CUDA catalogue already contains native transition packages and several
+Remotion-inspired equivalents. That does **not** mean the complete Remotion presentation,
+timing, overlay or motion-blur APIs are implemented.
+
+### Explicit gaps to close before claiming parity
+
+1. **General timing curves:** the native transition model has deterministic half-open
+   frame spans, but does not yet expose a general per-transition linear/spring timing
+   contract across all native presentations.
+2. **Transition-wide temporal blur:** the existing motion-blur-slide transition and
+   clip-level animation blur are not equivalent to shutter-angle/sample-based temporal
+   blur on every transition presentation.
+3. **Cut-relative overlays:** procedural overlays support explicit timing and scope, but
+   a first-class “center this overlay on this cut, then apply a frame offset” authoring
+   operation is not yet documented as a native timeline contract.
+4. **Presentation coverage audit:** compare each Remotion presentation against the
+   existing native transition IDs before adding anything. Similar names or visual
+   resemblance are not proof of equivalent behavior. Prioritize genuinely missing
+   presentations such as ripple-style distortion only after confirming there is no
+   existing native equivalent.
+
+### Implementation order
+
+1. Add a versioned, bounded timing field to the shared project contract. Preserve current
+   defaults and exact start/end frame behavior.
+2. Add optional transition motion blur with bounded shutter angle and sample count.
+   Keep it disabled by default, cap the render cost, and implement it on CUDA rather
+   than falling back to CPU or rendering through Remotion.
+3. Add a cut-relative overlay placement helper that preserves the underlying clip
+   durations and validates the overlay against the adjacent scene boundaries.
+4. Audit the remaining Remotion presentations against the native catalogue and add
+   only unique effects, with desktop metadata, WGSL probes, CUDA kernels, preflight
+   validation and SFX mappings where appropriate.
+5. Compare desktop preview and a real NVIDIA CUDA export for frame timing, endpoints,
+   alpha edges, motion continuity, SFX placement and render cost.
+
+### Reference material
+
+- [Remotion transition overview](https://www.remotion.dev/docs/transitioning)
+- [TransitionSeries API](https://www.remotion.dev/docs/transitions/transitionseries)
+- [Remotion transition timings](https://www.remotion.dev/docs/transitions/timings/)
+- [Remotion motion blur](https://www.remotion.dev/docs/motion-blur/)
+- [Remotion transition audio](https://www.remotion.dev/docs/transitions/audio-transitions)
+- [HyperFrames upstream project](https://github.com/heygen-com/hyperframes)
+
+Do not vendor or copy implementation code from reference projects. Reimplement the
+required behavior against Scene Builder's existing contracts and retain each
+dependency's applicable licence and attribution requirements.
