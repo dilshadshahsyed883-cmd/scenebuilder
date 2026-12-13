@@ -45,6 +45,11 @@ pub fn hyperframes_preview_frame(
     hyperframes::preview_frame(project_root, time, width, height, transform)
 }
 
+/// Current revision of the project-local HyperFrames preview sources.
+pub fn hyperframes_preview_revision(project_root: &str) -> Result<u64, concat_api::ApiError> {
+    hyperframes::preview_revision(project_root)
+}
+
 /// Called by the GUI after a project has been saved and released.
 pub fn project_closed(path: &str) {
     powershell::project_closed(path);
