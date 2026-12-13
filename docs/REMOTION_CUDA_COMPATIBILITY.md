@@ -42,7 +42,9 @@ the existing frame-span convention and land exactly on both endpoints.
 For legacy transition aliases, the historical linear setting keeps the
 original desktop path. Selecting a non-linear curve routes that cut through its
 equivalent native package, so the desktop frame planner and CUDA worker apply the
-same curve without changing existing linear projects.
+same curve without changing existing linear projects. The Scene Builder MCP
+`clip_update` tool exposes this as `patch.transitionIn.timing`, with the same
+six values listed above.
 
 Temporal shutter-angle motion blur and cut-relative overlay placement remain separate
 parity gaps; timing curves do not imply those features are implemented.
