@@ -2524,7 +2524,7 @@ fn expand_hyperframes_timeline_clips(
     }
     let timeline = project.active();
     let visual_track_ids = timeline.clips.iter()
-        .filter(|clip| clip.kind.is_visual())
+        .filter(|clip| matches!(clip.kind, concat_project::model::ClipKind::Video | concat_project::model::ClipKind::Image))
         .map(|clip| clip.track_id.as_str())
         .collect::<HashSet<_>>();
     let track_order = timeline.tracks.iter().enumerate()
@@ -2639,7 +2639,7 @@ fn expand_hyperframes_timeline_clips(
             let offset_x = number("offsetX", 0.0, -2.0, 2.0)?;
             let offset_y = number("offsetY", 0.0, -2.0, 2.0)?;
             let rotation = number("rotation", 0.0, -360.0, 360.0)?;
-            if binding.get("alpha").and_then(serde_json::Value::as_bool).unwrap_or(true) != true {
+            if binding.get("alpha") != Some(&serde_json::Value::Bool(true)) {
                 return Err(format!("HyperFrames composition {composition_id} requires straight-alpha output"));
             }
             let blend = binding.get("blend").and_then(serde_json::Value::as_str).unwrap_or("normal");
