@@ -161,6 +161,8 @@ pub fn schema(name: &str) -> Value {
                         "speed":{"type":"number","minimum":0.1,"maximum":4,"default":1},
                         "opacity":{"type":"number","minimum":0,"maximum":1,"default":1},
                         "scale":{"type":"number","minimum":0.01,"maximum":10,"default":1},
+                        "stretchX":{"type":"number","minimum":0.01,"maximum":10,"default":1},
+                        "stretchY":{"type":"number","minimum":0.01,"maximum":10,"default":1},
                         "offsetX":{"type":"number","minimum":-2,"maximum":2,"default":0},
                         "offsetY":{"type":"number","minimum":-2,"maximum":2,"default":0},
                         "rotation":{"type":"number","minimum":-360,"maximum":360,"default":0},
@@ -194,6 +196,8 @@ pub fn schema(name: &str) -> Value {
                         "speed":{"type":"number","minimum":0.1,"maximum":4,"default":1},
                         "opacity":{"type":"number","minimum":0,"maximum":1,"default":1},
                         "scale":{"type":"number","minimum":0.01,"maximum":10,"default":1},
+                        "stretchX":{"type":"number","minimum":0.01,"maximum":10,"default":1},
+                        "stretchY":{"type":"number","minimum":0.01,"maximum":10,"default":1},
                         "offsetX":{"type":"number","minimum":-2,"maximum":2,"default":0},
                         "offsetY":{"type":"number","minimum":-2,"maximum":2,"default":0},
                         "rotation":{"type":"number","minimum":-360,"maximum":360,"default":0},
@@ -1604,6 +1608,8 @@ fn record_composition_binding(
     let speed = number("speed", 1.0);
     let opacity = number("opacity", 1.0);
     let scale = number("scale", 1.0);
+    let stretch_x = number("stretchX", 1.0);
+    let stretch_y = number("stretchY", 1.0);
     let offset_x = number("offsetX", 0.0);
     let offset_y = number("offsetY", 0.0);
     let rotation = number("rotation", 0.0);
@@ -1618,6 +1624,8 @@ fn record_composition_binding(
         || !speed.is_finite() || !(0.1..=4.0).contains(&speed)
         || !opacity.is_finite() || !(0.0..=1.0).contains(&opacity)
         || !scale.is_finite() || !(0.01..=10.0).contains(&scale)
+        || !stretch_x.is_finite() || !(0.01..=10.0).contains(&stretch_x)
+        || !stretch_y.is_finite() || !(0.01..=10.0).contains(&stretch_y)
         || !offset_x.is_finite() || !(-2.0..=2.0).contains(&offset_x)
         || !offset_y.is_finite() || !(-2.0..=2.0).contains(&offset_y)
         || !rotation.is_finite() || !(-360.0..=360.0).contains(&rotation)
@@ -1683,6 +1691,8 @@ fn record_composition_binding(
         "targetTrackPolicy":if target_track.is_some() { "explicit" } else { "topmost_visible_video" },
         "opacity":opacity,
         "scale":scale,
+        "stretchX":stretch_x,
+        "stretchY":stretch_y,
         "offsetX":offset_x,
         "offsetY":offset_y,
         "rotation":rotation,
