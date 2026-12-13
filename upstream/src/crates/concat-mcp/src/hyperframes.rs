@@ -1477,6 +1477,7 @@ fn record_composition_binding(
         "timelineId":timeline_id,
         "timelineStart":start,
         "timelineDuration":duration,
+        "compositionDuration":composition_duration,
         "sourceOffset":source_offset,
         "speed":speed,
         "trackIndex":track_index,

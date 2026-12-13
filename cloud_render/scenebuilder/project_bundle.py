@@ -132,9 +132,12 @@ def _validate_hyperframes_bindings(workspace: Path, available_paths: set[str]) -
         if not isinstance(timeline_id, str) or not timeline_id or len(timeline_id) > 128:
             raise TransferError("Invalid native timeline ID in HyperFrames binding")
         number(binding, "timelineStart", 0, 86400)
-        number(binding, "timelineDuration", 0.000001, 86400)
-        number(binding, "sourceOffset", 0, 86400)
-        number(binding, "speed", 0.1, 4)
+        timeline_duration = number(binding, "timelineDuration", 0.000001, 86400)
+        composition_duration = number(binding, "compositionDuration", 0.000001, 86400)
+        source_offset = number(binding, "sourceOffset", 0, 86400)
+        speed = number(binding, "speed", 0.1, 4)
+        if source_offset + timeline_duration * speed > composition_duration + 1e-6:
+            raise TransferError("HyperFrames binding source span exceeds its composition duration")
         number(binding, "opacity", 0, 1)
         number(binding, "scale", 0.01, 10)
         number(binding, "offsetX", -2, 2)
