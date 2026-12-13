@@ -49,8 +49,48 @@ same curve without changing existing linear projects. The Scene Builder MCP
 `clip_update` tool exposes this as `patch.transitionIn.timing`, with the same
 six values listed above.
 
-Temporal shutter-angle motion blur and cut-relative overlay placement remain separate
-parity gaps; timing curves do not imply those features are implemented.
+The hybrid CUDA worker now has opt-in, shutter-angle/sample-based temporal accumulation.
+Real CUDA execution and desktop-preview parity remain unverified; cut-relative overlay
+placement is still a separate implementation gap.
+
+### Transition-wide temporal shutter
+
+The hybrid CUDA worker accepts generic transition controls in the transition's `params`
+map:
+
+| Parameter | Default | Bounds | Meaning |
+| --- | ---: | ---: | --- |
+| `shutter_angle` | 0° | 0–360° | Exposure window as a fraction of one output frame; zero disables temporal blur |
+| `shutter_samples` | 8 | 2–16 | Deterministic symmetric temporal samples used to integrate the exposure |
+
+Example for a native transition:
+
+```json
+{
+  "id": "concat.cross-dissolve",
+  "duration": 1,
+  "params": {
+    "shutter_angle": 180,
+    "shutter_samples": 8
+  }
+}
+```
+
+The same generic parameters are accepted on compound parent-transition records. Sampling
+uses a centered exposure window, deterministic mirrored low-discrepancy positions and
+linear reconstruction between neighboring integer-frame renders. Weighted accumulation
+runs on CUDA with premultiplied-alpha handling. Exact transition endpoints remain
+unblurred.
+
+The sample count controls integration quality. Neighbor-frame weights are aggregated,
+so each affected render scope needs at most three distinct timeline-frame surfaces
+(current frame plus at most two neighbors), rather than one complete scene render per
+sample. The effect is disabled by default. It applies to the complete owning render scope;
+simultaneous transitions in that scope share the strongest active shutter setting.
+
+Source implementation and regression tests are committed, but tests/builds have not been
+executed under the repository's verification rules. Real NVIDIA execution and desktop
+preview/export parity are still pending acceptance.
 
 ## 2. Clip effects
 
@@ -156,9 +196,11 @@ timing, overlay or motion-blur APIs are implemented.
 
 ### Explicit gaps to close before claiming parity
 
-1. **Transition-wide temporal blur:** the existing motion-blur-slide transition and
-   clip-level animation blur are not equivalent to shutter-angle/sample-based temporal
-   blur on every transition presentation.
+1. **Transition-wide temporal blur:** opt-in shutter-angle/sample-based temporal
+   accumulation is now implemented in the hybrid CUDA render scope, with bounded
+   controls, endpoint preservation and alpha-aware accumulation. Regression tests are
+   authored but not executed; real NVIDIA execution and desktop preview/export parity
+   remain acceptance work.
 2. **Cut-relative overlays:** procedural overlays support explicit timing and scope, but
    a first-class “center this overlay on this cut, then apply a frame offset” authoring
    operation is not yet documented as a native timeline contract.
@@ -170,9 +212,9 @@ timing, overlay or motion-blur APIs are implemented.
 
 ### Implementation order
 
-1. Add optional transition motion blur with bounded shutter angle and sample count.
-   Keep it disabled by default, cap the render cost, and implement it on CUDA rather
-   than falling back to CPU or rendering through Remotion.
+1. **Temporal shutter source implementation:** committed on the hybrid CUDA worker;
+   execute the authorized verification suite and complete real-NVIDIA/desktop-preview
+   parity acceptance before marking this item done.
 2. Add a cut-relative overlay placement helper that preserves the underlying clip
    durations and validates the overlay against the adjacent scene boundaries.
 3. Audit the remaining Remotion presentations against the native catalogue and add
