@@ -93,6 +93,8 @@ COPY upstream/src/crates/concat/text-presets/ /opt/app/cloud_render/scenebuilder
 RUN ffmpeg -hide_banner -decoders 2>/dev/null | grep -q mjpeg_cuvid \
     && ffmpeg -hide_banner -decoders 2>/dev/null | grep -q h264_cuvid \
     && ffmpeg -hide_banner -filters 2>/dev/null | grep -q scale_cuda \
+    && ffmpeg -hide_banner -filters 2>/dev/null | grep -q hwupload_cuda \
+    && ffmpeg -hide_banner -filters 2>/dev/null | grep -q overlay_cuda \
     && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q h264_nvenc \
     && command -v ffprobe \
     && command -v node \
