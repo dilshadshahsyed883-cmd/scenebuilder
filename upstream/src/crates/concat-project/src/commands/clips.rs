@@ -417,11 +417,27 @@ pub(super) fn apply_with_locks(
                 return Err(invalid_geometry());
             }
             let timeline = project.active_mut();
-            if let Some(existing) = timeline.clips.iter().find(|clip| {
+            if let Some(index) = timeline.clips.iter().position(|clip| {
                 clip.extra.get("hyperframesWorkspace")
                     .and_then(serde_json::Value::as_str) == Some(workspace.as_str())
             }) {
-                return Ok(Outcome { created_id: Some(existing.id.clone()), applied: false });
+                let existing_id = timeline.clips[index].id.clone();
+                let existing_duration = timeline.clips[index].duration;
+                let previous_auto_duration = timeline.clips[index].extra
+                    .get("hyperframesAutoDuration")
+                    .and_then(serde_json::Value::as_f64)
+                    .unwrap_or(existing_duration);
+                if (existing_duration - previous_auto_duration).abs() <= 0.001 {
+                    let mut updated = (*timeline.clips[index]).clone();
+                    updated.duration = duration;
+                    updated.extra.insert(
+                        "hyperframesAutoDuration".to_owned(),
+                        serde_json::json!(duration),
+                    );
+                    timeline.clips[index] = Arc::new(updated);
+                    return Ok(Outcome { created_id: Some(existing_id), applied: true });
+                }
+                return Ok(Outcome { created_id: Some(existing_id), applied: false });
             }
             let track_id = first_free_track_above(timeline, start, duration, locked)
                 .unwrap_or_else(|| fresh_track(timeline, mint));
@@ -436,6 +452,10 @@ pub(super) fn apply_with_locks(
             clip.extra.insert(
                 "hyperframesWorkspace".to_owned(),
                 serde_json::json!(workspace),
+            );
+            clip.extra.insert(
+                "hyperframesAutoDuration".to_owned(),
+                serde_json::json!(duration),
             );
             timeline.clips.push(Arc::new(clip));
             Ok(Outcome { created_id: Some(id), applied: true })
