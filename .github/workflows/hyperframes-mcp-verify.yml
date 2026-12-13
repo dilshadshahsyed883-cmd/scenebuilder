@@ -92,6 +92,14 @@ jobs:
           "ORT_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append
           "$dir\lib" | Out-File -FilePath $env:GITHUB_PATH -Append
 
+      - name: Check Rust formatting
+        working-directory: upstream/src
+        run: cargo fmt --all -- --check
+
+      - name: Run HyperFrames Python bridge tests
+        working-directory: tools/hyperframes
+        run: python -m unittest -v test_bridge.py
+
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
         with:
