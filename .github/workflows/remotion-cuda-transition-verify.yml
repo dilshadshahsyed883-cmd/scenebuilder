@@ -27,11 +27,6 @@ on:
       - "upstream/src/crates/concat-project/**"
       - "upstream/src/Cargo.toml"
       - "upstream/src/Cargo.lock"
-      - "upstream/src/crates/concat-effects/**"
-      - "upstream/src/crates/concat-core/**"
-      - "upstream/src/crates/concat-project/**"
-      - "upstream/src/Cargo.toml"
-      - "upstream/src/Cargo.lock"
       - "upstream/src/crates/concat-effects/packages/concat.particles-film-scratches/**"
       - "cloud_render/scenebuilder/tests/test_hybrid_particles.py"
       - "cloud_render/scenebuilder/hybrid/particles.py"
@@ -59,6 +54,11 @@ on:
       - "cloud_render/scenebuilder/tests/test_hybrid_particles.py"
       - "cloud_render/scenebuilder/hybrid/particles.py"
       - ".github/workflows/remotion-cuda-transition-verify.yml"
+      - "upstream/src/crates/concat-effects/**"
+      - "upstream/src/crates/concat-core/**"
+      - "upstream/src/crates/concat-project/**"
+      - "upstream/src/Cargo.toml"
+      - "upstream/src/Cargo.lock"
   workflow_dispatch:
 
 permissions:
