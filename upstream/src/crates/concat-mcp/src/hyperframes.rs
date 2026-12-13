@@ -35,8 +35,8 @@ pub fn owned_render_job(project_root: &str, file: &str) -> Result<String, ApiErr
     render_jobs::owned_render_for_file(project_root, file)
 }
 
-pub fn preview_frame(project_root: &str, time: f64, width: u32, height: u32) -> Result<Vec<u8>, ApiError> {
-    render_jobs::preview_frame(project_root, time, width, height)
+pub fn preview_frame(project_root: &str, time: f64, width: u32, height: u32, transform: Value) -> Result<Vec<u8>, ApiError> {
+    render_jobs::preview_frame(project_root, time, width, height, transform)
 }
 
 /// Stop project-owned browser capture when the GUI closes the project.

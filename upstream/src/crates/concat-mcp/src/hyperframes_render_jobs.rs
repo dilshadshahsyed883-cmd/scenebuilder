@@ -270,6 +270,7 @@ struct CaptureSession {
     last_frame: Option<Vec<u8>>,
     last_time: f64,
     last_size: (u32, u32),
+    last_transform: Value,
 }
 
 fn captures() -> &'static Mutex<HashMap<String, Arc<Mutex<CaptureSession>>>> {
@@ -470,7 +471,7 @@ fn ensure_capture_session(
     }
     let session = Arc::new(Mutex::new(CaptureSession {
         child, stdin, responses, next_id: 1, last_frame: None,
-        last_time: f64::NAN, last_size: (0, 0),
+        last_time: f64::NAN, last_size: (0, 0), last_transform: Value::Null,
     }));
     captures().lock().map_err(|_| failed("HyperFrames capture registry unavailable"))?
         .insert(key, session.clone());
@@ -482,15 +483,19 @@ fn capture_frame(
     time: f64,
     width: u32,
     height: u32,
+    transform: &Value,
 ) -> Result<Vec<u8>, ApiError> {
     use base64::Engine;
     let mut capture = session.lock().map_err(|_| failed("HyperFrames capture session unavailable"))?;
-    if capture.last_size == (width, height) && (capture.last_time - time).abs() < 0.0005 {
+    if capture.last_size == (width, height)
+        && (capture.last_time - time).abs() < 0.0005
+        && capture.last_transform == *transform
+    {
         if let Some(frame) = capture.last_frame.as_ref() { return Ok(frame.clone()); }
     }
     let id = capture.next_id;
     capture.next_id = capture.next_id.saturating_add(1);
-    let request = json!({"cmd":"frame","id":id,"time":time,"width":width,"height":height});
+    let request = json!({"cmd":"frame","id":id,"time":time,"width":width,"height":height,"transform":transform});
     writeln!(capture.stdin, "{request}").map_err(|error| failed(format!("Could not send preview seek: {error}")))?;
     capture.stdin.flush().map_err(|error| failed(format!("Could not flush preview seek: {error}")))?;
     let deadline = Instant::now() + Duration::from_millis(1200);
@@ -521,6 +526,7 @@ fn capture_frame(
         capture.last_frame = Some(bytes.clone());
         capture.last_time = time;
         capture.last_size = (width, height);
+        capture.last_transform = transform.clone();
         return Ok(bytes);
     }
 }
@@ -552,6 +558,7 @@ pub(super) fn preview_frame(
     time: f64,
     width: u32,
     height: u32,
+    transform: Value,
 ) -> Result<Vec<u8>, ApiError> {
     if !time.is_finite() || time < 0.0 || !(2..=4096).contains(&width) || !(2..=4096).contains(&height)
         || u64::from(width) * u64::from(height) > 16_777_216
@@ -574,7 +581,7 @@ pub(super) fn preview_frame(
     let preview = ensure_preview_server(&root, &workspace)?;
     let server_url = preview.server_url.unwrap_or_else(|| format!("http://127.0.0.1:{}", preview.port));
     let capture = ensure_capture_session(&root, &workspace, &server_url)?;
-    capture_frame(&capture, time, width, height)
+    capture_frame(&capture, time, width, height, &transform)
 }
 
 fn preview_session(args: &Value) -> Result<PreviewSession, ApiError> {

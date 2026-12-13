@@ -40,8 +40,9 @@ pub fn hyperframes_preview_frame(
     time: f64,
     width: u32,
     height: u32,
+    transform: serde_json::Value,
 ) -> Result<Vec<u8>, concat_api::ApiError> {
-    hyperframes::preview_frame(project_root, time, width, height)
+    hyperframes::preview_frame(project_root, time, width, height, transform)
 }
 
 /// Called by the GUI after a project has been saved and released.
