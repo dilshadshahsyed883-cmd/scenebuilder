@@ -22,6 +22,7 @@ const MAX_JOBS: usize = 16;
 const MAX_OUTPUT_BYTES: usize = 32 * 1024;
 const DEFAULT_TIMEOUT_SECONDS: u64 = 30;
 const MAX_TIMEOUT_SECONDS: u64 = 300;
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 static NEXT_JOB: AtomicU64 = AtomicU64::new(0);
 
