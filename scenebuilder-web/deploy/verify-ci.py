@@ -1,4 +1,4 @@
-"""Require successful main push checks for the approved Concat Web commit."""
+"""Require successful manual main-branch Web checks for the approved commit."""
 import json
 import sys
 
@@ -12,7 +12,7 @@ def verified(payload, sha, workflow):
     if not isinstance(runs, list):
         return False
     return any(isinstance(run, dict) and run.get("head_sha") == sha
-               and run.get("head_branch") == "main" and run.get("event") == "push"
+               and run.get("head_branch") == "main" and run.get("event") == "workflow_dispatch"
                and run.get("status") == "completed" and run.get("conclusion") == "success"
                and run.get("path") == ".github/workflows/" + workflow
                and (run.get("repository") or {}).get("full_name") == REPO
@@ -25,5 +25,5 @@ if __name__ == "__main__":
     except (ValueError, TypeError, AttributeError, IndexError):
         ok = False
     if not ok:
-        sys.exit("Approved Web SHA has no successful required main push CI; deploy blocked")
+        sys.exit("Approved Web SHA has no successful required manual main-branch CI; deploy blocked")
     print("GITHUB_CI=PASS " + sys.argv[2])
