@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -18,6 +18,7 @@ mod queue;
 
 pub(crate) const SETTINGS_PAGE: i32 = 8;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const MAX_HELPER_STDERR_BYTES: usize = 8 * 1024;
 
 #[derive(Default)]
 pub(crate) struct AbortState {
@@ -262,6 +263,10 @@ fn run_script(
         .open(&path)
         .map_err(|_| "Could not create the temporary GPU helper.")?;
     let script = TemporaryScript(path);
+    // Windows PowerShell 5.1 treats a BOM-less .ps1 as the active ANSI code page.
+    // Prefix the UTF-8 signature so non-ASCII punctuation cannot corrupt parsing.
+    file.write_all(&[0xEF, 0xBB, 0xBF])
+        .map_err(|_| "Could not write the UTF-8 signature for the GPU helper.")?;
     file.write_all(include_bytes!("concat_gpu_client.ps1"))
         .map_err(|_| "Could not write the temporary GPU helper.")?;
     drop(file);
@@ -281,7 +286,7 @@ fn run_script(
         .args(["-Operation", task.name()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     if let Task::OfflineBundle { project, destination, cancel_file } = task {
         command.arg("-ProjectDir").arg(project);
         command.arg("-BundlePath").arg(destination);
@@ -298,6 +303,28 @@ fn run_script(
     let mut child = command
         .spawn()
         .map_err(|_| "Could not launch Windows PowerShell.")?;
+    // Drain stderr concurrently so a verbose PowerShell parser/runtime error
+    // cannot fill the pipe and deadlock the helper while stdout is streaming.
+    let stderr = child.stderr.take().expect("piped GPU helper diagnostics");
+    let stderr_reader = std::thread::spawn(move || {
+        let mut captured = Vec::with_capacity(MAX_HELPER_STDERR_BYTES);
+        let mut chunk = [0u8; 4096];
+        let mut truncated = false;
+        loop {
+            match stderr.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(count) => {
+                    let remaining = MAX_HELPER_STDERR_BYTES.saturating_sub(captured.len());
+                    let keep = count.min(remaining);
+                    captured.extend_from_slice(&chunk[..keep]);
+                    truncated |= keep < count;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        (captured, truncated)
+    });
     let mut input = child.stdin.take().expect("piped GPU helper input");
     if let Some(draft) = draft {
         if input.write_all(draft.as_bytes()).is_err() {
@@ -359,8 +386,19 @@ fn run_script(
             .map_err(|_| "Could not read the GPU helper exit status.")?
     };
 
+    let (stderr, stderr_truncated) = stderr_reader.join().unwrap_or_default();
     if (!status.success() && !explained_failure) || !reported {
-        return Err(format!("The GPU helper stopped unexpectedly ({status})."));
+        let mut message = format!("The GPU helper stopped unexpectedly ({status}).");
+        let diagnostic = String::from_utf8_lossy(&stderr);
+        let diagnostic = diagnostic.trim();
+        if !diagnostic.is_empty() {
+            message.push_str("\nPowerShell: ");
+            message.push_str(diagnostic);
+        }
+        if stderr_truncated {
+            message.push_str("\n[PowerShell diagnostics truncated after 8192 bytes.]");
+        }
+        return Err(message);
     }
     Ok(())
 }
