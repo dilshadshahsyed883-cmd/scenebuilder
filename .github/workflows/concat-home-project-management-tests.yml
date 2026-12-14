@@ -1,5 +1,17 @@
 name: Concat Home project management tests (source only)
 on:
+  push:
+    branches: [main]
+    paths:
+      - "upstream/src/crates/concat-host/src/project_delete.rs"
+      - "upstream/src/crates/concat-host/Cargo.toml"
+      - "upstream/src/crates/concat-mcp/src/**"
+      - "upstream/src/crates/concat/src/studio.rs"
+      - "upstream/src/crates/concat/src/lib.rs"
+      - "upstream/src/crates/concat/tests/test_home_project_management.py"
+      - "tools/home-project-source-check/Cargo.toml"
+      - "tools/home-project-source-check/src/**"
+      - ".github/workflows/concat-home-project-management-tests.yml"
   workflow_call:
     inputs:
       group:
@@ -31,8 +43,8 @@ jobs:
       - name: Select source checks from changed paths
         id: scope
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python3 tools/select_source_tests.py --base "$BASE" --head "$HEAD"
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
         with:
@@ -51,8 +63,13 @@ jobs:
         run: |
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat-host/src/projects.rs > /dev/null
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat-host/src/project_delete.rs > /dev/null
+          rustfmt --edition 2024 --emit stdout upstream/src/crates/concat-mcp/src/hyperframes.rs > /dev/null
+          rustfmt --edition 2024 --emit stdout upstream/src/crates/concat-mcp/src/hyperframes_render_jobs.rs > /dev/null
+          rustfmt --edition 2024 --emit stdout upstream/src/crates/concat-mcp/src/powershell.rs > /dev/null
+          rustfmt --edition 2024 --emit stdout upstream/src/crates/concat-mcp/src/lib.rs > /dev/null
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/panes/start.rs > /dev/null
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/studio.rs > /dev/null
+          rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/lib.rs > /dev/null
       - name: Execute production Rust filesystem unit tests without FFmpeg or EXE
         if: steps.scope.outputs.ui_only != 'true'
         run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --manifest-path tools/home-project-source-check/Cargo.toml --lib
