@@ -322,7 +322,7 @@ pub fn schema(name: &str) -> Value {
             "type":"object",
             "properties":{
                 "path":path,
-                "port":{"type":"integer","minimum":1024,"maximum":65535,"default":3002},
+                "port":{"type":"integer","minimum":1024,"maximum":65535,"default":3002,"description":"Preferred local port. If it is occupied, Scene Builder allocates an available project-scoped port and returns the actual port and serverUrl."},
                 "open":{"type":"boolean","default":false,"description":"Open HyperFrames Studio in the default browser. Defaults to false."}
             },
             "required":["path"],
