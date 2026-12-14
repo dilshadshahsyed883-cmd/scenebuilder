@@ -13,6 +13,18 @@ if (!browserPath || !previewUrl || !userDataDir) throw new Error("Browser path, 
 const maxPages = Math.max(1, Math.min(4, Number(process.env.HYPERFRAMES_MAX_PAGES) || 4));
 const softwareRenderer = /swiftshader|llvmpipe|softpipe|software rasterizer/i;
 const enabled = value => typeof value === "string" && value.startsWith("enabled");
+const desktopGpuVendors = new Map([
+  [0x10de, { name: "NVIDIA", pattern: /nvidia/i }],
+  [0x8086, { name: "Intel", pattern: /intel/i }],
+  [0x1002, { name: "AMD", pattern: /amd|ati|radeon/i }]
+]);
+let activeGpuVendor = null;
+const usesVerifiedHardwareWebgl = renderer => {
+  const description = `${renderer?.renderer || ""} ${renderer?.vendor || ""}`;
+  return !!activeGpuVendor && !!renderer?.renderer
+    && !softwareRenderer.test(description)
+    && activeGpuVendor.pattern.test(description);
+};
 const frameProtocolVersion = 2;
 let browser;
 const pages = new Map();
@@ -41,9 +53,9 @@ const reloadPages = async () => {
     await page.reload({ waitUntil: "domcontentloaded", timeout: 45000 });
     await waitForComposition(page);
     const renderer = await pageRenderer(page);
-    if (!renderer.renderer || softwareRenderer.test(renderer.renderer)
-        || !/nvidia/i.test(renderer.renderer + renderer.vendor)) {
-      throw new Error("Reloaded composition is not using NVIDIA hardware WebGL: " + (renderer.renderer || "unknown"));
+    if (!usesVerifiedHardwareWebgl(renderer)) {
+      throw new Error(`Reloaded composition is not using verified ${activeGpuVendor?.name || "desktop"} hardware WebGL: `
+        + (renderer.renderer || "unknown"));
     }
     page.__sceneBuilderGpu = renderer;
   }
@@ -97,8 +109,9 @@ const getPage = async compositionId => {
     });
     await waitForComposition(page);
     const renderer = await pageRenderer(page);
-    if (!renderer.renderer || softwareRenderer.test(renderer.renderer) || !/nvidia/i.test(renderer.renderer + renderer.vendor)) {
-      throw new Error("Composition page is not using NVIDIA hardware WebGL: " + (renderer.renderer || "unknown"));
+    if (!usesVerifiedHardwareWebgl(renderer)) {
+      throw new Error(`Composition page is not using verified ${activeGpuVendor?.name || "desktop"} hardware WebGL: `
+        + (renderer.renderer || "unknown"));
     }
     page.__sceneBuilderGpu = renderer;
     pages.set(compositionId, page);
@@ -134,8 +147,14 @@ try {
   const webglEnabled = enabled(features.webgl) || enabled(features.webgl2);
   const activeDevices = (gpu.devices || []).filter(device => device && device.active === true);
   if (!gpuRenderer || softwareRenderer.test(gpuRenderer) || !gpuCompositing || !webglEnabled
-      || !/nvidia/i.test(gpuRenderer + gpuVendor) || activeDevices.length !== 1) {
-    throw new Error("NVIDIA hardware GPU compositing/WebGL and one active physical GPU were not verified: " + gpuRenderer);
+      || activeDevices.length !== 1) {
+    throw new Error(
+      "Desktop preview requires verified hardware GPU compositing, WebGL and exactly one active physical GPU: "
+      + `renderer=${gpuRenderer || "unknown"}; vendor=${gpuVendor || "unknown"}; `
+      + `gpu_compositing=${features.gpu_compositing ?? "unknown"}; `
+      + `webgl=${features.webgl ?? "unknown"}/${features.webgl2 ?? "unknown"}; `
+      + `active_devices=${activeDevices.length}`
+    );
   }
   const activeDevice = activeDevices[0];
   const gpuDevice = {
@@ -146,11 +165,20 @@ try {
     driverVendor: String(activeDevice.driverVendor || ""),
     driverVersion: String(activeDevice.driverVersion || "")
   };
-  if (gpuDevice.vendorId !== 0x10de || !Number.isInteger(gpuDevice.deviceId) || gpuDevice.deviceId <= 0) {
-    throw new Error("Chrome did not expose a valid NVIDIA PCI vendor/device identity");
+  const selectedGpuVendor = desktopGpuVendors.get(gpuDevice.vendorId);
+  const deviceDescription = `${gpuRenderer} ${gpuVendor} ${gpuDevice.deviceString} ${gpuDevice.vendorString}`;
+  if (!selectedGpuVendor || !Number.isInteger(gpuDevice.deviceId) || gpuDevice.deviceId <= 0
+      || !selectedGpuVendor.pattern.test(deviceDescription)) {
+    const vendorId = Number.isInteger(gpuDevice.vendorId) ? `0x${gpuDevice.vendorId.toString(16)}` : String(gpuDevice.vendorId);
+    throw new Error(
+      "Chrome did not expose a matching supported NVIDIA, Intel or AMD PCI GPU identity: "
+      + `vendorId=${vendorId}; renderer=${gpuRenderer}; device=${gpuDevice.deviceString}`
+    );
   }
+  activeGpuVendor = selectedGpuVendor;
   process.stdout.write(JSON.stringify({
     ready: true, protocolVersion: frameProtocolVersion, gpuRenderer, gpuVendor,
+    gpuVendorName: activeGpuVendor.name,
     gpuFeatures: { gpuCompositing, webglEnabled },
     gpuDevice, activeGpuDeviceCount: activeDevices.length
   }) + "\n");
