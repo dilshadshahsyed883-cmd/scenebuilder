@@ -2461,6 +2461,7 @@ fn label_of(id: &str) -> String {
 fn live_hyperframes_revision(session: &Session) -> Result<Option<String>, concat_api::ApiError> {
     let mut roots = BTreeSet::new();
     for clip in session.flattened_clips() {
+        if clip.hidden { continue; }
         let Some(workspace) = clip.path.strip_prefix("hyperframes://") else { continue; };
         let root = Path::new(workspace).parent()
             .ok_or_else(|| concat_api::ApiError::failed("HyperFrames workspace has no project root"))?;
@@ -2593,7 +2594,7 @@ fn expand_hyperframes_timeline_clips(
 ) -> Result<(), String> {
     use std::path::Component;
 
-    if !clips.iter().any(|clip| clip.path.starts_with("hyperframes://")) {
+    if !clips.iter().any(|clip| !clip.hidden && clip.path.starts_with("hyperframes://")) {
         return Ok(());
     }
     let timeline = project.active();
@@ -2618,6 +2619,13 @@ fn expand_hyperframes_timeline_clips(
             expanded.push(clip);
             continue;
         };
+        // A hidden source must stay inert, even if its workspace is missing
+        // or its bindings are invalid. Toggling its eye must restore native
+        // preview without opening a browser or validating hidden assets.
+        if clip.hidden {
+            expanded.push(clip);
+            continue;
+        }
         let workspace = Path::new(workspace_text).canonicalize()
             .map_err(|error| format!("Could not resolve HyperFrames workspace: {error}"))?;
         let expected_workspace = project_root.join("HyperFrames").canonicalize()
@@ -2780,7 +2788,6 @@ fn expand_hyperframes_timeline_clips(
             layer.id = format!("{}__hf__{}", clip.id, composition_id);
             layer.hyperframes_composition_id = Some(composition_id.to_owned());
             layer.kind = concat_export::ClipKind::Layer;
-            layer.hidden = false;
             layer.start = timeline_start;
             layer.duration = duration;
             layer.source_start = source_offset;
@@ -17257,6 +17264,23 @@ mod overlay_thumbnail_cache_tests {
 #[cfg(test)]
 mod live_hyperframes_media_path_tests {
     use super::*;
+
+    #[test]
+    fn hidden_hyperframes_source_does_not_block_native_preview() {
+        let project = concat_project::model::Project::new();
+        let mut native = concat_export::ExportClip::blank(concat_export::ClipKind::Video, 0.0, 5.0, 0);
+        native.path = "native.mp4".into();
+        let mut hidden = concat_export::ExportClip::blank(concat_export::ClipKind::Layer, 0.0, 5.0, 1);
+        hidden.path = "hyperframes://missing-workspace".into();
+        hidden.hidden = true;
+        let original = vec![native, hidden];
+        let mut clips = original.clone();
+        // No project folder or workspace needs to exist when the source is
+        // hidden. The native footage and the hidden flag must survive intact.
+        expand_hyperframes_timeline_clips(&project, Path::new("missing-project"), &mut clips)
+            .expect("hidden HyperFrames must not prevent a native preview");
+        assert_eq!(clips, original);
+    }
 
     #[test]
     fn live_inspection_accepts_only_the_exact_job_owned_render() {

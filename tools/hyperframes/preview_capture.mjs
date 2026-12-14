@@ -56,14 +56,28 @@ const discardPage = async (compositionId, page) => {
   await page.close().catch(() => {});
 };
 const waitForComposition = async page => {
-  const state = await page.waitForFunction(() => {
-    const frame = document.getElementById("scene-builder-hyperframes-frame");
-    const documentInComposition = frame && frame.contentDocument;
-    if (!frame || !documentInComposition || documentInComposition.readyState !== "complete") return false;
-    if ((documentInComposition.body?.innerText || "").trim() === "Not found.") return "not-found";
+  // Studio sandboxes both documents without allow-same-origin. Even on the
+  // same HTTP server, parent-side contentDocument/contentWindow reads are
+  // forbidden. Puppeteer must enter the direct child frame's own context.
+  const wrapperUrl = new URL(page.url());
+  const compositionUrl = new URL(wrapperUrl);
+  if (wrapperUrl.origin !== origin || !wrapperUrl.pathname.endsWith("/scene-builder-preview.html")) {
+    throw new Error("Preview wrapper left its project-scoped route");
+  }
+  compositionUrl.pathname = compositionUrl.pathname.slice(0, -"/scene-builder-preview.html".length);
+  const compositionFrame = await page.waitForFrame(frame =>
+    frame.parentFrame() === page.mainFrame() && frame.url() === compositionUrl.toString(),
+  { timeout: 20000 });
+  const state = await compositionFrame.waitForFunction(() => {
+    if (document.readyState !== "complete") return false;
+    if ((document.body?.innerText || "").trim() === "Not found.") return "not-found";
     return "ready";
-  }, { timeout: 20000 }).then(handle => handle.jsonValue());
+  }, { timeout: 20000 }).then(async handle => {
+    try { return await handle.jsonValue(); }
+    finally { await handle.dispose(); }
+  });
   if (state !== "ready") throw new Error("Project composition route returned Not found (HTTP 404)");
+  return compositionFrame;
 };
 const withStageTimeout = (promise, timeoutMs, stage) => {
   let timer;
@@ -74,13 +88,8 @@ const withStageTimeout = (promise, timeoutMs, stage) => {
     })
   ]).finally(() => clearTimeout(timer));
 };
-const pageRenderer = async page => page.evaluate(() => {
-  const frame = document.getElementById("scene-builder-hyperframes-frame");
-  const documentInComposition = frame && frame.contentDocument;
-  if (!documentInComposition || documentInComposition.readyState !== "complete") {
-    return { renderer: "", vendor: "" };
-  }
-  const canvas = documentInComposition.createElement("canvas");
+const pageRenderer = async compositionFrame => compositionFrame.evaluate(() => {
+  const canvas = document.createElement("canvas");
   const gl = canvas.getContext("webgl2") || canvas.getContext("webgl");
   if (!gl) return { renderer: "", vendor: "" };
   const extension = gl.getExtension("WEBGL_debug_renderer_info");
@@ -120,8 +129,9 @@ const getPage = async compositionId => {
     if (!response || response.status() < 200 || response.status() >= 300) {
       throw new Error("Preview wrapper returned HTTP " + (response ? response.status() : "no response") + " at " + page.url());
     }
-    await waitForComposition(page);
-    const renderer = await pageRenderer(page);
+    const compositionFrame = await waitForComposition(page);
+    const renderer = await pageRenderer(compositionFrame);
+    page.__sceneBuilderCompositionFrame = compositionFrame;
     requireHardwareRenderer(renderer.renderer, renderer.vendor, "Desktop composition");
     page.__sceneBuilderGpu = renderer;
     pages.set(compositionId, page);
@@ -210,13 +220,32 @@ try {
       const page = await getPage(compositionId);
       let seek;
       try {
-        seek = await withStageTimeout(page.evaluate(async ({ time, transform, compositionId }) => {
-          if (typeof window.__sceneBuilderTransform !== "function" || typeof window.__sceneBuilderSeek !== "function") {
-            throw new Error("Scene Builder preview seek/transform bridge is unavailable");
-          }
-          window.__sceneBuilderTransform(transform || {});
-          return await window.__sceneBuilderSeek(time, compositionId);
-        }, { time: timeSeconds, transform: request.transform || {}, compositionId }), 15000, "HyperFrames seek/readiness");
+        seek = await withStageTimeout((async () => {
+          // CSS transforms belong to the outer iframe; runtime state belongs
+          // to the sandboxed composition. Do not weaken the server's CSP.
+          await page.evaluate(transform => {
+            if (typeof window.__sceneBuilderTransform !== "function") {
+              throw new Error("Scene Builder preview transform bridge is unavailable");
+            }
+            window.__sceneBuilderTransform(transform || {});
+          }, request.transform || {});
+          return await page.__sceneBuilderCompositionFrame.evaluate(async ({ time, compositionId }) => {
+            if (window.__playerReady && typeof window.__playerReady.then === "function") await window.__playerReady;
+            if (window.__renderReady && typeof window.__renderReady.then === "function") await window.__renderReady;
+            const timeline = window.__timelines && window.__timelines[compositionId];
+            if (!timeline || typeof timeline.pause !== "function" || typeof timeline.seek !== "function") {
+              throw new Error("HyperFrames composition timeline is unavailable: " + compositionId);
+            }
+            timeline.pause();
+            timeline.seek(time, false);
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const actualTime = typeof timeline.time === "function" ? timeline.time() : NaN;
+            if (!Number.isFinite(actualTime) || Math.abs(actualTime - time) > 0.0001) {
+              throw new Error("HyperFrames GSAP timeline did not reach the requested source time");
+            }
+            return { compositionId, timeSeconds: time, actualTime, seekMode: "direct-gsap" };
+          }, { time: timeSeconds, compositionId });
+        })(), 15000, "HyperFrames seek/readiness");
       } catch (error) {
         if (/timed out/i.test(String(error?.message || error))) await discardPage(compositionId, page);
         throw error;
