@@ -305,7 +305,7 @@ fn run_script(
         .map_err(|_| "Could not launch Windows PowerShell.")?;
     // Drain stderr concurrently so a verbose PowerShell parser/runtime error
     // cannot fill the pipe and deadlock the helper while stdout is streaming.
-    let stderr = child.stderr.take().expect("piped GPU helper diagnostics");
+    let mut stderr = child.stderr.take().expect("piped GPU helper diagnostics");
     let stderr_reader = std::thread::spawn(move || {
         let mut captured = Vec::with_capacity(MAX_HELPER_STDERR_BYTES);
         let mut chunk = [0u8; 4096];
