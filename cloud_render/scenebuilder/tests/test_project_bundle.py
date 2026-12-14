@@ -74,7 +74,9 @@ class TransferTests(unittest.TestCase):
         linked_media.parent.mkdir(parents=True)
         os.link(self.media, linked_media)
         (workspace / "index.html").write_text(
-            '<!doctype html><div data-composition-src="compositions/intro.html"></div>',
+            '<!doctype html><html><body><div id="root">'
+            '<div data-composition-id="intro" data-composition-src="compositions/intro.html"></div>'
+            '</div></body></html>',
             encoding="utf-8",
         )
         (workspace / "compositions" / "intro.html").write_text(
@@ -107,6 +109,17 @@ class TransferTests(unittest.TestCase):
             json.dumps({"schemaVersion": 1, "engine": "HyperFrames", "bindings": [binding]}),
             encoding="utf-8",
         )
+        project_document = json.loads(self.manifest.read_text(encoding="utf-8"))
+        project_document["activeTimelineId"] = "timeline-1"
+        project_document["timelines"] = [{
+            "id": "timeline-1",
+            "clips": [{
+                "id": "c43",
+                "kind": "layer",
+                "extra": {"hyperframesWorkspace": str(workspace.resolve())},
+            }],
+        }]
+        self.manifest.write_text(json.dumps(project_document), encoding="utf-8")
 
         stats = pack(self.project, self.bundle)
         self.assertEqual(stats["files"], 1)
@@ -114,6 +127,8 @@ class TransferTests(unittest.TestCase):
         with zipfile.ZipFile(self.bundle) as archive:
             control = json.loads(archive.read("bundle.json"))
             hyperframes = control["hyperframes"]
+            self.assertEqual(hyperframes["workspace"], "HyperFrames")
+            self.assertEqual(hyperframes["dependency_closure"], "static-local-v2")
             self.assertEqual(len(hyperframes["linked_files"]), 1)
             self.assertEqual(
                 len([name for name in archive.namelist() if name.startswith("media/")]), 1
@@ -127,10 +142,56 @@ class TransferTests(unittest.TestCase):
             (restored / "HyperFrames" / "media" / "clip.mp4").read_bytes(),
             self.media.read_bytes(),
         )
+        restored_document = json.loads((restored / "concat.json").read_text(encoding="utf-8"))
         self.assertEqual(
-            Path(json.loads((restored / "concat.json").read_text())["media"][0]["path"]).read_bytes(),
+            Path(restored_document["media"][0]["path"]).read_bytes(),
             self.media.read_bytes(),
         )
+        self.assertEqual(
+            restored_document["timelines"][0]["clips"][0]["extra"]["hyperframesWorkspace"],
+            "HyperFrames",
+        )
+        self.assertTrue((restored / "HyperFrames" / "index.html").is_file())
+
+    def test_pack_rejects_hyperframes_workspace_outside_project(self):
+        outside = self.root / "outside" / "HyperFrames"
+        outside.mkdir(parents=True)
+        document = json.loads(self.manifest.read_text(encoding="utf-8"))
+        document["activeTimelineId"] = "timeline-1"
+        document["timelines"] = [{
+            "id": "timeline-1",
+            "clips": [{
+                "id": "c43",
+                "kind": "layer",
+                "extra": {"hyperframesWorkspace": str(outside)},
+            }],
+        }]
+        self.manifest.write_text(json.dumps(document), encoding="utf-8")
+        with self.assertRaisesRegex(TransferError, "inside the project folder"):
+            pack(self.project, self.bundle)
+        self.assertFalse(self.bundle.exists())
+
+    def test_restore_rejects_native_hyperframes_layer_without_package(self):
+        document = {
+            "media": [],
+            "activeTimelineId": "timeline-1",
+            "timelines": [{
+                "id": "timeline-1",
+                "clips": [{
+                    "id": "c43",
+                    "kind": "layer",
+                    "extra": {"hyperframesWorkspace": "C:/Users/desktop/HyperFrames"},
+                }],
+            }],
+        }
+        archive_path = self.root / "missing-hyperframes.zip"
+        with zipfile.ZipFile(archive_path, "w") as archive:
+            archive.writestr("bundle.json", json.dumps({
+                "version": 1, "project_file": "concat.json", "references": [],
+            }))
+            archive.writestr("project/concat.json", json.dumps(document))
+        with self.assertRaisesRegex(TransferError, "missing its HyperFrames package"):
+            restore(archive_path, self.root / "worker")
 
 
 if __name__ == "__main__":
