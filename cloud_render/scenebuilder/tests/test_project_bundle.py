@@ -65,7 +65,7 @@ class TransferTests(unittest.TestCase):
             pack(self.project, self.bundle)
         self.assertFalse(self.bundle.exists())
 
-    def test_hyperframes_shared_media_is_linked_once_and_restored(self):
+    def _prepare_hyperframes_project(self, reference_format="extra"):
         import os
 
         workspace = self.project / "HyperFrames"
@@ -109,17 +109,25 @@ class TransferTests(unittest.TestCase):
             json.dumps({"schemaVersion": 1, "engine": "HyperFrames", "bindings": [binding]}),
             encoding="utf-8",
         )
+        clip = {"id": "c43", "kind": "layer"}
+        workspace_reference = str(workspace.resolve())
+        if reference_format in {"extra", "both", "conflict"}:
+            clip["extra"] = {"hyperframesWorkspace": workspace_reference}
+        if reference_format in {"top_level", "both", "conflict"}:
+            clip["hyperframesWorkspace"] = (
+                "OtherWorkspace" if reference_format == "conflict" else workspace_reference
+            )
         project_document = json.loads(self.manifest.read_text(encoding="utf-8"))
         project_document["activeTimelineId"] = "timeline-1"
         project_document["timelines"] = [{
             "id": "timeline-1",
-            "clips": [{
-                "id": "c43",
-                "kind": "layer",
-                "extra": {"hyperframesWorkspace": str(workspace.resolve())},
-            }],
+            "clips": [clip],
         }]
         self.manifest.write_text(json.dumps(project_document), encoding="utf-8")
+        return workspace
+
+    def test_hyperframes_shared_media_is_linked_once_and_restored(self):
+        workspace = self._prepare_hyperframes_project("extra")
 
         stats = pack(self.project, self.bundle)
         self.assertEqual(stats["files"], 1)
@@ -152,6 +160,34 @@ class TransferTests(unittest.TestCase):
             "HyperFrames",
         )
         self.assertTrue((restored / "HyperFrames" / "index.html").is_file())
+
+    def test_top_level_hyperframes_workspace_round_trips_through_gpu_bundle(self):
+        self._prepare_hyperframes_project("top_level")
+        pack(self.project, self.bundle)
+
+        restored = self.root / "worker"
+        result = restore(self.bundle, restored)
+        self.assertEqual(result["hyperframes_linked_files"], 1)
+        clip = json.loads((restored / "concat.json").read_text(encoding="utf-8"))["timelines"][0]["clips"][0]
+        self.assertEqual(clip["hyperframesWorkspace"], "HyperFrames")
+        self.assertNotIn("extra", clip)
+        self.assertTrue((restored / "HyperFrames" / "index.html").is_file())
+
+    def test_both_hyperframes_workspace_formats_round_trip(self):
+        self._prepare_hyperframes_project("both")
+        pack(self.project, self.bundle)
+
+        restored = self.root / "worker"
+        restore(self.bundle, restored)
+        clip = json.loads((restored / "concat.json").read_text(encoding="utf-8"))["timelines"][0]["clips"][0]
+        self.assertEqual(clip["hyperframesWorkspace"], "HyperFrames")
+        self.assertEqual(clip["extra"]["hyperframesWorkspace"], "HyperFrames")
+
+    def test_conflicting_hyperframes_workspace_formats_are_rejected(self):
+        self._prepare_hyperframes_project("conflict")
+        with self.assertRaisesRegex(TransferError, "conflicting workspace references"):
+            pack(self.project, self.bundle)
+        self.assertFalse(self.bundle.exists())
 
     def test_pack_rejects_hyperframes_workspace_outside_project(self):
         outside = self.root / "outside" / "HyperFrames"
