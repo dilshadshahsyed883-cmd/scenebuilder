@@ -170,14 +170,31 @@ function Get-HyperFramesLayerReferences($project) {
     foreach ($clip in @($timeline.clips)) {
         if ($null -eq $clip -or [string]$clip.kind -ine "layer") {continue}
         $extra=$clip.extra
-        if ($null -eq $extra) {continue}
-        $property=$extra.PSObject.Properties["hyperframesWorkspace"]
-        if ($null -eq $property) {continue}
+        $nestedProperty=$null
+        if ($null -ne $extra) {
+            $nestedProperty=$extra.PSObject.Properties["hyperframesWorkspace"]
+        }
+        $directProperty=$clip.PSObject.Properties["hyperframesWorkspace"]
+        if ($null -ne $nestedProperty -and $null -ne $directProperty) {
+            if ($nestedProperty.Value -isnot [string] -or $directProperty.Value -isnot [string] -or
+                [string]::Compare([string]$nestedProperty.Value,[string]$directProperty.Value,[StringComparison]::Ordinal) -ne 0) {
+                throw "Native HyperFrames Layer has conflicting workspace references."
+            }
+        }
+        if ($null -ne $nestedProperty) {
+            $property=$nestedProperty
+            $referenceTarget=$extra
+        } elseif ($null -ne $directProperty) {
+            $property=$directProperty
+            $referenceTarget=$clip
+        } else {
+            continue
+        }
         $value=$property.Value
         if ($value -isnot [string] -or [string]::IsNullOrWhiteSpace($value)) {
             throw "Native HyperFrames Layer has an invalid workspace reference."
         }
-        $result.Add([pscustomobject]@{clip=$clip;extra=$extra;value=$value.Trim()})
+        $result.Add([pscustomobject]@{clip=$clip;extra=$referenceTarget;value=$value.Trim()})
     }
     return $result.ToArray()
 }
