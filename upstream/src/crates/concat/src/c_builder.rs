@@ -3073,16 +3073,25 @@ impl State {
         };
         let videos_enabled = self.manual_videos_enabled.or(self.learned_videos_enabled).unwrap_or_else(|| {
             current.media_selection.as_ref()
-                .filter(|selection| !selection.videos.is_empty())
-                .map_or(!alignment.video_scores.is_empty(), |selection| selection.videos_enabled)
+                .map_or(self.assets.iter().any(|asset|asset.kind=="video"), |selection| selection.videos_enabled)
         });
         let mut selection = crate::c_builder_intelligence::automatic_selection(&alignment, videos_enabled);
-        // Explicit selections authored in the project JSON override automatic defaults,
-        // while newly discovered groups still receive narration-derived defaults.
+        // When narration has no usable keyword match, keep the automatic planner
+        // operational by distributing enabled budgets over the scanned media groups.
+        // Explicit project/manual/learned selections are merged afterwards and retain precedence.
         let available_images=self.assets.iter().filter(|asset|asset.kind=="image")
             .map(|asset|asset.keyword.clone()).collect::<BTreeSet<_>>();
         let available_videos=self.assets.iter().filter(|asset|asset.kind=="video")
             .map(|asset|asset.keyword.clone()).collect::<BTreeSet<_>>();
+        if selection.images.is_empty() {
+            selection.images.extend(available_images.iter().cloned().map(|keyword|
+                (keyword,concat_project::planning::KeywordSelection{selected:true,weight:1})));
+        }
+        if videos_enabled && selection.videos.is_empty() {
+            selection.videos.extend(available_videos.iter().cloned().map(|keyword|
+                (keyword,concat_project::planning::KeywordSelection{selected:true,weight:1})));
+        }
+        selection.normalize();
         if let Some(existing)=current.media_selection.as_ref(){
             merge_manual_keyword_overrides(&mut selection.images,&existing.images,&available_images)?;
             merge_manual_keyword_overrides(&mut selection.videos,&existing.videos,&available_videos)?;
