@@ -343,7 +343,7 @@ pub fn recycle(
 fn is_transient_recycle_conflict(error:&str)->bool{
     let lower=error.to_ascii_lowercase();
     ["0x80270028","0x80070020","0x80070021","sharing violation","lock violation"]
-        .iter().any(|marker|lower.contains(marker))
+        .iter().any(|marker|lower.contains(*marker))
 }
 
 fn recycle_directory_with_retry(path:&Path)->Result<(),String>{
@@ -387,11 +387,111 @@ mod native_recycle {
     use windows::Win32::Storage::FileSystem::GetDriveTypeW;
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, CoCreateInstance,
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CLSCTX_INPROC_SERVER};
+    use windows::Win32::System::RestartManager::{
+        RmEndSession, RmGetList, RmRegisterResources, RmStartSession, RM_PROCESS_INFO,
+    };
+
     use windows::Win32::UI::Shell::{IFileOperation, IFileOperationProgressSink,
         IFileOperationProgressSink_Impl, IShellItem, FileOperation,
         SHCreateItemFromParsingName, SHQueryRecycleBinW, SHQUERYRBINFO,
         FOF_ALLOWUNDO, FOFX_RECYCLEONDELETE, FOFX_EARLYFAILURE, FOF_NOERRORUI,
         FOF_SILENT, TSF_DELETE_RECYCLE_IF_POSSIBLE};
+
+    struct RestartManagerSession(u32);
+
+    impl Drop for RestartManagerSession {
+        fn drop(&mut self) {
+            unsafe { let _ = RmEndSession(self.0); }
+        }
+    }
+
+    fn restart_manager_lockers(root: &Path) -> Result<Vec<String>, String> {
+        let mut resources = vec![root.to_path_buf()];
+        let mut pending = vec![root.to_path_buf()];
+        const MAX_REGISTERED_FILES: usize = 4096;
+        while let Some(folder) = pending.pop() {
+            let Ok(entries) = fs::read_dir(folder) else { continue; };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(kind) = entry.file_type() else { continue; };
+                if kind.is_symlink() { continue; }
+                if kind.is_dir() {
+                    pending.push(path);
+                } else if kind.is_file() {
+                    resources.push(path);
+                    if resources.len() >= MAX_REGISTERED_FILES { break; }
+                }
+            }
+            if resources.len() >= MAX_REGISTERED_FILES { break; }
+        }
+
+        let wide_resources = resources.iter()
+            .map(|path| path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        let file_names = wide_resources.iter()
+            .map(|path| PCWSTR(path.as_ptr()))
+            .collect::<Vec<_>>();
+
+        let mut handle = 0u32;
+        let mut session_key = [0u16; 33];
+        let start = unsafe { RmStartSession(&mut handle, 0, PWSTR(session_key.as_mut_ptr())) };
+        if start.0 != 0 {
+            return Err(format!("Restart Manager session start failed (0x{:08X})", start.0));
+        }
+        let _session = RestartManagerSession(handle);
+
+        let registered = unsafe { RmRegisterResources(handle, Some(&file_names), None, None) };
+        if registered.0 != 0 {
+            return Err(format!("Restart Manager resource registration failed (0x{:08X})", registered.0));
+        }
+
+        for _ in 0..3 {
+            let mut needed = 0u32;
+            let mut count = 0u32;
+            let mut reboot_reasons = 0u32;
+            let first = unsafe { RmGetList(handle, &mut needed, &mut count, None, &mut reboot_reasons) };
+            if first.0 == 0 && needed == 0 {
+                return Ok(Vec::new());
+            }
+            if first.0 != 234 && first.0 != 0 {
+                return Err(format!("Restart Manager process query failed (0x{:08X})", first.0));
+            }
+            if needed == 0 {
+                return Ok(Vec::new());
+            }
+
+            let mut processes = vec![RM_PROCESS_INFO::default(); needed.min(512) as usize];
+            count = processes.len() as u32;
+            let status = unsafe {
+                RmGetList(handle, &mut needed, &mut count, Some(processes.as_mut_ptr()), &mut reboot_reasons)
+            };
+            if status.0 == 234 {
+                if count == 0 { continue; }
+            } else if status.0 != 0 {
+                return Err(format!("Restart Manager process details failed (0x{:08X})", status.0));
+            }
+            processes.truncate((count as usize).min(processes.len()));
+            let details = processes.iter().map(|process| {
+                let end = process.strAppName.iter().position(|character| *character == 0)
+                    .unwrap_or(process.strAppName.len());
+                let name = String::from_utf16_lossy(&process.strAppName[..end]);
+                let name = if name.is_empty() { "Unknown process".to_owned() } else { name };
+                format!("{name} (PID {})", process.Process.dwProcessId)
+            }).collect::<Vec<_>>();
+            return Ok(details);
+        }
+        Err("Restart Manager process list changed repeatedly during inspection".into())
+    }
+
+    fn locking_process_details(root: &Path) -> String {
+        match restart_manager_lockers(root) {
+            Ok(processes) if !processes.is_empty() => {
+                format!(" Locking process information: {}.", processes.join("; "))
+            }
+            Ok(_) => " Windows Restart Manager did not identify a process using the registered project files.".into(),
+            Err(error) => format!(" Locking process information unavailable: {error}."),
+        }
+    }
 
     struct Apartment;
     impl Drop for Apartment {
@@ -456,10 +556,13 @@ mod native_recycle {
         // come from an open file handle or an ACL; do not bypass the project
         // lock or retry as a permanent delete.
         let error = |stage: &'static str| move |e: windows::core::Error| {
-            let detail = match e.code().0 as u32 {
-                0x8027_0028 => " (Windows sharing violation; another process may still hold a project handle)",
-                0x8027_0021 => " (source access denied; check open handles and folder permissions)",
-                _ => "",
+            let code = e.code().0 as u32;
+            let detail = match code {
+                0x8027_0028 | 0x8007_0020 | 0x8007_0021 => {
+                    format!(" (Windows sharing/lock conflict){}", locking_process_details(path))
+                }
+                0x8027_0021 => " (source access denied; check folder permissions)".to_owned(),
+                _ => String::new(),
             };
             format!("Native Windows Recycle Bin failed during {stage}: {e}{detail}")
         };
