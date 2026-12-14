@@ -283,7 +283,8 @@ const PREVIEW_STATUS_RECHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 fn preview_url_port(url: &str) -> Option<u16> {
     let (_, remainder) = url.split_once("://")?;
-    let authority = remainder.split('/').next()?.rsplit('@').next()?;
+    let authority = remainder.split(|character| matches!(character, '/' | '?' | '#'))
+        .next()?.rsplit('@').next()?;
     authority.rsplit_once(':')?.1.parse::<u16>().ok()
 }
 
@@ -455,7 +456,7 @@ fn preview_reported_workspace_matches(
 ) -> Option<bool> {
     let result = cli.get("result").unwrap_or(cli);
     let mut reported_any = false;
-    for key in ["workspace", "workspacePath", "project", "projectPath", "projectRoot", "directory", "workingDirectory", "root", "cwd", "path"] {
+    for key in ["workspace", "workspacePath", "project", "projectPath", "projectRoot", "projectDirectory", "directory", "workingDirectory", "root", "cwd"] {
         let Some(value) = result.get(key).and_then(Value::as_str) else { continue; };
         let candidate = Path::new(value);
         if !candidate.is_absolute() { continue; }
