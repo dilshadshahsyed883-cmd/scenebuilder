@@ -442,7 +442,10 @@ function Verify-OfflineBundle([string]$zip) {
                     throw "HyperFrames ZIP source checksum verification failed: $relative"
                 }
             }
-            $linked=@($hyperframes.linked_files)
+            $linked=@()
+        if ($null -ne $hyperframes.linked_files) {
+            $linked=@($hyperframes.linked_files | Where-Object {$null -ne $_})
+        }
             foreach ($file in $linked) {
                 $relative=[string]$file.path
                 $member=[string]$file.member
