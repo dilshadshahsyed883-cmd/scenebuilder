@@ -170,14 +170,31 @@ function Get-HyperFramesLayerReferences($project) {
     foreach ($clip in @($timeline.clips)) {
         if ($null -eq $clip -or [string]$clip.kind -ine "layer") {continue}
         $extra=$clip.extra
-        if ($null -eq $extra) {continue}
-        $property=$extra.PSObject.Properties["hyperframesWorkspace"]
-        if ($null -eq $property) {continue}
+        $nestedProperty=$null
+        if ($null -ne $extra) {
+            $nestedProperty=$extra.PSObject.Properties["hyperframesWorkspace"]
+        }
+        $directProperty=$clip.PSObject.Properties["hyperframesWorkspace"]
+        if ($null -ne $nestedProperty -and $null -ne $directProperty) {
+            if ($nestedProperty.Value -isnot [string] -or $directProperty.Value -isnot [string] -or
+                [string]::Compare([string]$nestedProperty.Value,[string]$directProperty.Value,[StringComparison]::Ordinal) -ne 0) {
+                throw "Native HyperFrames Layer has conflicting workspace references."
+            }
+        }
+        if ($null -ne $nestedProperty) {
+            $property=$nestedProperty
+            $referenceTarget=$extra
+        } elseif ($null -ne $directProperty) {
+            $property=$directProperty
+            $referenceTarget=$clip
+        } else {
+            continue
+        }
         $value=$property.Value
         if ($value -isnot [string] -or [string]::IsNullOrWhiteSpace($value)) {
             throw "Native HyperFrames Layer has an invalid workspace reference."
         }
-        $result.Add([pscustomobject]@{clip=$clip;extra=$extra;value=$value.Trim()})
+        $result.Add([pscustomobject]@{clip=$clip;extra=$referenceTarget;value=$value.Trim()})
     }
     return $result.ToArray()
 }
@@ -425,7 +442,10 @@ function Verify-OfflineBundle([string]$zip) {
                     throw "HyperFrames ZIP source checksum verification failed: $relative"
                 }
             }
-            $linked=@($hyperframes.linked_files)
+            $linked=@()
+            if ($null -ne $hyperframes.linked_files) {
+                $linked=@($hyperframes.linked_files | Where-Object {$null -ne $_})
+            }
             foreach ($file in $linked) {
                 $relative=[string]$file.path
                 $member=[string]$file.member
@@ -433,7 +453,12 @@ function Verify-OfflineBundle([string]$zip) {
                     -not $hfPaths.Add($relative) -or -not $mediaMap.ContainsKey($member) -or
                     $file.size -ne $mediaMap[$member].size -or
                     [string]$file.sha256 -cne $mediaMap[$member].sha256) {
-                    throw "HyperFrames linked asset does not match a verified media member."
+                    $mediaEntry=if ($mediaMap.ContainsKey($member)) {$mediaMap[$member]} else {$null}
+                    throw ("HyperFrames linked asset does not match a verified media member: path=" + $relative +
+                    "; member=" + $member + "; size=" + [string]$file.size +
+                    "; mediaSize=" + [string]$(if ($null -ne $mediaEntry) {$mediaEntry.size} else {"missing"}) +
+                    "; hash=" + [string]$file.sha256 +
+                    "; mediaHash=" + [string]$(if ($null -ne $mediaEntry) {$mediaEntry.sha256} else {"missing"}))
                 }
             }
             foreach ($required in @("index.html","scene-builder-bindings.json")) {

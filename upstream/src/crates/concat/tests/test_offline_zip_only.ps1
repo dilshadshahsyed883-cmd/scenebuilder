@@ -68,10 +68,16 @@ try {
       timelines=@(@{
         id="timeline-1"
         tracks=@(@{id="video";visible=$true})
-        clips=@(@{
-          id="c43";kind="layer";trackId="video";start=0;duration=50.02
-          extra=@{hyperframesWorkspace=$workspace}
-        })
+        clips=@(
+          @{
+            id="c43";kind="layer";trackId="video";start=0;duration=50.02
+            extra=@{hyperframesWorkspace=$workspace}
+          },
+          @{
+            id="c44";kind="layer";trackId="video";start=0;duration=50.02
+            hyperframesWorkspace=$workspace
+          }
+        )
       })
       media=@(@{path="clip.mp4";kind="video"},@{path="voice.wav";kind="audio"},@{path="clip.mp4";kind="video"})
     } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $manifest -Encoding UTF8
@@ -179,8 +185,9 @@ try {
     }
     $restoredProject=Get-Content -LiteralPath (Join-Path $restored "concat.json") -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($restoredProject.timelines[0].clips[0].extra.hyperframesWorkspace -cne "HyperFrames" -or
+        $restoredProject.timelines[0].clips[1].hyperframesWorkspace -cne "HyperFrames" -or
         !(Test-Path -LiteralPath (Join-Path $restored "HyperFrames\compositions\intro.html") -PathType Leaf)) {
-        throw "Worker restore did not relink the native HyperFrames Layer to its portable workspace."
+        throw "Worker restore did not relink both nested and direct native HyperFrames Layer references to the portable workspace."
     }
     if ((Get-FileHash -LiteralPath $queueZip).Hash -ne $queueHash) {
         throw "Offline ZIP modified the existing GPU queue archive"
