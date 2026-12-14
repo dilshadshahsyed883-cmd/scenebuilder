@@ -578,7 +578,7 @@ impl Drop for Scratch {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
 
 pub struct Snapshot {
     package:Option<crate::c_builder_package::ProjectPackage>,
-    desktop:PathBuf, media:PathBuf, intro:Option<PathBuf>, project_intro:Option<c_builder::ProjectIntro>,
+    desktop:PathBuf, library:PathBuf, media:PathBuf, intro:Option<PathBuf>, project_intro:Option<c_builder::ProjectIntro>,
     supporting:Option<PathBuf>, supporting_assets:Vec<Asset>, supporting_assigned:usize,
     narration:PathBuf, json_path:PathBuf, audio_stamp:(u64,u64), transcript_hash:String, story:String,
     duration:f64, opening:Value, normalization:Value, narration_segments:Vec<Value>,
@@ -699,7 +699,7 @@ impl Snapshot {
             Err(error)=>readiness_issues.push(error),
         }
         let timeline_ready=readiness_issues.is_empty();
-        let s=Self{package:None,desktop,media,intro,project_intro,supporting,supporting_assets,supporting_assigned,
+        let s=Self{package:None,desktop,library,media,intro,project_intro,supporting,supporting_assets,supporting_assigned,
             narration,json_path,audio_stamp,transcript_hash,story,duration,opening,normalization,narration_segments,project_intro_revision,
             assets:normal.assets,intros,audio_assets,intro_settings,revision,failures:failures+supporting_failures+normal.failures.len()+audio_failures,profile,alignment,rules_signature,music_source,
             timeline_ready,readiness_issues};
@@ -708,9 +708,9 @@ impl Snapshot {
     pub fn inspect_package(desktop:&Path,root:&Path)->Result<(Option<Self>,Value),String>{
         let desktop=desktop.canonicalize().map_err(err)?;
         let library=direct_dir(&desktop,"Scene builder")?;
-        let media=direct_dir(&library,"clips")?;
         let scratch=Scratch::create()?;
         let package=crate::c_builder_package::ProjectPackage::load(root,None,&scratch.0)?;
+        let media=package.clips_folder.clone().ok_or("Project folder is missing Clips/")?;
         let duration=package.duration();
         let mut normal=c_builder::scan(&media,&scratch.0.join("normal.json"),|_,_|{})?;
         let protected=existing_sources(&desktop,None)?;
@@ -745,7 +745,10 @@ impl Snapshot {
         crate::c_builder_intelligence::prepare_profile_with_alignment(&mut profile,alignment.as_ref(),30)?;
         let mut readiness_issues=Vec::new();
         match crate::c_builder_intelligence::plan_profile(&normal.assets,None,duration,"","",&profile,alignment.as_ref()){
-            Ok((shots,_))=>{if let Err(error)=package.assemble(&shots){readiness_issues.push(error);}},
+            Ok((mut shots,_))=>{
+                if let Err(error)=package.apply_video_speeds(&mut shots,&normal.assets){readiness_issues.push(error);}
+                else if let Err(error)=package.assemble(&shots){readiness_issues.push(error);}
+            },
             Err(error)=>readiness_issues.push(error),
         }
         let opening=package.analysis.as_ref().map(|analysis|Value::Array(analysis.segments.iter().take(100).map(|s|json!({"start":s.start_us as f64/1e6,"end":s.end_us as f64/1e6,"text":s.text})).collect())).unwrap_or_else(||json!([]));
@@ -763,7 +766,7 @@ impl Snapshot {
         supporting_assets.retain(|asset|!protected.contains(Path::new(&asset.path)));
         let supporting_assigned=package.placements.len();
         let revision=format!("{:x}",Sha256::digest(format!("{package:?}{:?}{music_source}{rules_signature}{project_intro_revision}{audio_assets:?}{supporting_assets:?}",normal.assets).as_bytes()));
-        let snapshot=Self{story:package.name.clone(),package:Some(package),desktop,media,intro:None,project_intro,
+        let snapshot=Self{story:package.name.clone(),package:Some(package),desktop,library,media,intro:None,project_intro,
             supporting,supporting_assets,supporting_assigned,narration,json_path,audio_stamp,transcript_hash:String::new(),duration,
             opening,normalization:json!({}),narration_segments,project_intro_revision,assets:normal.assets,intros:Vec::new(),audio_assets,intro_settings,revision,failures:normal.failures.len()+audio_failures,
             profile,alignment,rules_signature,music_source,timeline_ready:readiness_issues.is_empty(),readiness_issues};
@@ -907,7 +910,7 @@ impl Snapshot {
         if revision!=self.revision{return Err("Stale builder revision; inspect again".into());}
         if let Some(plan)=timeline_plan{return self.generate_timeline_plan(revision,plan);}
         if !self.timeline_ready{return Err(format!("Timeline is not ready: {}",self.readiness_issues.join("; ")));}
-        let library=self.media.parent().ok_or("Media library has no parent folder")?;
+        let library=self.library.as_path();
         if crate::c_builder::load_project_intro_settings(library)?!=self.intro_settings {
             return Err("Project intro settings changed; inspect again".into());
         }
@@ -947,7 +950,8 @@ impl Snapshot {
         let alignment=self.alignment.clone();
         crate::c_builder_intelligence::prepare_profile_with_alignment(&mut p,alignment.as_ref(),30)?;
         let (p,selected)=intro_plan(p,self.duration,seconds,ids,&self.intros)?;
-        let (base,base_summary)=crate::c_builder_intelligence::plan_profile(&self.assets,Some(&selected),self.duration,"","",&p,alignment.as_ref())?;
+        let (mut base,base_summary)=crate::c_builder_intelligence::plan_profile(&self.assets,Some(&selected),self.duration,"","",&p,alignment.as_ref())?;
+        if let Some(package)=self.package.as_ref(){package.apply_video_speeds(&mut base,&self.assets)?;}
         verify_pools(&base,p.video_intro_seconds,&selected,&self.assets)?;
         let placements=if let Some(package)=self.package.as_ref(){package.placements.clone()}else{supporting_placements(&value,self.duration,self.supporting.as_deref(),&self.supporting_assets)?};
         let assembly=if placements.is_empty(){None}else{Some(c_builder::assemble_supporting_clips(&base,self.duration,&placements)?)};
@@ -966,7 +970,7 @@ impl Snapshot {
         if music_settings.enabled && current_music!=self.music_source {
             return Err("Shared music changed while preparing generation; inspect again".into());
         }
-        let project=c_builder::write_native_with_sources_and_sidecars(shots,&self.narration,self.duration,&output,&self.story,Some(&p),self.project_intro.as_ref(),assembly.as_ref(),music.as_ref(),music_settings,&narration_sources,
+        let project=c_builder::write_native_with_package_and_sources_and_sidecars(shots,&self.narration,self.duration,&output,&self.story,Some(&p),self.project_intro.as_ref(),assembly.as_ref(),music.as_ref(),music_settings,&narration_sources,self.package.as_ref(),
             |folder|{
                 if let Some(prepared)=prepared{prepared.write(&self.narration,folder,&source_clip_id,assembly.as_ref())?;}
                 if let Some(package)=self.package.as_ref(){package.verify()?;write_package_captions(package,folder,&source_clip_id,assembly.as_ref())?;}
@@ -1001,7 +1005,7 @@ impl Snapshot {
                 };
                 learned_state.remember_manual_selection(selection);
                 crate::c_builder::save_intelligence_rules(
-                    self.media.parent().ok_or("Media library has no parent folder")?,
+                    self.library.as_path(),
                     &learned_state
                 ).err()
             } else {None}
@@ -1027,7 +1031,7 @@ impl Snapshot {
 
     fn generate_timeline_plan(&self,revision:&str,plan:Value)->Result<Value,String>{
         if revision!=self.revision{return Err("Stale builder revision; inspect again".into());}
-        let library=self.media.parent().ok_or("Media library has no parent folder")?;
+        let library=self.library.as_path();
         if crate::c_builder::load_project_intro_settings(library)?!=self.intro_settings {
             return Err("Project intro settings changed; inspect again".into());
         }
@@ -1364,7 +1368,7 @@ mod audio_only_supporting_tests {
         let identity=file_stamp(&image).unwrap();
         let asset:Asset=serde_json::from_value(json!({"path":image.canonicalize().unwrap(),"keyword":"manual","kind":"image",
             "size":identity.0,"modified_ns":identity.1,"has_audio":false})).unwrap();
-        let shots=[Shot{asset,start_us:0,duration_us:10_000_000,trim_us:0}];
+        let shots=[Shot{asset,start_us:0,duration_us:10_000_000,speed:1.0,trim_us:0}];
         let output=library.join("output");fs::create_dir(&output).unwrap();
         let generated=c_builder::write_native_with_music_and_sidecars(&shots,&audio,10.0,&output,"Audio only",None,None,None,None,
             c_builder::BackgroundMusicSettings{enabled:false,..Default::default()},|_|Ok(())).unwrap();

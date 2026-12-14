@@ -447,8 +447,8 @@ impl ActivityDetector {
         if self.filled == window { self.flush(rate); }
     }
     fn close(&mut self, end: f64) {
-        if let Some(start) = self.open.take() {
-            if end-start+1e-9 >= self.minimum { self.spans.push((start,end)); }
+        if let Some(start) = self.open.take().filter(|start| end-*start+1e-9 >= self.minimum) {
+            self.spans.push((start,end));
         }
     }
     fn flush(&mut self, rate: u32) {

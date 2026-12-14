@@ -538,6 +538,8 @@ pub struct Shot {
     pub asset: Asset,
     pub start_us: u64,
     pub duration_us: u64,
+    /// Playback rate; duration_us remains the final timeline duration.
+    pub speed: f64,
     pub trim_us: u64,
 }
 impl Shot { pub fn end_us(&self) -> u64 { self.start_us + self.duration_us } }
@@ -648,7 +650,7 @@ pub fn plan_profile_with_intro(normal_assets: &[Asset], intro_assets:Option<&[As
     }
     for warning in result.warnings { summary.push_str(&format!("\n{warning}")); }
     let shots: Vec<_> = result.shots.into_iter().map(|s| Shot { asset: assets[s.source].clone(),
-        start_us: s.start_us, duration_us: s.duration_us, trim_us: s.trim_us }).collect();
+        start_us: s.start_us, duration_us: s.duration_us, speed:1.0,trim_us: s.trim_us }).collect();
     validate(&shots, (seconds*1e6).round() as u64)?;
     for (i,s) in shots.iter().enumerate().take(200) {
         summary.push_str(&format!("\n{}: {:.2}–{:.2}s {} {}", i+1, s.start_us as f64/1e6,
@@ -657,13 +659,21 @@ pub fn plan_profile_with_intro(normal_assets: &[Asset], intro_assets:Option<&[As
     if shots.len() > 200 { summary.push_str("\nPreview limited to first 200 shots."); }
     Ok((shots, summary))
 }
-pub fn validate(shots: &[Shot], total: u64) -> Result<(), String> {
+pub(crate) fn validate(shots: &[Shot], total: u64) -> Result<(), String> {
     if shots.is_empty() { return Err("Timeline has no visual media".into()); }
     let mut cursor = 0;
     for shot in shots {
         if shot.start_us != cursor || shot.duration_us == 0 { return Err("Timeline contains a gap or overlap".into()); }
+        if !shot.speed.is_finite() || !(0.0625..=16.0).contains(&shot.speed) {
+            return Err("Video speed must be between 0.0625x and 16x".into());
+        }
         if shot.asset.kind == "video" && shot.asset.duration.unwrap_or(0.0)*1e6+1.0
-            < shot.trim_us.saturating_add(shot.duration_us) as f64 { return Err("Video trim exceeds source".into()); }
+            < shot.trim_us as f64 + shot.duration_us as f64 * shot.speed {
+            return Err("Video trim and playback speed exceed source duration".into());
+        }
+        if shot.asset.kind == "image" && (shot.speed-1.0).abs()>0.0001 {
+            return Err("Only video clips can use a non-1x playback speed".into());
+        }
         if !matches!(shot.asset.kind.as_str(), "image" | "video") { return Err("Unsupported visual type".into()); }
         cursor = cursor.checked_add(shot.duration_us).ok_or("Timeline overflow")?;
     }
@@ -712,8 +722,12 @@ fn append_main_visual_range(source:&[Shot],source_start:u64,source_end:u64,
         if end<=start{continue;}
         if start!=covered{return Err("Main visual plan has a gap or overlap at a supporting insertion boundary".into());}
         let duration=end-start;
-        let trim=if shot.asset.kind=="video"{shot.trim_us.checked_add(start-shot.start_us).ok_or("Video trim overflow")?}else{0};
-        output.push(Shot{asset:shot.asset.clone(),start_us:*timeline_cursor,duration_us:duration,trim_us:trim});
+        let trim=if shot.asset.kind=="video"{
+            let consumed=((start-shot.start_us) as f64*shot.speed).round();
+            if !consumed.is_finite()||consumed<0.0||consumed>u64::MAX as f64{return Err("Video trim overflow".into());}
+            shot.trim_us.checked_add(consumed as u64).ok_or("Video trim overflow")?
+        }else{0};
+        output.push(Shot{asset:shot.asset.clone(),start_us:*timeline_cursor,duration_us:duration,speed:shot.speed,trim_us:trim});
         *timeline_cursor=timeline_cursor.checked_add(duration).ok_or("Expanded timeline overflow")?;
         covered=end;
         if covered==source_end{break;}
@@ -747,7 +761,7 @@ pub fn assemble_supporting_clips(main_shots:&[Shot],duration:f64,placements:&[Su
                 if p.source_start_us!=0{return Err("Still image source start must be zero".into());}
             }else{return Err("Unsupported supporting media type".into());}
             let d=p.duration_us();
-            shots.push(Shot{asset:p.asset.clone(),start_us:timeline_cursor,duration_us:d,trim_us:p.source_start_us});
+            shots.push(Shot{asset:p.asset.clone(),start_us:timeline_cursor,duration_us:d,speed:1.0,trim_us:p.source_start_us});
             timeline_cursor=timeline_cursor.checked_add(d).ok_or("Expanded timeline overflow")?;
             index+=1;
         }
@@ -1303,7 +1317,7 @@ fn verify_intro_file(path: &str, folder: &Path, size: u64, modified_ns: u64) -> 
     }
     Ok(actual)
 }
-fn intro_audio_item(asset: &IntroAudio, id: String) -> MediaItem {
+pub(crate) fn intro_audio_item(asset: &IntroAudio, id: String) -> MediaItem {
     MediaItem {
         id,
         path: asset.path.clone(),
@@ -1573,6 +1587,15 @@ pub fn write_native_with_sources_and_sidecars<F>(shots:&[Shot],narration:&Path,d
     profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,supporting:Option<&SupportingAssembly>,
     music:Option<&IntroAudio>,music_settings:BackgroundMusicSettings,sources:&[NarrationSource],sidecars:F)->Result<PathBuf,String>
 where F:FnOnce(&Path)->Result<(),String>{
+    write_native_with_package_and_sources_and_sidecars(shots,narration,duration,parent,name,profile,intro,supporting,
+        music,music_settings,sources,None,sidecars)
+}
+pub fn write_native_with_package_and_sources_and_sidecars<F>(shots:&[Shot],narration:&Path,duration:f64,parent:&Path,name:&str,
+    profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,supporting:Option<&SupportingAssembly>,
+    music:Option<&IntroAudio>,music_settings:BackgroundMusicSettings,sources:&[NarrationSource],
+    package:Option<&crate::c_builder_package::ProjectPackage>,sidecars:F)->Result<PathBuf,String>
+where F:FnOnce(&Path)->Result<(),String>{
+    if let Some(package)=package{package.verify()?;}
     if let Some(profile)=profile {profile.validate()?;}
     let base_name=concat_project::naming::basename(name);
     let total = supporting.map_or((duration * 1_000_000.0).round() as u64, |plan| plan.total_duration_us);
@@ -1592,6 +1615,11 @@ where F:FnOnce(&Path)->Result<(),String>{
         let source_duration=supporting.map_or(duration,|plan|plan.narration_duration_us as f64/1e6);
         let mut project=build_native_project_with_music(shots,narration,source_duration,&name,profile,intro,supporting,music,music_settings)?;
         apply_narration_sources(&mut project,sources)?;
+        if let Some(package)=package{
+            let intro_duration=intro.map_or(0.0,ProjectIntro::duration)
+                +profile.map_or(0.0,|p|p.video_intro_seconds as f64);
+            package.apply_timeline_instructions(&mut project,intro_duration,supporting)?;
+        }
         let settings = DocumentSettings {
             name: name.to_owned(), width: 1920, height: 1080, rate_num: 30, rate_den: 1
         };
@@ -1750,7 +1778,7 @@ pub fn build_native_project_with_supporting(shots:&[Shot],narration:&Path,durati
             if image{ClipKind::Image}else{ClipKind::Video},
             Path::new(&shot.asset.path).file_name().unwrap_or_default().to_string_lossy(),
             intro_duration+shot.start_us as f64/1e6,shot.duration_us as f64/1e6);
-        clip.media_id=media_ids[&shot.asset.path].clone();clip.source_start=shot.trim_us as f64/1e6;
+        clip.media_id=media_ids[&shot.asset.path].clone();clip.source_start=shot.trim_us as f64/1e6;clip.speed=shot.speed;
         // Ordinary documentary visuals stay muted as before. Supporting clips
         // retain their embedded source audio, matching the established T1 workflow.
         if !image&&!supporting_paths.contains(&shot.asset.path){clip.muted=Some(true);clip.volume=0.0;}
@@ -1967,7 +1995,7 @@ mod tests {
         let body=fixture_asset(&body_path,"image",None,false);
         let support=fixture_asset(&support_path,"image",None,false);
         let audio=fixture_audio(&music_path,30.0);
-        let main=vec![Shot{asset:body,start_us:0,duration_us:10_000_000,trim_us:0}];
+        let main=vec![Shot{asset:body,start_us:0,duration_us:10_000_000,speed:1.0,trim_us:0}];
         let placement=SupportingPlacement{
             asset:support,media_filename:"support.jpg".into(),source_start_us:0,
             source_end_us:2_000_000,segment_index:0,anchor_us:4_000_000,
@@ -2011,7 +2039,7 @@ mod tests {
     }
     #[test]
     fn supporting_music_ducking_covers_clips_at_narration_start_and_end() {
-        let main=vec![Shot{asset:image("body"),start_us:0,duration_us:10_000_000,trim_us:0}];
+        let main=vec![Shot{asset:image("body"),start_us:0,duration_us:10_000_000,speed:1.0,trim_us:0}];
         let placements=vec![
             SupportingPlacement{asset:image("start"),media_filename:"start.jpg".into(),source_start_us:0,source_end_us:1_000_000,segment_index:0,anchor_us:0},
             SupportingPlacement{asset:image("end"),media_filename:"end.jpg".into(),source_start_us:0,source_end_us:2_000_000,segment_index:1,anchor_us:10_000_000},
@@ -2032,7 +2060,7 @@ mod tests {
         fs::write(&narration,b"narration").unwrap();
         let body=fixture_asset(&body_path,"image",None,false);
         let support=fixture_asset(&support_path,"image",None,false);
-        let main=vec![Shot{asset:body,start_us:0,duration_us:10_000_000,trim_us:0}];
+        let main=vec![Shot{asset:body,start_us:0,duration_us:10_000_000,speed:1.0,trim_us:0}];
         let placement=SupportingPlacement{
             asset:support,media_filename:"support.jpg".into(),source_start_us:0,
             source_end_us:2_000_000,segment_index:0,anchor_us:4_000_000,
@@ -2170,7 +2198,7 @@ mod tests {
             narration:Some(fixture_audio(&intro_voice,8.0)),
             music:Some(fixture_audio(&music,30.0)),
         };
-        let shots=vec![Shot{asset:fixture_asset(&body,"image",None,false),start_us:0,duration_us:10_000_000,trim_us:0}];
+        let shots=vec![Shot{asset:fixture_asset(&body,"image",None,false),start_us:0,duration_us:10_000_000,speed:1.0,trim_us:0}];
         let project=build_native_project_with_intro(&shots,&narration,10.0,"CYN",None,Some(&intro)).unwrap();
         let clips=&project.active().clips;
         assert_eq!(clips.len(),5);
@@ -2198,7 +2226,7 @@ mod tests {
                 duration:intro_duration,automatic_duration:intro_duration,narration:None,
                 music:Some(fixture_audio(&music,music_duration)),
             };
-            let shots=vec![Shot{asset:fixture_asset(&body,"image",None,false),start_us:0,duration_us:10_000_000,trim_us:0}];
+            let shots=vec![Shot{asset:fixture_asset(&body,"image",None,false),start_us:0,duration_us:10_000_000,speed:1.0,trim_us:0}];
             let project=build_native_project_with_intro(&shots,&narration,10.0,"AXD",None,Some(&intro)).unwrap();
             let music:Vec<_>=project.active().clips.iter().filter(|clip|clip.track_id=="T4").collect();
             assert_eq!(music.len(),expected_count);
@@ -2229,7 +2257,7 @@ mod tests {
             duration:15.0,automatic_duration:15.0,narration:None,
             music:Some(fixture_audio(&music,30.0)),
         };
-        let shots=vec![Shot{asset:fixture_asset(&body,"image",None,false),start_us:0,duration_us:10_000_000,trim_us:0}];
+        let shots=vec![Shot{asset:fixture_asset(&body,"image",None,false),start_us:0,duration_us:10_000_000,speed:1.0,trim_us:0}];
         let project=build_native_project_with_intro(&shots,&narration,10.0,"CYN",None,Some(&intro)).unwrap();
         assert_eq!(project.active().clips[0].muted,None);
         assert_eq!(project.active().clips[0].volume,1.0);
@@ -2251,7 +2279,7 @@ mod tests {
             clips:vec![ProjectIntroClip{asset:fixture_asset(&video,"video",Some(15.0),true),source_start:0.0,duration:15.0,speed:1.0}],
             duration:15.0,automatic_duration:15.0,narration:None,music:None,
         };
-        let shots=vec![Shot{asset:fixture_asset(&body,"image",None,false),start_us:0,duration_us:10_000_000,trim_us:0}];
+        let shots=vec![Shot{asset:fixture_asset(&body,"image",None,false),start_us:0,duration_us:10_000_000,speed:1.0,trim_us:0}];
         let project=build_native_project_with_intro(&shots,&narration,10.0,"CYN",None,Some(&intro)).unwrap();
         assert_eq!(project.active().clips[0].muted,None);
         assert_eq!(project.active().clips[0].volume,1.0);
@@ -2626,7 +2654,7 @@ mod tests {
         for index in 0..2 {let path=clips.join(format!("Eala {index}.jpg"));fs::write(&path,format!("source {index}")).unwrap();
             let mut asset=image("fixture");let m=fs::metadata(&path).unwrap();asset.path=path.to_string_lossy().into_owned();asset.size=m.len();asset.modified_ns=stamp(&m);cache.entries.insert(asset.path.clone(),asset.clone());sources.push(asset);}
         let cache_path=root.join("cache.json");save_cache(&cache_path,&cache).unwrap();
-        let shots=vec![Shot{asset:sources[0].clone(),start_us:0,duration_us:1_000_000,trim_us:0}];
+        let shots=vec![Shot{asset:sources[0].clone(),start_us:0,duration_us:1_000_000,speed:1.0,trim_us:0}];
         let project=write_native(&shots,&voice,1.0,&outputs,"Story").unwrap();
         crate::c_builder_used::relocate_used(&library,&project,&[PathBuf::from(&sources[0].path)]).unwrap();
         let collected=collect(&library).unwrap();
@@ -2663,10 +2691,10 @@ mod tests {
         video.size = video_meta.len();
         video.modified_ns = stamp(&video_meta);
         let shots = vec![
-            Shot { asset: still.clone(), start_us: 0, duration_us: 3_000_000, trim_us: 0 },
+            Shot { asset: still.clone(), start_us: 0, duration_us: 3_000_000, speed:1.0,trim_us: 0 },
             Shot { asset: video.clone(), start_us: 3_000_000, duration_us: 3_000_000,
-                trim_us: 500_000 },
-            Shot { asset: still, start_us: 6_000_000, duration_us: 4_000_000, trim_us: 0 },
+                speed:1.0,trim_us: 500_000 },
+            Shot { asset: still, start_us: 6_000_000, duration_us: 4_000_000, speed:1.0,trim_us: 0 },
         ];
         let project_dir = write_native(&shots, &narration, 10.0, &root, "Mixed").unwrap();
         let raw = fs::read_to_string(project_dir.join("concat.json")).unwrap();
@@ -2744,7 +2772,7 @@ mod tests {
     }
     #[test]
     fn validates_gaps() {
-        let bad = vec![Shot { asset: image("one"), start_us: 2, duration_us: 1_000_000, trim_us: 0 }];
+        let bad = vec![Shot { asset: image("one"), start_us: 2, duration_us: 1_000_000, speed:1.0,trim_us: 0 }];
         assert!(validate(&bad, 1_000_002).is_err());
     }
 }
@@ -3045,15 +3073,29 @@ impl State {
         };
         let videos_enabled = self.manual_videos_enabled.or(self.learned_videos_enabled).unwrap_or_else(|| {
             current.media_selection.as_ref()
-                .filter(|selection| !selection.videos.is_empty())
-                .map_or(!alignment.video_scores.is_empty(), |selection| selection.videos_enabled)
+                .map_or(self.assets.iter().any(|asset|asset.kind=="video"), |selection| selection.videos_enabled)
         });
         let mut selection = crate::c_builder_intelligence::automatic_selection(&alignment, videos_enabled);
-        // Automatic percentages are defaults; explicit user choices always win.
+        // When narration has no usable keyword match, keep the automatic planner
+        // operational by distributing enabled budgets over the scanned media groups.
+        // Explicit project/manual/learned selections are merged afterwards and retain precedence.
         let available_images=self.assets.iter().filter(|asset|asset.kind=="image")
             .map(|asset|asset.keyword.clone()).collect::<BTreeSet<_>>();
         let available_videos=self.assets.iter().filter(|asset|asset.kind=="video")
             .map(|asset|asset.keyword.clone()).collect::<BTreeSet<_>>();
+        if selection.images.is_empty() {
+            selection.images.extend(available_images.iter().cloned().map(|keyword|
+                (keyword,concat_project::planning::KeywordSelection{selected:true,weight:1})));
+        }
+        if videos_enabled && selection.videos.is_empty() {
+            selection.videos.extend(available_videos.iter().cloned().map(|keyword|
+                (keyword,concat_project::planning::KeywordSelection{selected:true,weight:1})));
+        }
+        selection.normalize();
+        if let Some(existing)=current.media_selection.as_ref(){
+            merge_manual_keyword_overrides(&mut selection.images,&existing.images,&available_images)?;
+            merge_manual_keyword_overrides(&mut selection.videos,&existing.videos,&available_videos)?;
+        }
         // Learned preferences seed future projects; corrections made in the
         // current project take precedence over those long-term defaults.
         let learned_images=learned_rules_for_library(&self.learned_image_rules,&available_images,70);
@@ -3269,3 +3311,41 @@ mod audio_json_selection_tests {
     }
 }
 
+
+
+#[cfg(test)]
+mod automatic_media_selection_fallback_tests {
+    use super::*;
+
+    fn asset(path:&str,keyword:&str,kind:&str)->Asset{
+        Asset{
+            path:path.into(),keyword:keyword.into(),kind:kind.into(),size:1,modified_ns:1,
+            duration:Some(5.0),width:Some(1920),height:Some(1080),frame_rate:Some(30.0),
+            frame_rate_fraction:Some("30/1".into()),video_codec:Some("h264".into()),
+            audio_codec:None,has_audio:false,used_count:0,
+        }
+    }
+
+    #[test]
+    fn no_keyword_matches_fall_back_to_all_available_image_and_video_groups(){
+        let mut state=State{
+            assets:vec![
+                asset("/clips/images/eagles.jpg","Eagles","image"),
+                asset("/clips/images/cowboys.jpg","Cowboys","image"),
+                asset("/clips/videos/training.mp4","Training","video"),
+                asset("/clips/videos/stadium.mp4","Stadium","video"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(state.apply_narration_alignment(crate::c_builder_intelligence::KeywordAlignment::default()).unwrap(),0);
+        let profile=concat_project::planning::Profile::from_json(&state.profile_json).unwrap();
+        let selection=profile.media_selection.unwrap();
+        assert_eq!(selection.images.len(),2);
+        assert_eq!(selection.videos.len(),2);
+        assert!(selection.videos_enabled);
+        assert!(selection.images.values().all(|row|row.selected));
+        assert!(selection.videos.values().all(|row|row.selected));
+        assert_eq!(selection.images.values().map(|row|row.weight).sum::<u32>(),100);
+        assert_eq!(selection.videos.values().map(|row|row.weight).sum::<u32>(),100);
+    }
+}

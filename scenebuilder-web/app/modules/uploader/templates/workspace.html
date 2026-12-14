@@ -4,9 +4,10 @@
 <meta name="color-scheme" content="light"><title>{{ page.title }} · SceneBuilder Web</title>
 <link rel="stylesheet" href="/static/app.css?v=20261119-three-tab-1">
 <style>
-.content.uploader-workspace{max-width:none;min-width:0;width:100%;padding:24px clamp(14px,2vw,32px)}
+.content.uploader-workspace{min-width:0;width:100%}
+.uploader-workspace-inner{width:100%;max-width:1400px;margin:0 auto}
 .uploader-frame{display:block;width:100%;height:calc(100dvh - 140px);min-height:480px;border:1px solid #dfe5ef;border-radius:12px;background:#fff}
-@media(max-width:760px){.content.uploader-workspace{padding:18px 12px}.uploader-frame{height:calc(100dvh - 210px);min-height:420px;border-radius:9px}}
+@media(max-width:760px){.uploader-frame{height:calc(100dvh - 210px);min-height:420px;border-radius:9px}}
 </style></head>
 <body><a class="skip" href="#content">Skip to content</a>
 <header class="mobile-bar"><button id="nav-toggle" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar">☰</button><strong>SceneBuilder Web</strong></header>
@@ -19,6 +20,7 @@
 <div class="identity"><span>Signed in as</span><strong>{{ principal.username }}</strong><button id="nav-logout" class="sign-out" type="button">Sign out</button><span id="nav-logout-feedback" class="logout-feedback" role="status" hidden></span></div></nav>
 <main id="content" class="content uploader-workspace" tabindex="-1">
 <h1 class="visually-hidden">{{ page.title }} workspace</h1>
+<div class="uploader-workspace-inner">
 <nav class="studio-tabs" aria-label="SceneBuilder Studio modules">
   <a href="/concat/production">Production</a>
   <a href="/concat/media">Media</a>
@@ -26,6 +28,7 @@
   <a class="active" href="/concat-uploader/upload-engine" aria-current="page">Uploader</a>
 </nav>
 <iframe class="uploader-frame" title="{{ page.title }} workspace" src="/concat-uploader/app?tab={{ tab | urlencode }}" loading="eager" referrerpolicy="same-origin"></iframe>
+</div>
 </main></div>
 <script defer src="/static/app.js?v=20261119-three-tab-1"></script>
 </body></html>

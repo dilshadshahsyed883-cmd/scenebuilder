@@ -102,11 +102,13 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn("save_planning_settings",self.lib)
         self.assertIn("load_planning_settings",self.studio)
         self.assertIn("simplify_planning",self.lib)
-        for label in ("Select Audio","root.name-save-status","root.status","root.narration-duration"):
+        for label in ("Select Project Folder","root.name-save-status","root.status","root.narration-duration"):
             self.assertIn(label,self.pane)
+        self.assertNotIn('label: "Select Audio"',self.pane)
+        self.assertNotIn('label: "Select JSON"',self.pane)
         self.assertNotIn("root.name-preview",self.pane)
         self.assertNotIn("Use Audio Name",self.pane)
-        self.assertLess(self.pane.index('label: "Select Audio"'),self.pane.index('Text { text: "Project name"'))
+        self.assertLess(self.pane.index('label: "Select Project Folder"'),self.pane.index('Text { text: "Project name"'))
         self.assertLess(self.pane.index('Text { text: "Project name"'),self.pane.index('label: "Media Selection"'))
         self.assertIn("cb-name-save-status",self.editor)
         self.assertIn("schedule_c_builder_name_save",self.lib)
@@ -186,8 +188,10 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
 
     def test_intro_scan_is_background_only(self):
         page = self.pane.split("if root.page == 0:", 1)[1].split("if root.page == 2:", 1)[0]
-        self.assertIn('Button { label:"Import Folder"', page)
+        self.assertNotIn('Button { label:"Import Folder"', page)
         self.assertIn('Button { label:"Refresh"', page)
+        self.assertIn("Clips/ folder is scanned here automatically",page)
+        self.assertIn('label: "Select Project Folder"',self.pane)
         self.assertIn("root.scan-done", page)
         self.assertIn("root.scan-total>root.scan-done", page)
         self.assertNotIn("intro-scan", page)

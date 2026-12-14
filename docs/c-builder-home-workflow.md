@@ -1,6 +1,6 @@
 # C Builder Home workflow
 
-The Home header, output actions and three tab buttons remain fixed outside the scroll viewport; only the selected tab's content scrolls. The media folder is remembered and refreshed on opening. The selected narration filename supplies the default project name; manual edits are automatically saved to application settings and restored on the next launch. Collision-safe project/ZIP/MP4 naming is retained.
+The Home header, output actions and three tab buttons remain fixed outside the scroll viewport; only the selected tab's content scrolls. Timeline Builder is the only project-folder entry point: selecting a project root loads its Narration/ inputs and main JSON, then automatically scans that same root's Clips/ folder for the shared Media Library and Timeline Builder inventory. Media Library has no separate folder picker; Refresh rescans the already selected Clips/ folder. A project package requires both Clips/ and Narration/. If no recognized main project JSON exists, C Builder uses exactly one narration audio from Narration/, prefers a same-stem transcript when available, and otherwise plans coverage from measured narration duration without inventing transcript text. narration_sections.json is a section-order manifest, not a transcript. The selected narration filename supplies the default project name; manual edits are automatically saved to application settings and restored on the next launch. Collision-safe project/ZIP/MP4 naming is retained.
 
 Timeline Planning has three sliders in one row: opening/ending video distribution and video-only intro duration (0 = off; max floor(narration seconds / 3)), four duration fields in one row and four sequence fields in one row. Valid slider changes and committed text-field edits are validated and auto-saved to the application config directory (c-builder-planning.json); the UI shows only a compact Saved label after successful persistence. Invalid values are rejected. Reroll persists the new seed. Named profiles, import/export, advanced JSON and storyboard pinning are removed from C Builder. The internal shared planner remains, using a linear distribution between endpoints. The overall video duration target and keyword shares remain in Media Selection; keyword shares are not global planning preferences.
 
@@ -13,6 +13,12 @@ A nonzero video-only intro requires selected eligible video sources, bypasses se
 The optional legacy Intro Clips Library uses the same folder/probe/cache and keyword tile workflows as normal media, with an independent video-only selection budget. Distinct non-overlapping roots are required. With intro enabled and a configured intro library, only its selected videos can fill the prefix; no silent normal-library fallback. With no intro folder, existing normal-video intro behavior is retained. New generation leaves intro sources in place. The archival transaction moves main and supporting sources in sequence, and retry re-verifies already committed paths before continuing.
 
 Preview Plan, Preview Intro, Preview Video, Reroll share one deterministic plan keyed by profile, narration and media inventory. Preview Intro plays [0, intro), and Preview Video plays [intro, duration) (the full timeline when intro is zero). Intro remains visible but disabled at zero. Playback constructs the native timeline in memory and uses the existing frame compositor and audio clock. A bounded isolated reader pool is released before generation. The existing engine-managed audio PCM cache remains bounded and reusable; no video encoding or source relocation occurs during playback.
+
+## Automatic media selection
+
+The Home planner matches narration segments against scanned media keyword groups and allocates image/video budgets automatically. If no keyword groups match, it selects all available groups as an equal-weight fallback; video selection is enabled when video assets exist unless the user has explicitly disabled it. Saved project selections, learned preferences, and current manual overrides keep precedence over these defaults.
+
+For the AI-authored timeline workflow, the headless inspector exposes the complete project media inventory and exact visual previews. The AI reviews those previews and selects exact asset IDs in one complete native timeline document; C Builder validates the references and writes the timeline without adding extra keyword-selected clips.
 
 ## Shared-folder headless generation
 
@@ -59,3 +65,48 @@ Live `c_builder_status` and Headless inspection return `musicSettings` and `musi
 GUI playback preview and both generation paths share `build_native_project_with_music`. Music starts after the project-specific intro, spans the expanded narration/supporting timeline and receives the same supporting-clip ducking keyframes. The existing preview audio transport consumes the same native volume curves as export. No music-file picker or manual fade-duration controls are added.
 
 Verification for this change: source/diff review only; regression cases were added for schema bounds, music-source changes and preview versus saved-project timing/gains/keyframes. Compilation, automated tests and desktop listening remain pending the final verification run.
+
+### Per-clip video speed
+
+The optional main-project JSON field `videoSpeeds` is an array of rules relative to the selected project's `Clips/` folder:
+
+```json
+"videoSpeeds": [
+  { "mediaFilename": "Training/footwork.mp4", "occurrence": 1, "speed": 0.75 },
+  { "mediaFilename": "Training/footwork.mp4", "occurrence": 2, "speed": 1.5 }
+]
+```
+
+Each rule targets a selected occurrence of a video file in timeline order. The optional 1-based `occurrence` makes speed truly per clip; omit it to apply the same speed to every use of that file. The planned timeline duration remains unchanged; source footage consumed is `timeline duration × speed`. For example, 0.75x uses 0.75 seconds of source for each 1 second on the timeline. The supported range is 0.0625x–16x. Repeated uses of the same source share its rule. Rules for missing, archived, or non-video files are rejected before generation.
+
+### Typography, captions and sound effects in the main project JSON
+
+All three are optional top-level arrays in the selected main project JSON. Text and sound-effect times use the concatenated narration clock (seconds); C Builder maps them through Supporting clips insertions and offsets them after the project intro.
+
+- `typography[]`: `text`, `startSeconds`, `durationSeconds`, optional native `style`, `offsetX`, `offsetY`, and `scale`.
+- `captions[]`: `text`, `startSeconds`, `endSeconds`, optional native `style`, `offsetX`, `offsetY`, and `scale`. Defaults use Hanken Grotesk caption styling and bottom placement.
+- `soundEffects[]`: `mediaFilename` (relative to `SFX/` or `Sound effects/`), `startSeconds`, `durationSeconds`, optional `sourceStartSeconds`, `volume`, `fadeInSeconds`, and `fadeOutSeconds`. The SFX folder is required only when this array is non-empty. Effects pause across Supporting clips insertions and resume at the matching source position; a fade cannot cross an insertion.
+
+Example:
+
+```json
+{
+  "typography": [
+    {
+      "text": "FOOTWORK",
+      "startSeconds": 4.0,
+      "durationSeconds": 2.5,
+      "style": { "fontFamily": "\"Cabinet Grotesk\"", "fontSize": 0.09, "fontWeight": 700, "align": "center" },
+      "offsetY": -0.1
+    }
+  ],
+  "captions": [
+    { "text": "Keep your feet balanced.", "startSeconds": 6.2, "endSeconds": 7.4 }
+  ],
+  "soundEffects": [
+    { "mediaFilename": "whoosh.wav", "startSeconds": 4.0, "durationSeconds": 0.8, "volume": 0.8, "fadeInSeconds": 0.05, "fadeOutSeconds": 0.2 }
+  ]
+}
+```
+
+Text style fields use the native Concat `TextStyle` schema. Caption and typography timings are explicit; C Builder does not invent word-level caption timing from plain text.

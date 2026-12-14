@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Project-folder discovery and section timing. No UI, audio rendering, or second planner.
 use crate::{c_builder as cb, c_builder_intelligence as intelligence};
+use concat_project::model::{Clip, ClipKind, Project, TextStyle, Track};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, fs, path::{Component, Path, PathBuf}};
+use std::{collections::BTreeSet, fs, path::{Component, Path, PathBuf}, sync::Arc};
 
 pub const SCHEMA: &str = "concat.cbuilder.project";
 #[derive(Clone, Debug)]
@@ -14,9 +15,25 @@ pub struct Section {
     pub analysis: Option<intelligence::NarrationAnalysis>,
 }
 #[derive(Clone, Debug)]
+struct VideoSpeedRule { path:PathBuf, occurrence:Option<usize>, speed:f64 }
+#[derive(Clone, Debug)]
+struct TextPlacement {
+    start_us:u64, end_us:u64, text:String, style:TextStyle,
+    offset_x:f64, offset_y:f64, scale:f64,
+}
+#[derive(Clone, Debug)]
+struct SoundEffectPlacement {
+    audio:cb::IntroAudio, start_us:u64, duration_us:u64, source_start_us:u64,
+    volume:f64, fade_in_us:u64, fade_out_us:u64,
+}
+#[derive(Clone, Debug)]
+struct MappedInterval { source_start_us:u64, timeline_start_us:u64, duration_us:u64 }
+#[derive(Clone, Debug)]
 pub struct ProjectPackage {
     /// None for a manually selected transcript outside a project package.
     pub root: Option<PathBuf>,
+    /// The selected project's own normal-media library; never borrowed from a sibling project.
+    pub clips_folder: Option<PathBuf>,
     pub name: String,
     pub manifest: Option<PathBuf>,
     pub sections: Vec<Section>,
@@ -24,6 +41,10 @@ pub struct ProjectPackage {
     pub supporting_folder: Option<PathBuf>,
     pub placements: Vec<cb::SupportingPlacement>,
     pub planning: Option<String>,
+    video_speeds: Vec<VideoSpeedRule>,
+    typography: Vec<TextPlacement>,
+    captions: Vec<TextPlacement>,
+    sound_effects: Vec<SoundEffectPlacement>,
     identities: Vec<(PathBuf,(u64,u64),Option<String>)>,
 }
 fn stamp(path:&Path)->Result<(u64,u64),String>{
@@ -83,6 +104,114 @@ fn reject_unknown(value:&Value,allowed:&[&str])->Result<(),String>{
     let object=value.as_object().ok_or("Expected a JSON object")?;
     if let Some(key)=object.keys().find(|key|!allowed.contains(&key.as_str())){return Err(format!("Unsupported project instruction: {key}"));}Ok(())
 }
+
+fn optional_number(value:&Value,key:&str,default:f64)->Result<f64,String>{
+    match value.get(key){
+        None=>Ok(default),
+        Some(v)=>v.as_f64().filter(|n|n.is_finite()).ok_or_else(||format!("Invalid {key}")),
+    }
+}
+fn seconds_to_us(seconds:f64,field:&str)->Result<u64,String>{
+    if !seconds.is_finite()||seconds<0.0||seconds>86_400.0{return Err(format!("Invalid {field} seconds"));}
+    Ok((seconds*1_000_000.0).round() as u64)
+}
+const TEXT_STYLE_FIELDS:&[&str]=&[
+    "decoration","backgroundFit","backdrop","content","fontFamily","fontSize","fontWeight","italic",
+    "color","karaoke","karaokeColor","karaokeBackground","karaokeWords","align","opacity","strokeWidth",
+    "strokeColor","shadow","background","backgroundRadius","backgroundPaddingX","backgroundPaddingY",
+    "lineHeight","tracking","wordSpacing","maxLines","maxWidth","maxHeight"
+];
+fn parse_text_placements(value:&Value,field:&str,total_duration:f64,caption:bool)->Result<Vec<TextPlacement>,String>{
+    let Some(rows)=value.get(field) else{return Ok(Vec::new());};
+    let rows=rows.as_array().ok_or_else(||format!("{field} must be an array"))?;
+    if rows.len()>5000{return Err(format!("At most 5000 {field} entries are allowed"));}
+    let allowed:&[&str]=if caption{
+        &["text","startSeconds","endSeconds","style","offsetX","offsetY","scale"]
+    }else{
+        &["text","startSeconds","durationSeconds","style","offsetX","offsetY","scale"]
+    };
+    let mut out=Vec::with_capacity(rows.len());
+    for row in rows{
+        reject_unknown(row,allowed)?;
+        let text=str_field(row,"text")?.to_owned();
+        if text.len()>16_384{return Err(format!("{field} text exceeds 16 KiB"));}
+        let mut start=number(row,"startSeconds")?;
+        let mut end=if caption{number(row,"endSeconds")?}else{start+number(row,"durationSeconds")?};
+        if start>total_duration+0.001||end<=start||end>total_duration+0.001{
+            return Err(format!("{field} timing must fit inside the narration duration"));
+        }
+        start=start.min(total_duration);end=end.min(total_duration);
+        let start_us=seconds_to_us(start,"startSeconds")?;
+        let end_us=seconds_to_us(end,"endSeconds")?;
+        if end_us.saturating_sub(start_us)<16_667{return Err(format!("{field} entries must last at least one frame (1/60s)"));}
+        let mut style=TextStyle::default();
+        if caption{
+            style.font_family="\"Hanken Grotesk\"".into();
+            style.font_size=0.04;
+            style.font_weight=600.0;
+        }
+        if let Some(style_value)=row.get("style"){
+            reject_unknown(style_value,TEXT_STYLE_FIELDS)?;
+            let mut merged=serde_json::to_value(&style).map_err(|e|e.to_string())?;
+            let target=merged.as_object_mut().ok_or("Native text style must serialize as an object")?;
+            let source=style_value.as_object().ok_or("Text style must be a JSON object")?;
+            for (key,value) in source{target.insert(key.clone(),value.clone());}
+            style=serde_json::from_value(merged).map_err(|e|format!("Invalid {field} style: {e}"))?;
+        }
+        style.content=text.clone();
+        style=style.tidy();
+        if !style.karaoke_words.is_empty(){style.validate_caption_words((end_us-start_us) as f64/1e6)?;}
+        let offset_x=optional_number(row,"offsetX",0.0)?;
+        let offset_y=optional_number(row,"offsetY",if caption{0.35}else{0.0})?;
+        let scale=optional_number(row,"scale",1.0)?;
+        if !(-1.0..=1.0).contains(&offset_x)||!(-1.0..=1.0).contains(&offset_y)
+            ||!(0.1..=10.0).contains(&scale){
+            return Err(format!("Invalid {field} position or scale"));
+        }
+        out.push(TextPlacement{start_us,end_us,text,style,offset_x,offset_y,scale});
+    }
+    Ok(out)
+}
+fn map_narration_time(source_us:u64,is_end:bool,supporting:Option<&cb::SupportingAssembly>)->Result<u64,String>{
+    let Some(plan)=supporting else{return Ok(source_us);};
+    for part in &plan.narration_parts{
+        let source_end=part.source_start_us.saturating_add(part.duration_us);
+        let contains=if is_end{source_us>part.source_start_us&&source_us<=source_end}
+            else{source_us>=part.source_start_us&&source_us<source_end};
+        if contains{
+            return part.timeline_start_us.checked_add(source_us-part.source_start_us)
+                .ok_or_else(||"Timeline instruction position overflow".into());
+        }
+    }
+    Err("Timeline instruction position is outside assembled narration".into())
+}
+fn map_narration_interval(start_us:u64,end_us:u64,supporting:Option<&cb::SupportingAssembly>)->Result<Vec<MappedInterval>,String>{
+    if end_us<=start_us{return Err("Timeline instruction interval is empty".into());}
+    let Some(plan)=supporting else{
+        return Ok(vec![MappedInterval{source_start_us:start_us,timeline_start_us:start_us,duration_us:end_us-start_us}]);
+    };
+    let mut mapped=Vec::new();
+    for part in &plan.narration_parts{
+        let part_end=part.source_start_us.saturating_add(part.duration_us);
+        let start=start_us.max(part.source_start_us);
+        let end=end_us.min(part_end);
+        if end>start{
+            let timeline_start=part.timeline_start_us.checked_add(start-part.source_start_us)
+                .ok_or("Timeline instruction position overflow")?;
+            mapped.push(MappedInterval{source_start_us:start,timeline_start_us:timeline_start,duration_us:end-start});
+        }
+    }
+    let covered=mapped.iter().map(|part|part.duration_us).sum::<u64>();
+    if covered!=end_us-start_us{return Err("Timeline instruction interval could not be mapped through supporting insertions".into());}
+    Ok(mapped)
+}
+fn next_clip_number(project:&Project)->usize{
+    project.active().clips.iter().filter_map(|clip|{
+        let rest=clip.id.strip_prefix('c')?;
+        rest.split('s').next()?.parse::<usize>().ok()
+    }).max().unwrap_or(0)+1
+}
+
 /// Resolve section-local placement from the already measured narration source.
 /// Boundary placements need no authored timestamps or transcript row indices.
 fn placement_anchor(placement:&Value,section:&Section)->Result<f64,String>{
@@ -179,8 +308,9 @@ impl ProjectPackage {
         self.verify()?;
         if self.placements.is_empty(){Ok(None)}else{cb::assemble_supporting_clips(shots,self.duration(),&self.placements).map(Some)}
     }
-    fn empty(root:Option<PathBuf>,name:String)->Self{Self{root,name,manifest:None,sections:Vec::new(),analysis:None,
-        supporting_folder:None,placements:Vec::new(),planning:None,identities:Vec::new()}}
+    fn empty(root:Option<PathBuf>,name:String)->Self{Self{root,clips_folder:None,name,manifest:None,sections:Vec::new(),analysis:None,
+        supporting_folder:None,placements:Vec::new(),planning:None,video_speeds:Vec::new(),
+        typography:Vec::new(),captions:Vec::new(),sound_effects:Vec::new(),identities:Vec::new()}}
     fn add_section(&mut self,id:String,audio:PathBuf,transcript:Option<PathBuf>,script_text:Option<&str>)->Result<(),String>{
         if !is_audio(&audio){return Err("Section audio must be a supported audio file".into());}
         let before=stamp(&audio)?;
@@ -216,15 +346,17 @@ impl ProjectPackage {
     pub fn load(root:&Path,selected_manifest:Option<&Path>,cache:&Path)->Result<Self,String>{
         let root=root.canonicalize().map_err(|e|e.to_string())?;
         let narration=cb::direct_child_dir_case_insensitive(&root,"Narration")?.ok_or("Project folder is missing Narration/")?;
+        let clips_folder=cb::direct_child_dir_case_insensitive(&root,"Clips")?.ok_or("Project folder is missing Clips/")?;
         let name=root.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let mut package=Self::empty(Some(root.clone()),name);
-        let manifest=match selected_manifest {Some(path)=>Some(path.canonicalize().map_err(|e|e.to_string())?),None=>unique(files(&root)?.into_iter().filter(|p|extension(p)=="json"&&!matches!(p.file_name().unwrap_or_default().to_str(),Some("concat.json"|"planning-profile.json"|"timeline-plan.json"))&&!p.file_name().unwrap_or_default().to_string_lossy().starts_with("narration.")).collect(),"root project JSON files")?};
+        let mut package=Self::empty(Some(root.clone()),name.clone());
+        package.clips_folder=Some(clips_folder);
+        let manifest=match selected_manifest {Some(path)=>Some(path.canonicalize().map_err(|e|e.to_string())?),None=>discover_manifest(&root)?};
         if manifest.as_ref().is_some_and(|path|path.parent()!=Some(root.as_path())){return Err("Main project JSON must be in the project root".into());}
         let value=manifest.as_ref().map(|path|read_json(path).map(|r|r.0)).transpose()?;
         if let Some(path)=manifest.as_ref(){package.remember(path,true)?;package.manifest=Some(path.clone());}
         let narration_files=files(&narration)?;
         if let Some(value)=value.as_ref().filter(|value|value.get("schema").and_then(Value::as_str)==Some(SCHEMA)) {
-            reject_unknown(value,&["schema","version","project","sections","supportingClips","planning"])?;
+            reject_unknown(value,&["schema","version","project","sections","supportingClips","planning","videoSpeeds","typography","captions","soundEffects"])?;
             if value["version"].as_u64()!=Some(1){return Err("Unsupported project JSON version".into());}
             if let Some(project)=value.get("project") {
                 reject_unknown(project,&["name"])?;
@@ -250,7 +382,7 @@ impl ProjectPackage {
             }
         }else{
             if let Some(value)=value.as_ref().filter(|v|!crate::c_builder_input::is_v2(v)){
-                reject_unknown(value,&["supportingClipsVersion","supportingClips","segments","cues","sourceSegments","words","title","topic","subject","description","language"])?;
+                reject_unknown(value,&["supportingClipsVersion","supportingClips","segments","cues","sourceSegments","words","title","topic","subject","description","language","videoSpeeds","typography","captions","soundEffects"])?;
             }
             if value.as_ref().is_some_and(|v|v.get("sections").is_some()||v.get("schema").and_then(Value::as_str).is_some_and(|s|s!=crate::c_builder_input::INPUT_SCHEMA)) {
                 return Err("Unsupported main project schema; use concat.cbuilder.project version 1".into());
@@ -261,8 +393,11 @@ impl ProjectPackage {
         }
         package.finish_analysis();
         package.supporting_folder=cb::direct_child_dir_case_insensitive(&root,"Supporting clips")?;
-        if let Some(value)=value.as_ref(){package.resolve_placements(value,cache)?;}
-        else if let Some(transcript)=package.sections[0].transcript.as_ref(){
+        if let Some(value)=value.as_ref(){
+            package.resolve_placements(value,cache)?;
+            package.resolve_video_speeds(value)?;
+            package.resolve_timeline_instructions(value)?;
+        }else if let Some(transcript)=package.sections[0].transcript.as_ref(){
             let transcript_value=read_json(transcript)?.0;package.resolve_placements(&transcript_value,cache)?;
         }
         package.verify()?;Ok(package)
@@ -278,7 +413,170 @@ impl ProjectPackage {
         let mut package=Self::empty(None,audio.file_stem().unwrap_or_default().to_string_lossy().into_owned());
         package.add_section("S1".into(),audio,Some(path),None)?;package.finish_analysis();Ok(package)
     }
+    fn resolve_timeline_instructions(&mut self,value:&Value)->Result<(),String>{
+        let total=self.duration();
+        self.typography=parse_text_placements(value,"typography",total,false)?;
+        self.captions=parse_text_placements(value,"captions",total,true)?;
+        self.resolve_sound_effects(value)
+    }
+    fn resolve_sound_effects(&mut self,value:&Value)->Result<(),String>{
+        let Some(rows)=value.get("soundEffects") else{return Ok(());};
+        let rows=rows.as_array().ok_or("soundEffects must be an array")?;
+        if rows.len()>1000{return Err("At most 1000 sound effects are allowed".into());}
+        if rows.is_empty(){return Ok(());}
+        let root=self.root.as_deref().ok_or("Sound effects require a project folder")?;
+        let short=cb::direct_child_dir_case_insensitive(root,"SFX")?;
+        let long=cb::direct_child_dir_case_insensitive(root,"Sound effects")?;
+        if short.is_some()&&long.is_some(){return Err("Use either SFX/ or Sound effects/, not both".into());}
+        let folder=short.or(long).ok_or("soundEffects requires an SFX/ or Sound effects/ folder")?;
+        let total=self.duration();
+        for row in rows{
+            reject_unknown(row,&["mediaFilename","startSeconds","durationSeconds","sourceStartSeconds","volume","fadeInSeconds","fadeOutSeconds"])?;
+            let filename=str_field(row,"mediaFilename")?;
+            let path=reference(&folder,filename)?;
+            let audio=cb::probe_intro_audio(&path)?;
+            let start=number(row,"startSeconds")?;
+            let mut duration=number(row,"durationSeconds")?;
+            let source_start=optional_number(row,"sourceStartSeconds",0.0)?;
+            let volume=optional_number(row,"volume",1.0)?;
+            let fade_in=optional_number(row,"fadeInSeconds",0.0)?;
+            let fade_out=optional_number(row,"fadeOutSeconds",0.0)?;
+            if duration<=0.0||start<0.0||start+duration>total+0.001{
+                return Err(format!("Sound effect timing is outside narration: {filename}"));
+            }
+            if source_start<0.0||source_start+duration>audio.duration+0.001{
+                return Err(format!("Sound effect trim exceeds its source: {filename}"));
+            }
+            if !(0.0..=4.0).contains(&volume)||fade_in<0.0||fade_out<0.0||fade_in+fade_out>duration+0.001{
+                return Err(format!("Invalid sound effect volume or fades: {filename}"));
+            }
+            duration=duration.min((total-start).max(0.0)).min((audio.duration-source_start).max(0.0));
+            let start_us=seconds_to_us(start,"soundEffects.startSeconds")?;
+            let duration_us=seconds_to_us(duration,"soundEffects.durationSeconds")?;
+            let source_start_us=seconds_to_us(source_start,"soundEffects.sourceStartSeconds")?;
+            let fade_in_us=seconds_to_us(fade_in.min(duration),"soundEffects.fadeInSeconds")?;
+            let fade_out_us=seconds_to_us(fade_out.min(duration),"soundEffects.fadeOutSeconds")?;
+            if duration_us<16_667||fade_in_us.saturating_add(fade_out_us)>duration_us{
+                return Err(format!("Sound effect duration/fades are too short or overlap: {filename}"));
+            }
+            self.remember(&path,false)?;
+            self.sound_effects.push(SoundEffectPlacement{audio,start_us,duration_us,source_start_us,volume,fade_in_us,fade_out_us});
+        }
+        Ok(())
+    }
+    fn resolve_video_speeds(&mut self,value:&Value)->Result<(),String>{
+        let Some(rows)=value.get("videoSpeeds") else{return Ok(());};
+        let rows=rows.as_array().ok_or("videoSpeeds must be an array")?;
+        if rows.len()>1000{return Err("At most 1000 video speed rules are allowed".into());}
+        let clips=self.clips_folder.as_ref().ok_or("Video speed rules require a project Clips/ folder")?;
+        let mut seen=BTreeSet::new();
+        for row in rows{
+            reject_unknown(row,&["mediaFilename","occurrence","speed"])?;
+            let filename=str_field(row,"mediaFilename")?;
+            let path=reference(clips,filename)?;
+            let speed=number(row,"speed")?;
+            if !(0.0625..=16.0).contains(&speed){return Err(format!("Video speed for {filename} must be between 0.0625x and 16x"));}
+            let occurrence=match row.get("occurrence"){
+                None=>None,
+                Some(value)=>Some(value.as_u64().and_then(|n|usize::try_from(n).ok()).filter(|n|*n>0)
+                    .ok_or_else(||format!("Video speed occurrence for {filename} must be a positive 1-based integer"))?),
+            };
+            if occurrence.is_none()&&seen.iter().any(|(existing,_)|existing==&path)
+                ||occurrence.is_some()&&seen.contains(&(path.clone(),None))
+                ||!seen.insert((path.clone(),occurrence)){
+                return Err(format!("Conflicting or duplicate video speed rule for {filename}"));
+            }
+            self.video_speeds.push(VideoSpeedRule{path,occurrence,speed});
+        }
+        Ok(())
+    }
+    pub fn apply_video_speeds(&self,shots:&mut [cb::Shot],inventory:&[cb::Asset])->Result<(),String>{
+        for rule in &self.video_speeds{
+            let filename=rule.path.file_name().unwrap_or_default().to_string_lossy();
+            let asset=inventory.iter().find(|asset|Path::new(&asset.path)==rule.path)
+                .ok_or_else(||format!("videoSpeeds references media not present in the selected Clips/: {filename}"))?;
+            if asset.kind!="video"{return Err(format!("videoSpeeds can only target video files: {filename}"));}
+        }
+        for rule in &self.video_speeds{
+            let matches=shots.iter().enumerate().filter(|(_,shot)|Path::new(&shot.asset.path)==rule.path)
+                .map(|(index,_)|index).collect::<Vec<_>>();
+            if let Some(occurrence)=rule.occurrence{
+                let index=*matches.get(occurrence-1).ok_or_else(||format!(
+                    "videoSpeeds occurrence {occurrence} does not exist for {}",rule.path.display()))?;
+                shots[index].speed=rule.speed;
+            }else{
+                for index in matches{shots[index].speed=rule.speed;}
+            }
+        }
+        let total=shots.last().map(cb::Shot::end_us).unwrap_or(0);
+        cb::validate(shots,total)
+    }
+    pub fn timeline_signature(&self)->String{
+        format!("{:x}",Sha256::digest(format!("{:?}",(&self.video_speeds,&self.typography,&self.captions,&self.sound_effects)).as_bytes()))
+    }
+    pub fn apply_timeline_instructions(&self,project:&mut Project,intro_duration:f64,
+        supporting:Option<&cb::SupportingAssembly>)->Result<(),String>{
+        if self.typography.is_empty()&&self.captions.is_empty()&&self.sound_effects.is_empty(){return Ok(());}
+        if !intro_duration.is_finite()||intro_duration<0.0{return Err("Invalid project intro duration".into());}
+        self.verify()?;
+        let intro_offset=seconds_to_us(intro_duration,"project intro")?;
+        let mut next=next_clip_number(project);
+        let mut clips:Vec<Arc<Clip>>=Vec::new();
+        for (placements,track_id) in [(&self.typography,"T6"),(&self.captions,"T7")]{
+            for placement in placements{
+                let start=map_narration_time(placement.start_us,false,supporting)?.checked_add(intro_offset)
+                    .ok_or("Typography/caption timeline overflow")?;
+                let end=map_narration_time(placement.end_us,true,supporting)?.checked_add(intro_offset)
+                    .ok_or("Typography/caption timeline overflow")?;
+                if end<=start||end-start<16_667{return Err("Typography/caption timing collapsed after supporting insertions".into());}
+                let label=placement.text.lines().next().unwrap_or(&placement.text).to_owned();
+                let mut clip=Clip::blank(format!("c{next}"),track_id,ClipKind::Text,label,start as f64/1e6,(end-start) as f64/1e6);
+                clip.text=Some(placement.style.clone());
+                clip.offset_x=placement.offset_x;clip.offset_y=placement.offset_y;clip.scale=placement.scale;
+                clips.push(Arc::new(clip));next+=1;
+            }
+        }
+        let mut media_ids=std::collections::BTreeMap::<String,String>::new();
+        for effect in &self.sound_effects{
+            let end=effect.start_us.checked_add(effect.duration_us).ok_or("Sound effect timing overflow")?;
+            let intervals=map_narration_interval(effect.start_us,end,supporting)?;
+            if intervals.is_empty(){return Err("Sound effect has no timeline interval".into());}
+            if effect.fade_in_us>intervals[0].duration_us||effect.fade_out_us>intervals.last().unwrap().duration_us{
+                return Err("A sound effect fade cannot cross a Supporting clips insertion; shorten the fade or split the effect".into());
+            }
+            let path=effect.audio.path.clone();
+            let media_id=if let Some(id)=media_ids.get(&path){id.clone()}else{
+                let id=format!("m{}",project.media.len()+1);
+                project.media.push(cb::intro_audio_item(&effect.audio,id.clone()));
+                media_ids.insert(path.clone(),id.clone());id
+            };
+            let label=Path::new(&path).file_name().unwrap_or_default().to_string_lossy().into_owned();
+            for (index,interval) in intervals.iter().enumerate(){
+                let timeline_start=interval.timeline_start_us.checked_add(intro_offset).ok_or("Sound effect timeline overflow")?;
+                let source_start=effect.source_start_us.checked_add(interval.source_start_us-effect.start_us).ok_or("Sound effect source trim overflow")?;
+                let mut clip=Clip::blank(format!("c{next}"),"T8",ClipKind::Audio,label.clone(),
+                    timeline_start as f64/1e6,interval.duration_us as f64/1e6);
+                clip.media_id=media_id.clone();clip.source_start=source_start as f64/1e6;
+                clip.volume=effect.volume;
+                clip.fade_in=if index==0{effect.fade_in_us as f64/1e6}else{0.0};
+                clip.fade_out=if index+1==intervals.len(){effect.fade_out_us as f64/1e6}else{0.0};
+                clips.push(Arc::new(clip));next+=1;
+            }
+        }
+        for (track_id,needed) in [("T6",!self.typography.is_empty()),("T7",!self.captions.is_empty()),("T8",!self.sound_effects.is_empty())]{
+            if needed&&!project.active().tracks.iter().any(|track|track.id==track_id){
+                project.active_mut().tracks.push(Track{id:track_id.to_owned(),..Track::default()});
+            }
+        }
+        let timeline=project.active_mut();
+        timeline.clips.extend(clips);
+        timeline.clips.sort_by(|a,b|a.start.total_cmp(&b.start));
+        Ok(())
+    }
     fn resolve_placements(&mut self,value:&Value,cache:&Path)->Result<(),String>{
+        let mut clean=value.clone();
+        if let Some(object)=clean.as_object_mut(){for field in ["videoSpeeds","typography","captions","soundEffects"]{object.remove(field);}}
+        let value=&clean;
         let wants=crate::c_builder_input::is_v2(value)||value.get("supportingClips").is_some_and(|v|v.as_array().is_none_or(|r|!r.is_empty()));
         if !wants{return Ok(());}
         let folder=self.supporting_folder.as_ref().ok_or("Project requires Supporting clips/")?;
@@ -319,17 +617,69 @@ impl ProjectPackage {
 fn matching_named_transcript(audio:&Path,files:&[PathBuf])->Result<Option<PathBuf>,String>{
     unique(files.iter().filter(|p|extension(p)=="json"&&p.file_stem().is_some_and(|s|s.to_string_lossy().eq_ignore_ascii_case(&audio.file_stem().unwrap_or_default().to_string_lossy()))).cloned().collect(),"matching transcripts")
 }
+fn is_narration_index(path:&Path)->bool {
+    path.file_name().unwrap_or_default().to_string_lossy().eq_ignore_ascii_case("narration_sections.json")
+        || path.file_name().unwrap_or_default().to_string_lossy().eq_ignore_ascii_case("narration-sections.json")
+}
 fn matching_transcript(audio:&Path,files:&[PathBuf])->Result<Option<PathBuf>,String>{
     let exact=matching_named_transcript(audio,files)?;
     if exact.is_some(){return Ok(exact);}
-    unique(files.iter().filter(|p|extension(p)=="json").cloned().collect(),"transcripts without an audio filename match")
+    unique(files.iter().filter(|p|extension(p)=="json"&&!is_narration_index(p)).cloned().collect(),"transcripts without an audio filename match")
+}
+fn reserved_root_json(path:&Path)->bool {
+    let name=path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    matches!(name.as_str(),"concat.json"|"planning-profile.json"|"timeline-plan.json")
+        || name.starts_with("narration.") || is_narration_index(path)
+}
+fn is_manifest_value(path:&Path,value:&Value)->Result<bool,String>{
+    if value.get("schema").and_then(Value::as_str)==Some(SCHEMA)||value.get("sections").is_some(){return Ok(true);}
+    let root_layout=path.parent().map(|parent|cb::direct_child_dir_case_insensitive(parent,"Narration")).transpose()?.flatten().is_some();
+    Ok(root_layout&&(crate::c_builder_input::is_v2(value)||value.get("supportingClips").is_some()
+        ||value.get("supportingClipsVersion").is_some()||value.get("videoSpeeds").is_some()
+        ||value.get("typography").is_some()||value.get("captions").is_some()||value.get("soundEffects").is_some()
+        ||value.get("schema").is_some()))
+}
+fn manifest_priority(path:&Path,project_name:&str)->u8{
+    let stem=path.file_stem().unwrap_or_default().to_string_lossy();
+    let lower=stem.to_ascii_lowercase();
+    if lower=="main"||lower.starts_with("main_")||lower.starts_with("main-"){0}
+    else if stem.eq_ignore_ascii_case(project_name){1}
+    else{2}
+}
+fn discover_manifest(root:&Path)->Result<Option<PathBuf>,String>{
+    let project_name=root.file_name().unwrap_or_default().to_string_lossy();
+    let mut candidates=Vec::new();
+    let mut candidate_errors=Vec::new();
+    for path in files(root)?.into_iter().filter(|path|extension(path)=="json"&&!reserved_root_json(path)){
+        match read_json(&path){
+            Ok((value,_)) if is_manifest_value(&path,&value)?=>candidates.push(path),
+            Ok(_)=>{},
+            Err(error)=>{
+                let stem=path.file_stem().unwrap_or_default().to_string_lossy();
+                if stem.eq_ignore_ascii_case("main")||stem.to_ascii_lowercase().starts_with("main_")
+                    ||stem.eq_ignore_ascii_case(&project_name){
+                    candidate_errors.push(format!("{}: {error}",path.display()));
+                }
+            }
+        }
+    }
+    if candidates.is_empty(){
+        if !candidate_errors.is_empty(){return Err(format!("Could not read candidate main project JSON: {}",candidate_errors.join("; ")));}
+        return Ok(None);
+    }
+    let best=candidates.iter().map(|path|manifest_priority(path,&project_name)).min().unwrap_or(2);
+    let mut preferred=candidates.into_iter().filter(|path|manifest_priority(path,&project_name)==best).collect::<Vec<_>>();
+    preferred.sort();
+    if preferred.len()>1{
+        let names=preferred.iter().map(|path|path.file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", ");
+        return Err(format!("Multiple valid main project JSON files found: {names}. Keep one preferred main JSON."));
+    }
+    Ok(preferred.pop())
 }
 /// Detect root instructions by structure; transcript-only JSON retains its old meaning.
 pub fn is_manifest(path:&Path)->Result<bool,String>{
     let (value,_)=read_json(path)?;
-    if value.get("schema").and_then(Value::as_str)==Some(SCHEMA)||value.get("sections").is_some(){return Ok(true);}
-    let root_layout=path.parent().map(|parent|cb::direct_child_dir_case_insensitive(parent,"Narration")).transpose()?.flatten().is_some();
-    Ok(root_layout&&(crate::c_builder_input::is_v2(&value)||value.get("supportingClips").is_some()||value.get("schema").is_some()))
+    is_manifest_value(path,&value)
 }
 
 #[cfg(test)]
@@ -424,7 +774,7 @@ mod ordered_section_tests {
     #[test]
     fn ordered_boundary_clips_preserve_audio_and_json_order_on_expanded_timeline(){
         let sections=[section("N1",0,4_000_000),section("N2",4_000_000,6_000_000)];
-        let body=cb::Shot{asset:asset("body.jpg","image",None),start_us:0,duration_us:10_000_000,trim_us:0};
+        let body=cb::Shot{asset:asset("body.jpg","image",None),start_us:0,duration_us:10_000_000,speed:1.0,trim_us:0};
         let mut placements=Vec::new();
         for (order,(index,kind,name,length)) in [(0,"after_section","S1C1.mp4",3.0),(1,"before_section","S1C2.mp4",2.0),(1,"after_section","S2C1.mp4",1.5)].iter().enumerate(){
             let section=&sections[*index];let media=asset(name,"video",Some(*length));
@@ -490,5 +840,155 @@ mod refreshed_transcript_tests {
     fn ambiguous_case_variants_are_reported_instead_of_picking_an_arbitrary_transcript(){
         let audio=PathBuf::from("section_001.mp3");
         assert!(matching_named_transcript(&audio,&["section_001.json".into(),"SECTION_001.JSON".into()]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod manifest_discovery_tests {
+    use super::*;
+    fn scratch()->PathBuf{
+        let root=std::env::temp_dir().join(format!("cb-manifest-{}-{}",std::process::id(),cb::random_seed()));
+        fs::create_dir(&root).unwrap();root
+    }
+    #[test]
+    fn main_named_manifest_wins_over_project_named_and_unrelated_json(){
+        let root=scratch();
+        fs::create_dir(root.join("Narration")).unwrap();
+        let main=root.join("main_story.json");
+        let project=root.join("story.json");
+        fs::write(&main,json!({"schema":SCHEMA,"version":1,"sections":[{"id":"S1","audio":"voice.mp3"}]}).to_string()).unwrap();
+        fs::write(&project,json!({"schema":SCHEMA,"version":1,"sections":[{"id":"S2","audio":"other.mp3"}]}).to_string()).unwrap();
+        fs::write(root.join("notes.json"),json!({"segments":[]}).to_string()).unwrap();
+        assert_eq!(discover_manifest(&root).unwrap(),Some(main));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn transcript_only_json_does_not_block_audio_only_fallback(){
+        let root=scratch();
+        fs::create_dir(root.join("Narration")).unwrap();
+        fs::write(root.join("transcript.json"),json!({"segments":[{"start":0,"end":1,"text":"hello"}]}).to_string()).unwrap();
+        assert_eq!(discover_manifest(&root).unwrap(),None);
+        assert_eq!(matching_transcript(Path::new("voice.mp3"),&[root.join("Narration/narration_sections.json")]).unwrap(),None);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn equally_preferred_main_manifests_are_reported_as_ambiguous(){
+        let root=scratch();
+        fs::create_dir(root.join("Narration")).unwrap();
+        for name in ["main_story.json","main_story_copy.json"]{
+            fs::write(root.join(name),json!({"schema":SCHEMA,"version":1,"sections":[{"id":"S1","audio":"voice.mp3"}]}).to_string()).unwrap();
+        }
+        assert!(discover_manifest(&root).unwrap_err().contains("Multiple valid main project JSON files"));
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod video_speed_tests {
+    use super::*;
+    fn scratch()->PathBuf{
+        let root=std::env::temp_dir().join(format!("cb-speed-{}-{}",std::process::id(),cb::random_seed()));
+        fs::create_dir(&root).unwrap();root
+    }
+    fn video_asset(path:&Path)->cb::Asset{
+        serde_json::from_value(json!({"path":path.to_string_lossy().into_owned(),"keyword":"footwork","kind":"video","size":1,"modified_ns":1,
+            "duration":10.0,"width":1920,"height":1080,"frame_rate":30.0,"frame_rate_fraction":"30/1",
+            "video_codec":"h264","audio_codec":"aac","has_audio":true,"used_count":0})).unwrap()
+    }
+    #[test]
+    fn speed_rules_resolve_inside_clips_and_apply_per_occurrence(){
+        let root=scratch().canonicalize().unwrap();
+        let clips=root.join("Clips");fs::create_dir(&clips).unwrap();
+        let path=clips.join("footwork.mp4");fs::write(&path,b"video").unwrap();
+        let path=path.canonicalize().unwrap();
+        let mut package=ProjectPackage::empty(Some(root.clone()),"story".into());
+        package.clips_folder=Some(clips);
+        package.resolve_video_speeds(&json!({"videoSpeeds":[
+            {"mediaFilename":"footwork.mp4","occurrence":1,"speed":0.75},
+            {"mediaFilename":"footwork.mp4","occurrence":2,"speed":1.5}
+        ]})).unwrap();
+        let asset=video_asset(&path);
+        let mut shots=vec![
+            cb::Shot{asset:asset.clone(),start_us:0,duration_us:2_000_000,speed:1.0,trim_us:0},
+            cb::Shot{asset:asset.clone(),start_us:2_000_000,duration_us:2_000_000,speed:1.0,trim_us:2_000_000},
+        ];
+        package.apply_video_speeds(&mut shots,&[asset]).unwrap();
+        assert!((shots[0].speed-0.75).abs()<0.0001);
+        assert!((shots[1].speed-1.5).abs()<0.0001);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn speed_rules_reject_invalid_ranges_and_duplicate_sources(){
+        let root=scratch().canonicalize().unwrap();
+        let clips=root.join("Clips");fs::create_dir(&clips).unwrap();
+        fs::write(clips.join("footwork.mp4"),b"video").unwrap();
+        let mut package=ProjectPackage::empty(Some(root.clone()),"story".into());
+        package.clips_folder=Some(clips);
+        assert!(package.resolve_video_speeds(&json!({"videoSpeeds":[{"mediaFilename":"footwork.mp4","speed":0.01}]})).is_err());
+        assert!(package.resolve_video_speeds(&json!({"videoSpeeds":[{"mediaFilename":"footwork.mp4","occurrence":0,"speed":1.0}]})).is_err());
+        assert!(package.resolve_video_speeds(&json!({"videoSpeeds":[
+            {"mediaFilename":"footwork.mp4","speed":1.0},{"mediaFilename":"footwork.mp4","speed":1.5}
+        ]})).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod timeline_instruction_tests {
+    use super::*;
+    #[test]
+    fn typography_and_caption_json_parse_with_native_text_styles(){
+        let value=json!({
+            "typography":[{"text":"FOOTWORK","startSeconds":1.0,"durationSeconds":2.0,
+                "style":{"fontSize":0.08,"fontWeight":700},"offsetY":-0.1}],
+            "captions":[{"text":"Stay balanced.","startSeconds":3.0,"endSeconds":4.0}]
+        });
+        let typography=parse_text_placements(&value,"typography",8.0,false).unwrap();
+        let captions=parse_text_placements(&value,"captions",8.0,true).unwrap();
+        assert_eq!(typography.len(),1);
+        assert_eq!(typography[0].text,"FOOTWORK");
+        assert!((typography[0].style.font_size-0.08).abs()<0.0001);
+        assert_eq!(captions.len(),1);
+        assert_eq!(captions[0].style.font_family,"\"Hanken Grotesk\"");
+        assert_eq!(captions[0].style.font_weight,600.0);
+        assert!((captions[0].offset_y-0.35).abs()<0.0001);
+    }
+    #[test]
+    fn text_instruction_timing_and_unknown_style_fields_are_rejected(){
+        assert!(parse_text_placements(&json!({"captions":[{"text":"late","startSeconds":8.0,"endSeconds":9.0}]}),"captions",8.0,true).is_err());
+        assert!(parse_text_placements(&json!({"typography":[{"text":"x","startSeconds":0.0,"durationSeconds":1.0,"style":{"unknownField":1}}]}),"typography",8.0,false).is_err());
+    }
+    #[test]
+    fn narration_time_mapping_respects_supporting_insertions(){
+        let plan=cb::SupportingAssembly{
+            shots:Vec::new(),
+            narration_parts:vec![
+                cb::NarrationPart{source_start_us:0,timeline_start_us:0,duration_us:2_000_000},
+                cb::NarrationPart{source_start_us:2_000_000,timeline_start_us:4_000_000,duration_us:3_000_000},
+            ],
+            placements:Vec::new(),narration_duration_us:5_000_000,total_duration_us:7_000_000,
+        };
+        assert_eq!(map_narration_time(2_000_000,true,Some(&plan)).unwrap(),2_000_000);
+        assert_eq!(map_narration_time(2_000_000,false,Some(&plan)).unwrap(),4_000_000);
+        let intervals=map_narration_interval(1_000_000,3_000_000,Some(&plan)).unwrap();
+        assert_eq!(intervals.len(),2);
+        assert_eq!(intervals[0].timeline_start_us,1_000_000);
+        assert_eq!(intervals[1].timeline_start_us,4_000_000);
+        assert_eq!(intervals.iter().map(|p|p.duration_us).sum::<u64>(),2_000_000);
+    }
+}
+
+#[cfg(test)]
+mod manifest_fallback_tests {
+    use super::*;
+    #[test]
+    fn valid_project_manifest_survives_a_malformed_secondary_candidate(){
+        let root=std::env::temp_dir().join(format!("cb-manifest-fallback-{}-{}",std::process::id(),cb::random_seed()));
+        fs::create_dir(&root).unwrap();fs::create_dir(root.join("Narration")).unwrap();
+        fs::write(root.join("main_story.json"),b"{ malformed").unwrap();
+        let project=root.join("story.json");
+        fs::write(&project,json!({"schema":SCHEMA,"version":1,"sections":[{"id":"S1","audio":"voice.mp3"}]}).to_string()).unwrap();
+        assert_eq!(discover_manifest(&root).unwrap(),Some(project));
+        fs::remove_dir_all(root).unwrap();
     }
 }
