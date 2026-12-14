@@ -608,7 +608,7 @@ fn ensure_capture_session(
         write_atomic(&wrapper, PREVIEW_WRAPPER_HTML)?;
     }
     let preview_url = format!("{}/scene-builder-preview.html", server_url.trim_end_matches('/'));
-    let mut command = Command::new(node);
+    let mut command = background_command(node);
     command.arg(&helper)
         .env("HYPERFRAMES_ENTRYPOINT", entrypoint)
         .env("HYPERFRAMES_BROWSER_PATH", browser)

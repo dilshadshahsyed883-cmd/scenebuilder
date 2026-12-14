@@ -11,6 +11,7 @@ use concat_api::{ApiError, ErrorCode, Request};
 use serde_json::{json, Value};
 use std::{
     env,
+    ffi::OsStr,
     fs::{self, File, OpenOptions},
     io::Read,
     path::{Path, PathBuf},
@@ -29,6 +30,18 @@ const DEFAULT_PAGE_SIZE: usize = 100;
 const DEFAULT_CATALOG_LIMIT: usize = 50;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Construct a non-interactive helper process without allocating or flashing
+/// a Windows console. Keep stdout/stderr policy and child lifetime with caller.
+fn background_command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
 
 #[path = "hyperframes_render_jobs.rs"]
 mod render_jobs;
@@ -590,7 +603,7 @@ fn inspect_node(node: &Path) -> Result<String, ApiError> {
     if !node.is_file() {
         return Err(refused(format!("Node.js executable does not exist: {}", node.display())));
     }
-    let output = Command::new(node)
+    let output = background_command(node)
         .arg("--version")
         .stdin(Stdio::null())
         .output()
@@ -849,7 +862,7 @@ fn run_cli_resolved(cli: &CliCommand, arguments: &[String], cwd: &Path, timeout_
         }
     };
 
-    let mut command = Command::new(&cli.program);
+    let mut command = background_command(&cli.program);
     command
         .args(&cli.prefix)
         .args(arguments)
@@ -2467,7 +2480,7 @@ fn render_scene(args: &Value, view: &Value, workspace: &Path,
 
 /// Reject dropped alpha or HDR-to-SDR fallback before the file is imported.
 fn validate_output_signal(output: &Path, view: &Value, args: &Value) -> Result<(), ApiError> {
-    let mut child = Command::new("ffprobe").args(["-v","error","-select_streams","v:0","-show_entries",
+    let mut child = background_command("ffprobe").args(["-v","error","-select_streams","v:0","-show_entries",
         "stream=codec_name,pix_fmt,color_primaries,color_transfer","-of","json"])
         .arg(output).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
         .map_err(|e| failed(format!("Could not verify render colour/alpha with ffprobe: {e}")))?;
