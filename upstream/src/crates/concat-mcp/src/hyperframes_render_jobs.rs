@@ -445,9 +445,31 @@ fn preview_port_conflict(diagnostic: &str) -> bool {
     ].iter().any(|needle| lower.contains(needle))
 }
 
+fn preview_reported_workspace_matches(
+    cli: &Value,
+    root: &Path,
+    workspace: &Path,
+) -> Option<bool> {
+    let result = cli.get("result").unwrap_or(cli);
+    let mut reported_any = false;
+    for key in ["workspace", "workspacePath", "projectPath", "projectRoot", "root", "cwd", "path"] {
+        let Some(value) = result.get(key).and_then(Value::as_str) else { continue; };
+        let candidate = Path::new(value);
+        if !candidate.is_absolute() { continue; }
+        reported_any = true;
+        let candidate = candidate.canonicalize().unwrap_or_else(|_| candidate.to_path_buf());
+        if candidate == root || candidate == workspace {
+            return Some(true);
+        }
+    }
+    reported_any.then_some(false)
+}
+
 fn inspect_existing_preview(
+    root: &Path,
     workspace: &Path,
     fallback_port: Option<u16>,
+    require_project_identity: bool,
 ) -> Result<Option<PreviewDetails>, ApiError> {
     let output = run_cli_report(&cli_args(&["preview", "--status", "--json"]), workspace, 15)?;
     if !output.success {
@@ -458,6 +480,11 @@ fn inspect_existing_preview(
         if let Ok(cli) = parse_json_output(&output.stdout, "preview status") {
             if !preview_is_running(&cli) {
                 return Ok(None);
+            }
+            match preview_reported_workspace_matches(&cli, root, workspace) {
+                Some(false) => return Err(refused("The existing HyperFrames preview belongs to a different project workspace")),
+                None if require_project_identity => return Ok(None),
+                _ => {}
             }
             return preview_server_details(&cli, fallback_port).map(Some);
         }
@@ -470,7 +497,11 @@ fn inspect_existing_preview(
     if !preview_is_running(&cli) {
         return Ok(None);
     }
-    preview_server_details(&cli, fallback_port).map(Some)
+    match preview_reported_workspace_matches(&cli, root, workspace) {
+        Some(false) => Err(refused("The existing HyperFrames preview belongs to a different project workspace")),
+        None if require_project_identity => Ok(None),
+        _ => preview_server_details(&cli, fallback_port).map(Some),
+    }
 }
 
 fn reuse_preview_session(
@@ -488,11 +519,11 @@ fn reuse_preview_session(
         if existing.phase == "starting" {
             return Err(refused("The HyperFrames preview for this project is still starting; retry the preview request shortly"));
         }
-        match inspect_existing_preview(workspace, Some(existing.port))? {
+        match inspect_existing_preview(root, workspace, Some(existing.port), false)? {
             Some(details) => {
                 let mut registry = previews().lock()
                     .map_err(|_| failed("HyperFrames preview registry unavailable"))?;
-                if preview_port_reserved(&registry, details.port, Some(&existing.id)) {
+                if preview_port_reserved(&registry, details.port, Some(existing.id.as_str())) {
                     return Err(refused(format!(
                         "HyperFrames preview port {} is already assigned to another managed project; refusing cross-project reuse",
                         details.port
@@ -517,7 +548,7 @@ fn reuse_preview_session(
 
     // A preview started before this MCP connection is reusable only when the
     // CLI verifies it from this exact project workspace. It remains user-owned.
-    let Some(details) = inspect_existing_preview(workspace, None)? else {
+    let Some(details) = inspect_existing_preview(root, workspace, None, true)? else {
         return Ok(None);
     };
     let mut registry = previews().lock()
@@ -643,7 +674,7 @@ fn start_preview_server(
 
         let mut registry = previews().lock()
             .map_err(|_| failed("HyperFrames preview registry unavailable"))?;
-        if preview_port_reserved(&registry, details.port, Some(&session.id)) {
+        if preview_port_reserved(&registry, details.port, Some(session.id.as_str())) {
             registry.remove(&session.id);
             return Err(refused(format!(
                 "HyperFrames selected port {} that is already assigned to another managed project; refusing cross-project capture",
@@ -1435,7 +1466,7 @@ pub(super) fn preview_start(args: Value, backend: &mut dyn Backend) -> Result<Va
 
 pub(super) fn preview_status(args: Value) -> Result<Value, ApiError> {
     let session = preview_session(&args)?;
-    let details = match inspect_existing_preview(&session.workspace, Some(session.port))? {
+    let details = match inspect_existing_preview(&session.path, &session.workspace, Some(session.port), false)? {
         Some(details) => details,
         None => {
             if let Ok(mut registry) = previews().lock() {
@@ -1737,6 +1768,22 @@ mod tests {
         });
         assert!(preview_server_details(&cli, None).is_err());
     }
+    #[test]
+    fn preview_status_identity_must_match_the_project_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let workspace = root.join("HyperFrames");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let matching = json!({"result":{"workspace":workspace.to_string_lossy()}});
+        let mismatching = json!({"result":{"projectRoot":other.to_string_lossy()}});
+        let unknown = json!({"result":{"state":"running","port":3002}});
+        assert_eq!(preview_reported_workspace_matches(&matching, &root, &workspace), Some(true));
+        assert_eq!(preview_reported_workspace_matches(&mismatching, &root, &workspace), Some(false));
+        assert_eq!(preview_reported_workspace_matches(&unknown, &root, &workspace), None);
+    }
+
 
     #[test]
     fn workspace_lock_excludes_parallel_renders_and_releases_on_drop() {
