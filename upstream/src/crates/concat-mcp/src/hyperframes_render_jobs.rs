@@ -296,6 +296,7 @@ struct CaptureSession {
     child: Child,
     stdin: ChildStdin,
     responses: mpsc::Receiver<CaptureResponse>,
+    reader: Option<thread::JoinHandle<()>>,
     next_id: u64,
     /// Small LRU of exact, validated browser frames across active compositions.
     frame_cache: VecDeque<CachedPreviewFrame>,
@@ -376,7 +377,7 @@ pub(super) fn preview_invalidate(project_root: &str) {
     let Ok(root) = canonical_project(project_root) else { return; };
     let workspace = root.join(WORKSPACE_NAME);
     if reload_capture_if_changed(&root, &workspace).is_err() {
-        stop_capture(&root);
+        let _ = stop_capture(&root);
     }
 }
 
@@ -616,6 +617,8 @@ fn ensure_capture_session(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    #[cfg(unix)]
+    { use std::os::unix::process::CommandExt; command.process_group(0); }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -626,8 +629,7 @@ fn ensure_capture_session(
     let stdin = match child.stdin.take() {
         Some(stdin) => stdin,
         None => {
-            let _ = child.kill();
-            let _ = child.wait();
+            let _ = terminate_owned_process_tree(&mut child, "HyperFrames browser capture");
             let _ = fs::remove_dir_all(&helper_dir);
             return Err(failed("Preview capture stdin was not available"));
         }
@@ -635,14 +637,13 @@ fn ensure_capture_session(
     let stdout = match child.stdout.take() {
         Some(stdout) => stdout,
         None => {
-            let _ = child.kill();
-            let _ = child.wait();
+            let _ = terminate_owned_process_tree(&mut child, "HyperFrames browser capture");
             let _ = fs::remove_dir_all(&helper_dir);
             return Err(failed("Preview capture stdout was not available"));
         }
     };
     let (sender, responses) = mpsc::channel::<CaptureResponse>();
-    thread::spawn(move || {
+    let reader = thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         loop {
             let mut line = String::new();
@@ -667,8 +668,7 @@ fn ensure_capture_session(
     let ready = match responses.recv_timeout(Duration::from_secs(45)) {
         Ok(response) => response,
         Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
+            let _ = terminate_owned_process_tree(&mut child, "HyperFrames browser capture");
             let _ = fs::remove_dir_all(&helper_dir);
             return Err(failed("HyperFrames monitor browser did not become ready within 45 seconds"));
         }
@@ -677,8 +677,7 @@ fn ensure_capture_session(
     if ready.get("ready").and_then(Value::as_bool) != Some(true)
         || ready.get("protocolVersion").and_then(Value::as_u64) != Some(FRAME_TRANSFER_PROTOCOL_VERSION)
     {
-        let _ = child.kill();
-        let _ = child.wait();
+        let _ = terminate_owned_process_tree(&mut child, "HyperFrames browser capture");
         let _ = fs::remove_dir_all(&helper_dir);
         return Err(failed(format!(
             "HyperFrames monitor browser did not negotiate frame protocol v{FRAME_TRANSFER_PROTOCOL_VERSION}: {}",
@@ -686,7 +685,7 @@ fn ensure_capture_session(
         )));
     }
     let session = Arc::new(Mutex::new(CaptureSession {
-        child, stdin, responses, next_id: 1,
+        child, stdin, responses, reader: Some(reader), next_id: 1,
         frame_cache: VecDeque::new(),
         frame_cache_bytes: 0,
         has_captured_frame: false,
@@ -848,29 +847,82 @@ fn capture_frame(
     Ok(bytes)
 }
 
-fn stop_capture(root: &Path) {
-    let key = root.to_string_lossy().into_owned();
-    let capture = captures().lock().ok().and_then(|mut registry| registry.remove(&key));
-    if let Some(capture) = capture {
-        if let Ok(mut capture) = capture.lock() {
-            let _ = writeln!(capture.stdin, "{{\"cmd\":\"stop\"}}");
-            let _ = capture.stdin.flush();
-            let deadline = Instant::now() + Duration::from_secs(2);
-            loop {
-                match capture.child.try_wait() {
-                    Ok(Some(_)) => break,
-                    Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
-                    _ => {
-                        let _ = capture.child.kill();
-                        let _ = capture.child.wait();
-                        break;
-                    }
-                }
-            }
-            let _ = fs::remove_dir_all(&capture.helper_dir);
+fn terminate_owned_process_tree(child: &mut Child, label: &str) -> Result<(), ApiError> {
+    let pid = child.id();
+    if child.try_wait().map_err(|e| failed(format!("Could not inspect owned {label} process {pid}: {e}")))?.is_some() { return Ok(()); }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let output = Command::new("taskkill").args(["/PID",&pid.to_string(),"/T","/F"])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
+            .creation_flags(0x0800_0000).output()
+            .map_err(|e| failed(format!("Could not terminate owned {label} process tree (PID {pid}): {e}")))?;
+        if !output.status.success() && child.try_wait().map_err(|e|failed(e.to_string()))?.is_none() {
+            return Err(failed(format!("Could not terminate owned {label} process tree (PID {pid}): {}",tail(&String::from_utf8_lossy(&output.stderr),800))));
         }
     }
+    #[cfg(unix)]
+    {
+        let group=format!("-{pid}");
+        let _=Command::new("kill").args(["-TERM","--",&group]).status();
+        let grace=Instant::now()+Duration::from_secs(2);
+        while Instant::now()<grace {
+            if child.try_wait().map_err(|e|failed(e.to_string()))?.is_some(){return Ok(());}
+            thread::sleep(Duration::from_millis(25));
+        }
+        if child.try_wait().map_err(|e|failed(e.to_string()))?.is_none() {
+            let output=Command::new("kill").args(["-KILL","--",&group]).output()
+                .map_err(|e|failed(format!("Could not force-stop owned {label} process tree (PID {pid}): {e}")))?;
+            if !output.status.success() && child.try_wait().map_err(|e|failed(e.to_string()))?.is_none(){
+                return Err(failed(format!("Could not force-stop owned {label} process tree (PID {pid})")));
+            }
+        }
+    }
+    #[cfg(not(any(windows,unix)))]
+    child.kill().map_err(|e|failed(format!("Could not stop owned {label} process {pid}: {e}")))?;
+    let deadline=Instant::now()+Duration::from_secs(5);
+    loop {
+        if child.try_wait().map_err(|e|failed(format!("Could not verify owned {label} process {pid}: {e}")))?.is_some(){return Ok(());}
+        if Instant::now()>=deadline{return Err(failed(format!("Owned {label} process tree (PID {pid}) did not exit after bounded termination")));}
+        thread::sleep(Duration::from_millis(25));
+    }
 }
+
+fn stop_capture(root: &Path) -> Result<(), ApiError> {
+    let key=root.to_string_lossy().into_owned();
+    let session=captures().lock().map_err(|_|failed("HyperFrames capture registry unavailable"))?.get(&key).cloned();
+    let Some(session)=session else{return Ok(());};
+    let (helper_dir,reader)={
+        let mut capture=session.lock().map_err(|_|failed("HyperFrames capture session unavailable during shutdown"))?;
+        if capture.child.try_wait().map_err(|e|failed(format!("Could not inspect HyperFrames browser capture: {e}")))?.is_none() {
+            let sent=writeln!(capture.stdin,"{{\"cmd\":\"stop\"}}").and_then(|_|capture.stdin.flush()).is_ok();
+            if sent {
+                let deadline=Instant::now()+Duration::from_secs(3);
+                while Instant::now()<deadline {
+                    if capture.child.try_wait().map_err(|e|failed(format!("Could not wait for HyperFrames browser capture: {e}")))?.is_some(){break;}
+                    thread::sleep(Duration::from_millis(25));
+                }
+            }
+            if capture.child.try_wait().map_err(|e|failed(e.to_string()))?.is_none(){
+                terminate_owned_process_tree(&mut capture.child,"HyperFrames browser capture")?;
+            }
+        }
+        if capture.child.try_wait().map_err(|e|failed(e.to_string()))?.is_none(){
+            return Err(failed("HyperFrames browser capture still owns project resources; retry close/delete after it exits"));
+        }
+        (capture.helper_dir.clone(),capture.reader.take())
+    };
+    if let Some(reader)=reader { reader.join().map_err(|_|failed("HyperFrames browser capture output reader did not finish"))?; }
+    match fs::remove_dir_all(&helper_dir) {
+        Ok(())=>{},
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+        Err(e)=>return Err(failed(format!("HyperFrames browser exited, but its isolated profile could not be released at {}: {e}",helper_dir.display()))),
+    }
+    let mut registry=captures().lock().map_err(|_|failed("HyperFrames capture registry unavailable after shutdown"))?;
+    if registry.get(&key).is_some_and(|current|Arc::ptr_eq(current,&session)){registry.remove(&key);}
+    Ok(())
+}
+
 
 fn capture_running(root: &Path) -> bool {
     let key = root.to_string_lossy().into_owned();
@@ -954,6 +1006,38 @@ fn preview_session(args: &Value) -> Result<PreviewSession, ApiError> {
         return Err(refused("Preview session belongs to another Scene Builder project"));
     }
     Ok(session)
+}
+
+fn preview_is_running(cli: &Value) -> bool {
+    let result=cli.get("result").unwrap_or(cli);
+    let state=result.get("state").and_then(Value::as_str).unwrap_or("");
+    cli.get("ok").and_then(Value::as_bool).unwrap_or(true)
+        && !matches!(state.to_ascii_lowercase().as_str(),"stopped"|"not-running"|"missing")
+}
+
+fn stop_preview_server(session: &PreviewSession) -> Result<Value,ApiError> {
+    let stop_output=run_cli_report(&cli_args(&["preview","--stop","--json"]),&session.workspace,30)?;
+    let stop_result=if stop_output.stdout.trim().is_empty(){
+        json!({"ok":stop_output.success,"stderr":tail(&stop_output.stderr,1800)})
+    }else{parse_json_output(&stop_output.stdout,"preview stop")?};
+    let deadline=Instant::now()+Duration::from_secs(6);
+    loop {
+        let status_output=run_cli_report(&cli_args(&["preview","--status","--json"]),&session.workspace,15)?;
+        if !status_output.success {
+            let diagnostic=tail(if status_output.stderr.trim().is_empty(){&status_output.stdout}else{&status_output.stderr},1200);
+            let lower=diagnostic.to_ascii_lowercase();
+            if ["not running","not-running","no preview","not found","missing","stopped"].iter().any(|p|lower.contains(p)){
+                return Ok(stop_result);
+            }
+            return Err(failed(format!("HyperFrames preview stop could not be verified for {}: {diagnostic}",session.path.display())));
+        }
+        let status=parse_json_output(&status_output.stdout,"preview stop verification")?;
+        if !preview_is_running(&status){return Ok(json!({"stop":stop_result,"status":status}));}
+        if Instant::now()>=deadline {
+            return Err(failed(format!("HyperFrames preview server for {} is still running after the stop timeout; project deletion is blocked. Retry after the server exits.",session.path.display())));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn preview_urls(value: &Value) -> (Option<String>, Option<String>) {
@@ -1096,8 +1180,7 @@ pub(super) fn preview_status(args: Value) -> Result<Value, ApiError> {
     let cli = parse_json_output(&output.stdout, "preview status")?;
     let result = cli.get("result").unwrap_or(&cli);
     let state = result.get("state").and_then(Value::as_str).unwrap_or("");
-    let is_running = cli.get("ok").and_then(Value::as_bool).unwrap_or(true)
-        && !matches!(state.to_ascii_lowercase().as_str(), "stopped" | "not-running" | "missing");
+    let is_running = preview_is_running(&cli);
     let (studio_url, server_url) = preview_urls(&cli);
     if let Ok(mut registry) = previews().lock() {
         if let Some(current) = registry.get_mut(&session.id) {
@@ -1123,75 +1206,84 @@ pub(super) fn preview_status(args: Value) -> Result<Value, ApiError> {
 }
 
 pub(super) fn preview_stop(args: Value) -> Result<Value, ApiError> {
-    let session = preview_session(&args)?;
-    stop_capture(&session.path);
-    let command = cli_args(&["preview", "--stop", "--json"]);
-    let output = run_cli_report(&command, &session.workspace, 30)?;
-    let cli_result = if output.stdout.trim().is_empty() {
-        Ok(json!({"ok":output.success,"stderr":tail(&output.stderr,1800)}))
-    } else {
-        parse_json_output(&output.stdout, "preview stop")
-    };
-    if let Ok(mut registry) = previews().lock() { registry.remove(&session.id); }
-    let cli = cli_result?;
-    Ok(json!({
-        "ok":output.success && cli.get("ok").and_then(Value::as_bool).unwrap_or(true),
-        "sessionId":session.id,
-        "phase":"stopped",
-        "project":session.path.to_string_lossy(),
-        "ownedByMcp":session.owned_by_mcp,
-        "cli":cli
-    }))
+    let session=preview_session(&args)?;
+    let mut errors=Vec::new();
+    if let Err(e)=stop_capture(&session.path){errors.push(e.message);}
+    let cli=match stop_preview_server(&session){Ok(v)=>v,Err(e)=>{errors.push(e.message);Value::Null}};
+    if !errors.is_empty(){return Err(failed(errors.join("; ")));}
+    previews().lock().map_err(|_|failed("HyperFrames preview registry unavailable"))?.remove(&session.id);
+    Ok(json!({"ok":true,"sessionId":session.id,"phase":"stopped","project":session.path.to_string_lossy(),"ownedByMcp":session.owned_by_mcp,"cli":cli}))
 }
 
-/// Stop the browser capture and any MCP-owned preview server for a project
-/// when the GUI releases it. A preview that predated this MCP session remains
-/// user-owned and is not stopped.
-pub(super) fn project_closed(path: &str) {
-    let root = Path::new(path).canonicalize().unwrap_or_else(|_| PathBuf::from(path));
-    let render_controls = jobs().lock().map(|registry| {
-        registry.values()
-            .filter(|control| control.path == root)
-            .cloned()
-            .collect::<Vec<_>>()
-    }).unwrap_or_default();
-    cancel_and_join_unimported(render_controls);
-
-    // Keep the existing monitor-capture and preview-server cleanup isolated
-    // from render-job cleanup above.
-    stop_capture(&root);
-    let sessions = {
-        let Ok(mut registry) = previews().lock() else { return; };
-        let ids: Vec<String> = registry.iter()
-            .filter(|(_, session)| session.path == root)
-            .map(|(id, _)| id.clone())
-            .collect();
-        ids.into_iter().filter_map(|id| registry.remove(&id)).collect::<Vec<_>>()
-    };
+/// Stop project-owned browser/server resources when the GUI releases a project.
+/// A preview that predates this MCP process remains user-owned and is preserved.
+pub(super) fn project_closed(path: &str) -> Result<(), ApiError> {
+    let root=Path::new(path).canonicalize().unwrap_or_else(|_|PathBuf::from(path));
+    let controls=jobs().lock().map_err(|_|failed("Render job registry unavailable"))?.values()
+        .filter(|control|control.path==root).cloned().collect::<Vec<_>>();
+    let mut errors=Vec::new();
+    if let Err(e)=cancel_and_join_unimported(controls){errors.push(e.message);}
+    if let Err(e)=stop_capture(&root){errors.push(e.message);}
+    let sessions=previews().lock().map_err(|_|failed("HyperFrames preview registry unavailable"))?.values()
+        .filter(|session|session.path==root).cloned().collect::<Vec<_>>();
     for session in sessions {
-        if session.owned_by_mcp && session.phase == "running" {
-            let _ = run_cli_report(&cli_args(&["preview", "--stop", "--json"]), &session.workspace, 30);
+        if session.phase=="starting" {
+            errors.push(format!("HyperFrames preview startup is still in progress for {}; retry project close",session.path.display()));
+        } else if session.phase=="running" && session.owned_by_mcp {
+            match stop_preview_server(&session) {
+                Ok(_)=>{if let Ok(mut registry)=previews().lock(){registry.remove(&session.id);}}
+                Err(e)=>errors.push(e.message),
+            }
+        } else if session.phase!="running" {
+            if let Ok(mut registry)=previews().lock(){registry.remove(&session.id);}
+        }
+        // Running previews attached from outside this MCP session remain user-owned.
+    }
+    if errors.is_empty(){Ok(())}else{Err(failed(format!("Project-owned HyperFrames cleanup incomplete: {}",errors.join("; "))))}
+}
+
+/// Refuse deletion while an unimported render or external preview still uses the project.
+pub(super) fn prepare_project_delete(path:&str)->Result<(),ApiError>{
+    let root=canonical_project(path)?;
+    let controls=jobs().lock().map_err(|_|failed("Render job registry unavailable"))?.values()
+        .filter(|control|control.path==root).cloned().collect::<Vec<_>>();
+    for control in controls {
+        let state=control.state.lock().map_err(|_|failed("Render job state unavailable"))?;
+        if !matches!(state.phase.as_str(),"imported"|"cancelled"|"failed"){
+            return Err(refused(format!("Project has a HyperFrames render job in phase {:?}; import or cancel it before deleting the project",state.phase)));
+        }
+        if state.error.as_deref().is_some_and(|e|e.contains("Could not terminate owned HyperFrames process tree")||e.contains("Cleanup requires attention")){
+            return Err(refused(format!("Project still has an owned HyperFrames process/output cleanup failure: {}",state.error.as_deref().unwrap_or("unknown cleanup error"))));
         }
     }
+    let sessions=previews().lock().map_err(|_|failed("HyperFrames preview registry unavailable"))?.values()
+        .filter(|session|session.path==root).cloned().collect::<Vec<_>>();
+    for session in sessions {
+        if session.phase=="starting"{return Err(refused("A HyperFrames preview is still starting; wait for it to finish before deleting the project"));}
+        if session.phase=="running"&&!session.owned_by_mcp{
+            return Err(refused("A HyperFrames preview that was already running before this MCP session is still using the project. Stop that preview explicitly, then retry deletion."));
+        }
+    }
+    Ok(())
 }
 
-/// Only previews created by this MCP process are stopped automatically.
-/// A session merely attached to an existing CLI preview remains user-owned.
-pub(super) fn preview_shutdown() {
-    let capture_roots = captures().lock().map(|registry| {
-        registry.keys().map(|key| PathBuf::from(key.as_str())).collect::<Vec<_>>()
-    }).unwrap_or_default();
-    for root in capture_roots { stop_capture(&root); }
-    let sessions = match previews().lock() {
-        Ok(registry) => registry.values().filter(|session| session.owned_by_mcp && session.phase == "running")
-            .cloned().collect::<Vec<_>>(),
-        Err(_) => return,
-    };
-    for session in sessions {
-        let _ = run_cli_report(&cli_args(&["preview", "--stop", "--json"]), &session.workspace, 30);
-        if let Ok(mut registry) = previews().lock() { registry.remove(&session.id); }
+/// Stop all resources owned by this MCP process, leaving user-owned previews alone.
+pub(super) fn preview_shutdown()->Result<(),ApiError>{
+    let roots=captures().lock().map_err(|_|failed("HyperFrames capture registry unavailable"))?.keys()
+        .map(|key|PathBuf::from(key.as_str())).collect::<Vec<_>>();
+    let mut errors=Vec::new();
+    for root in roots{if let Err(e)=stop_capture(&root){errors.push(e.message);}}
+    let sessions=previews().lock().map_err(|_|failed("HyperFrames preview registry unavailable"))?.values()
+        .filter(|s|s.owned_by_mcp&&s.phase=="running").cloned().collect::<Vec<_>>();
+    for session in sessions{
+        match stop_preview_server(&session){
+            Ok(_)=>{if let Ok(mut registry)=previews().lock(){registry.remove(&session.id);}}
+            Err(e)=>errors.push(e.message),
+        }
     }
+    if errors.is_empty(){Ok(())}else{Err(failed(format!("HyperFrames shutdown cleanup incomplete: {}",errors.join("; "))))}
 }
+
 
 pub(super) fn import(args: Value, backend: &mut dyn Backend) -> Result<Value,ApiError> {
     let (_,control) = job(&args)?;
@@ -1264,58 +1356,48 @@ impl WorkspaceLock {
 impl Drop for WorkspaceLock { fn drop(&mut self) { let _ = fs::remove_file(&self.0); } }
 
 /// Cancel and reap capture/encoding before the MCP backend is torn down.
-pub(super) fn shutdown() {
-    let controls = match jobs().lock() {
-        Ok(jobs) => jobs.values().cloned().collect::<Vec<_>>(),
-        Err(_) => return,
-    };
-    cancel_and_join_unimported(controls);
+pub(super) fn shutdown() -> Result<(), ApiError> {
+    let controls=jobs().lock().map_err(|_|failed("Render job registry unavailable"))?.values().cloned().collect::<Vec<_>>();
+    cancel_and_join_unimported(controls)
 }
 
 /// Cancel owned capture/encode workers and remove unimported output files.
 /// An import already executing on the GUI event loop is allowed to finish;
 /// if it fails, its caller observes the cancellation flag and cleans up.
-fn cancel_and_join_unimported(controls: Vec<Arc<Control>>) {
+fn cancel_and_join_unimported(controls: Vec<Arc<Control>>) -> Result<(), ApiError> {
     for control in &controls {
-        if let Ok(mut state) = control.state.lock() {
-            if state.phase == "imported" {
-                continue;
-            }
-            control.cancel.store(true, Ordering::SeqCst);
-            if state.phase == "ready" {
-                if let Some(output) = state.output.take() {
-                    let _ = fs::remove_file(output);
-                }
-                state.phase = "cancelled".into();
-                state.progress = Some(json!({"stage":"cancelled","percent":null}));
+        if let Ok(mut state)=control.state.lock(){
+            if state.phase=="imported"{continue;}
+            control.cancel.store(true,Ordering::SeqCst);
+            if state.phase=="ready"{
+                if let Some(output)=state.output.take(){let _=fs::remove_file(output);}
+                state.phase="cancelled".into();
+                state.progress=Some(json!({"stage":"cancelled","percent":null}));
             }
         }
     }
-
-    for control in controls {
-        if let Ok(mut handle) = control.worker.lock() {
-            if let Some(handle) = handle.take() {
-                let _ = handle.join();
+    let mut errors=Vec::new();
+    for control in controls{
+        if let Ok(mut handle)=control.worker.lock(){
+            if let Some(handle)=handle.take(){
+                if handle.join().is_err(){errors.push("HyperFrames render worker panicked during shutdown".to_owned());}
             }
         }
-
-        if let Ok(mut state) = control.state.lock() {
-            if !matches!(state.phase.as_str(), "importing" | "imported") {
-                let rollback_incomplete = state.error.as_deref()
-                    .is_some_and(|message| message.contains("Cleanup requires attention"));
-                if !rollback_incomplete {
-                    if let Some(output) = state.output.take() {
-                        let _ = fs::remove_file(output);
-                    }
-                }
-                if state.phase == "ready" {
-                    state.phase = "cancelled".into();
-                    state.progress = Some(json!({"stage":"cancelled","percent":null}));
-                }
+        if let Ok(mut state)=control.state.lock(){
+            if !matches!(state.phase.as_str(),"importing"|"imported"){
+                let rollback_incomplete=state.error.as_deref().is_some_and(|m|m.contains("Cleanup requires attention"));
+                if !rollback_incomplete{if let Some(output)=state.output.take(){let _=fs::remove_file(output);}}
+                if state.phase=="ready"{state.phase="cancelled".into();state.progress=Some(json!({"stage":"cancelled","percent":null}));}
             }
+            if let Some(error)=state.error.as_deref().filter(|m|m.contains("Could not terminate owned HyperFrames process tree")||m.contains("did not exit after bounded termination")){
+                errors.push(error.to_owned());
+            }
+            if state.phase=="importing"{errors.push("A HyperFrames render import is still in progress".to_owned());}
         }
     }
+    if errors.is_empty(){Ok(())}else{Err(failed(format!("Could not fully stop HyperFrames render work: {}",errors.join("; "))))}
 }
+
 
 #[cfg(test)]
 mod tests {
