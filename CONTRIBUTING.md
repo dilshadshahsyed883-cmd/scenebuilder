@@ -1,21 +1,23 @@
 # Contributing to Scene Builder desktop and GPU worker
 
-Start with [README.md](README.md) and the [repository guide](docs/REPOSITORY_GUIDE.md). Describe the user problem and acceptance criteria before changing behavior. Follow the permanent single-development-branch policy below.
+Start with [README.md](README.md) and the [repository guide](docs/REPOSITORY_GUIDE.md). Describe the user problem and acceptance criteria before changing behavior. Follow the permanent main-first development policy below.
 
-## Permanent development policy — single integration branch (owner instruction, 2026-11-29)
+## Permanent development policy — main-first direct commits (owner instruction, 2026-12-14)
 
-1. Keep `main` stable. Base the active development branch on the reviewed main revision.
-2. Maintain only one active development branch at a time for the approved development cycle. Do not create a branch or PR per agent or per small change.
-3. Complete all approved items on that shared branch, in one integration PR. Keep commits scoped and reviewable.
-4. Assign each agent distinct files or modules. Coordinate shared files, interfaces and dependencies; serialize overlapping edits and synchronize before pushing. Never force-push over another agent's work.
-5. Do not run full CI for every small change or repeat identical successful checks unnecessarily. Keep the integration PR in draft during development: automatic MCP, planned-feature and Linux worker source jobs are deferred on draft PR events. Use explicit workflow dispatch for necessary targeted source checks; mark the PR ready for review only after the approved work is complete. Ready-for-review and subsequent non-draft PR updates run the relevant checks; skipped draft checks are not verification.
-6. During development run only tests relevant to changed behavior and affected shared contracts. Batch related changes before testing when safe; diagnose failures and rerun failed jobs rather than successful jobs.
-7. When all approved work is complete, run one consolidated integration verification for the combined diff, including affected cross-component contracts and all applicable mandatory safety checks.
-8. Merge into `main` once, after successful required verification and review. Never bypass branch protection or required checks. Resolve integration failures before merging.
-9. When an EXE build is required or explicitly approved, perform one final consolidated Windows EXE build using the existing artifact-only, packaging, smoke, checksum and selected regression rules in the repository guide. Do not rebuild for each intermediate change.
-10. Rebuild the GPU image only when renderer-level changes or required worker runtime/dependency changes make it necessary, with separate approval and compatibility verification. Reuse the pinned verified GPU image for compatible editing-only changes.
+1. **Default to direct commits on `main`.** Unless the user explicitly asks for a branch or pull-request workflow, agents must work on the current `main` branch and commit approved changes directly to `main`.
+2. **Do not create branches or PRs by default.** Do not create a new branch or PR per agent, per task, or per small/large change. Multiple agents do not justify creating branches.
+3. Before editing or committing, inspect the latest `main` revision and working state. Preserve all existing/unrelated work, coordinate shared files and interfaces, and use scoped, reviewable commits. Never force-push, reset, or overwrite another agent's changes.
+4. If direct commits are blocked by branch protection, required checks, or repository permissions, stop and explain the exact blocker. Do not silently switch to a branch/PR workflow to bypass it; ask the user how to proceed.
+5. Use a branch and PR only when the user explicitly requests that workflow. When requested, maintain one shared integration branch for the approved development cycle, not a branch/PR per agent or per small change. Keep commits scoped and reviewable.
+6. When using an explicitly requested PR workflow, assign agents distinct files or modules. Coordinate shared files, interfaces and dependencies; serialize overlapping edits and synchronize before pushing. Never force-push over another agent's work.
+7. Do not run full CI for every small change or repeat identical successful checks unnecessarily. If using a PR, keep it in draft during development where the repository's checks support that workflow. Use explicit workflow dispatch for necessary targeted source checks; skipped draft checks are not verification.
+8. During development run only tests relevant to changed behavior and affected shared contracts, subject to the user's testing/build instructions. Batch related changes when safe; diagnose failures and rerun failed jobs rather than successful jobs.
+9. When all approved work is complete, run the required consolidated verification only when authorized. Do not claim unrun tests, builds, packaged EXE checks or real-GPU acceptance.
+10. Do not merge, rebase, cherry-pick, or delete branches unless the user explicitly asks. For an explicitly requested PR workflow, merge only after required verification/review and never bypass branch protection.
+11. When an EXE build is required or explicitly approved, perform one final consolidated Windows EXE build using the existing artifact-only, packaging, smoke, checksum and selected regression rules in the repository guide. Do not rebuild for each intermediate change.
+12. Rebuild the GPU image only when renderer-level changes or required worker runtime/dependency changes make it necessary, with separate approval and compatibility verification. Reuse the pinned verified GPU image for compatible editing-only changes.
 
-**Application:** This policy governs future development cycles. Complete or safely consolidate already-active work without discarding unmerged changes. Independent emergency fixes may use a separate branch only with explicit owner approval. Documentation-only policy updates and existing approved small-fix exceptions must respect repository protections. Source-only checks are not proof of packaged EXE or real-GPU acceptance; record deferred verification honestly. No automatic build, release, deployment, branch deletion or bypass of mandatory checks is authorized by this policy.
+**Application:** This policy governs future development cycles. Main is the default integration target. Branch-based development is an explicit user-selected exception, not an agent decision. No automatic build, release, deployment, branch deletion or bypass of mandatory checks is authorized by this policy.
 
 ## Permanent product rule — video first
 
