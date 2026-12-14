@@ -1285,7 +1285,7 @@ fn stop_profile_processes(profile_dir: &Path) -> Result<(), ApiError> {
     use std::os::windows::process::CommandExt;
     let profile = profile_dir.to_string_lossy().replace('\'', "''");
     let script = format!(
-        "$profile = '{profile}'; Get-CimInstance Win32_Process | Where-Object {{ $_.Name -match '^(chrome|msedge|brave)\\.exe$' -and $_.CommandLine -and $_.CommandLine.IndexOf('--user-data-dir=' + $profile, [StringComparison]::OrdinalIgnoreCase) -ge 0 }} | ForEach-Object {{ $_.ProcessId }}"
+        "$profile = '{profile}'; $needle = '--user-data-dir=' + $profile; Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($needle.ToLowerInvariant()) }} | ForEach-Object {{ $_.ProcessId }}"
     );
     let output = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
