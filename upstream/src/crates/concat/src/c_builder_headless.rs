@@ -970,7 +970,7 @@ impl Snapshot {
         if music_settings.enabled && current_music!=self.music_source {
             return Err("Shared music changed while preparing generation; inspect again".into());
         }
-        let project=c_builder::write_native_with_sources_and_sidecars(shots,&self.narration,self.duration,&output,&self.story,Some(&p),self.project_intro.as_ref(),assembly.as_ref(),music.as_ref(),music_settings,&narration_sources,
+        let project=c_builder::write_native_with_package_and_sources_and_sidecars(shots,&self.narration,self.duration,&output,&self.story,Some(&p),self.project_intro.as_ref(),assembly.as_ref(),music.as_ref(),music_settings,&narration_sources,self.package.as_ref(),
             |folder|{
                 if let Some(prepared)=prepared{prepared.write(&self.narration,folder,&source_clip_id,assembly.as_ref())?;}
                 if let Some(package)=self.package.as_ref(){package.verify()?;write_package_captions(package,folder,&source_clip_id,assembly.as_ref())?;}

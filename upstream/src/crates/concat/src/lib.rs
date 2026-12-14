@@ -3942,7 +3942,7 @@ pub(crate) fn c_builder_preview_request(studio:&mut Studio,profile_json:&str,ima
     let package=studio.c_builder.project_package.clone();
     let music_source=c_builder_selected_music_source(&studio.c_builder);
     let alignment_signature=studio.c_builder.narration_analysis.as_ref().map(|a|a.signature.clone()).unwrap_or_default();
-    let speed_signature=package.as_ref().map(|p|p.video_speed_signature()).unwrap_or_default();
+    let speed_signature=package.as_ref().map(|p|p.timeline_signature()).unwrap_or_default();
     let key=format!("{}:{}:{}",c_builder::preview_plan_key(&assets,intro_assets.as_deref(),duration,&narration,&iw,&vw,&profile),alignment_signature,speed_signature);
     let cached=(!key.is_empty()&&key==studio.c_builder.preview_plan_key&&!studio.c_builder.preview_shots.is_empty()&&action!="reroll")
         .then(||(studio.c_builder.preview_shots.clone(),studio.c_builder.preview.clone()));
@@ -3994,7 +3994,10 @@ pub(crate) fn c_builder_preview_request(studio:&mut Studio,profile_json:&str,ima
             let music=if music_settings.enabled{match package.as_ref().filter(|p|p.root.is_some()){Some(package)=>package.music()?,None=>c_builder_load_shared_music()?}}else{None};
             let mut project=c_builder::build_native_project_with_music(final_shots,std::path::Path::new(&narration),duration,
                 "Preview",Some(&profile),project_intro.as_ref(),supporting.as_ref(),music.as_ref(),music_settings)?;
-            if let Some(package)=package.as_ref(){c_builder::apply_narration_sources(&mut project,&package.sources())?;}
+            if let Some(package)=package.as_ref(){
+                c_builder::apply_narration_sources(&mut project,&package.sources())?;
+                package.apply_timeline_instructions(&mut project,intro_seconds,supporting.as_ref())?;
+            }
             let clips=std::sync::Arc::new(concat_export::flatten::flatten_timeline(&project,None));
             Some((clips,start,end,intro_only))
         }else{None};
@@ -4088,7 +4091,7 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
     studio.prefs.c_builder_video_ratio=profile.overall_video_percent;
     studio.prefs.save(&studio.host.dirs);
     let alignment_signature=studio.c_builder.narration_analysis.as_ref().map(|analysis|analysis.signature.clone()).unwrap_or_default();
-    let speed_signature=package.as_ref().map(|p|p.video_speed_signature()).unwrap_or_default();
+    let speed_signature=package.as_ref().map(|p|p.timeline_signature()).unwrap_or_default();
     let key=format!("{}:{}:{}",c_builder::preview_plan_key(&assets,intro_assets.as_deref(),duration,&studio.c_builder.narration,&image_weights,&video_weights,&profile),alignment_signature,speed_signature);
     let cached=(!key.is_empty()&&key==studio.c_builder.preview_plan_key&&!studio.c_builder.preview_shots.is_empty()).then(||studio.c_builder.preview_shots.clone());
     // Reuse the reviewed plan if its exact planning inputs still match.
@@ -4160,9 +4163,9 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
             let prepared = if package.is_none(){c_builder_headless::PreparedNarration::optional_for_json(&audio,selected_json_path.as_deref(),duration)?}else{None};
             let narration_sources=package.as_ref().map(|p|p.sources()).unwrap_or_default();
             publish_stage("assembly", 1, "Writing native project and audio sidecars...");
-            let folder = c_builder::write_native_with_sources_and_sidecars(final_shots, &audio, duration, &output,
+            let folder = c_builder::write_native_with_package_and_sources_and_sidecars(final_shots, &audio, duration, &output,
                 &project_name, Some(&profile), project_intro.as_ref(), supporting.as_ref(), background_music.as_ref(),
-                music_settings, &narration_sources, |folder| {
+                music_settings, &narration_sources, package.as_ref(), |folder| {
                     if let Some(package)=package.as_ref(){
                         package.verify()?;
                         c_builder_headless::write_package_captions(package,folder,&narration_clip_id,supporting.as_ref())?;
