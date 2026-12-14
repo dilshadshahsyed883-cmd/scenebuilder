@@ -1246,7 +1246,17 @@ pub(super) fn project_closed(path: &str) -> Result<(), ApiError> {
     let controls=jobs().lock().map_err(|_|failed("Render job registry unavailable"))?.values()
         .filter(|control|control.path==root).cloned().collect::<Vec<_>>();
     let mut errors=Vec::new();
-    if let Err(e)=cancel_and_join_unimported(controls){errors.push(e.message);}
+    let mut cancellable = Vec::new();
+    for control in controls {
+        match control.state.lock() {
+            Ok(state) if state.phase == "importing" => {
+                errors.push("A HyperFrames render import is still active; deletion is blocked until it finishes".to_owned());
+            }
+            Ok(_) => cancellable.push(control),
+            Err(_) => errors.push("HyperFrames render state unavailable during project close".to_owned()),
+        }
+    }
+    if let Err(e)=cancel_and_join_unimported(cancellable){errors.push(e.message);}
     if let Err(e)=stop_capture(&root){errors.push(e.message);}
     let sessions=previews().lock().map_err(|_|failed("HyperFrames preview registry unavailable"))?.values()
         .filter(|session|session.path==root).cloned().collect::<Vec<_>>();
@@ -1391,7 +1401,7 @@ pub(super) fn shutdown() -> Result<(), ApiError> {
 fn cancel_and_join_unimported(controls: Vec<Arc<Control>>) -> Result<(), ApiError> {
     for control in &controls {
         if let Ok(mut state)=control.state.lock(){
-            if state.phase=="imported"{continue;}
+            if matches!(state.phase.as_str(),"imported"|"importing"){continue;}
             control.cancel.store(true,Ordering::SeqCst);
             if state.phase=="ready"{
                 if let Some(output)=state.output.take(){let _=fs::remove_file(output);}
