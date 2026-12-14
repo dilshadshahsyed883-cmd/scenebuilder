@@ -208,16 +208,27 @@ def _project_hyperframes_references(project):
         if str(clip.get("kind", "")).lower() != "layer":
             continue
         extra = clip.get("extra")
-        if extra is None:
-            continue
-        if not isinstance(extra, dict):
+        if extra is not None and not isinstance(extra, dict):
             raise JobError("Invalid native Layer metadata.")
-        if "hyperframesWorkspace" not in extra:
+        has_extra_reference = isinstance(extra, dict) and "hyperframesWorkspace" in extra
+        has_top_level_reference = "hyperframesWorkspace" in clip
+        if not has_extra_reference and not has_top_level_reference:
             continue
-        raw = extra.get("hyperframesWorkspace")
-        if not isinstance(raw, str) or not raw.strip():
-            raise JobError("Native HyperFrames Layer has an empty workspace reference.")
-        references.append(raw.strip())
+
+        raw_values = []
+        if has_top_level_reference:
+            raw_values.append(clip.get("hyperframesWorkspace"))
+        if has_extra_reference:
+            raw_values.append(extra.get("hyperframesWorkspace"))
+
+        normalized = []
+        for raw in raw_values:
+            if not isinstance(raw, str) or not raw.strip():
+                raise JobError("Native HyperFrames Layer has an empty workspace reference.")
+            normalized.append(raw.strip())
+        if len(set(normalized)) > 1:
+            raise JobError("Native HyperFrames Layer has conflicting workspace references.")
+        references.append(normalized[0])
     return references
 
 
