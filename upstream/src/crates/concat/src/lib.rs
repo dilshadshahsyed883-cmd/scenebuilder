@@ -3942,7 +3942,8 @@ pub(crate) fn c_builder_preview_request(studio:&mut Studio,profile_json:&str,ima
     let package=studio.c_builder.project_package.clone();
     let music_source=c_builder_selected_music_source(&studio.c_builder);
     let alignment_signature=studio.c_builder.narration_analysis.as_ref().map(|a|a.signature.clone()).unwrap_or_default();
-    let key=format!("{}:{}",c_builder::preview_plan_key(&assets,intro_assets.as_deref(),duration,&narration,&iw,&vw,&profile),alignment_signature);
+    let speed_signature=package.as_ref().map(|p|p.video_speed_signature()).unwrap_or_default();
+    let key=format!("{}:{}:{}",c_builder::preview_plan_key(&assets,intro_assets.as_deref(),duration,&narration,&iw,&vw,&profile),alignment_signature,speed_signature);
     let cached=(!key.is_empty()&&key==studio.c_builder.preview_plan_key&&!studio.c_builder.preview_shots.is_empty()&&action!="reroll")
         .then(||(studio.c_builder.preview_shots.clone(),studio.c_builder.preview.clone()));
     let playback=matches!(action,"intro"|"video");
@@ -3964,10 +3965,11 @@ pub(crate) fn c_builder_preview_request(studio:&mut Studio,profile_json:&str,ima
             return Err("No unused intro videos remain after excluding the project's fixed intro media".into());
         }
         let cached=cached.filter(|(shots,_)|shots.iter().all(|shot|!fixed_intro_paths.contains(&shot.asset.path)));
-        let (shots,mut summary)=match cached{
+        let (mut shots,mut summary)=match cached{
             Some(plan)=>plan,
             None=>c_builder_intelligence::plan_profile(&assets,eligible_intro_assets.as_deref(),duration,&iw,&vw,&profile,alignment.as_ref())?,
         };
+        if let Some(package)=package.as_ref(){package.apply_video_speeds(&mut shots,&assets)?;}
         let supporting=match package.as_ref().filter(|p|p.root.is_some()){
             Some(package)=>package.assemble(&shots)?,None=>c_builder_headless::assemble_gui_supporting(&library,std::path::Path::new(&narration),duration,&shots,selected_json_path.as_deref())?,
         };
@@ -4086,7 +4088,8 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
     studio.prefs.c_builder_video_ratio=profile.overall_video_percent;
     studio.prefs.save(&studio.host.dirs);
     let alignment_signature=studio.c_builder.narration_analysis.as_ref().map(|analysis|analysis.signature.clone()).unwrap_or_default();
-    let key=format!("{}:{}",c_builder::preview_plan_key(&assets,intro_assets.as_deref(),duration,&studio.c_builder.narration,&image_weights,&video_weights,&profile),alignment_signature);
+    let speed_signature=package.as_ref().map(|p|p.video_speed_signature()).unwrap_or_default();
+    let key=format!("{}:{}:{}",c_builder::preview_plan_key(&assets,intro_assets.as_deref(),duration,&studio.c_builder.narration,&image_weights,&video_weights,&profile),alignment_signature,speed_signature);
     let cached=(!key.is_empty()&&key==studio.c_builder.preview_plan_key&&!studio.c_builder.preview_shots.is_empty()).then(||studio.c_builder.preview_shots.clone());
     // Reuse the reviewed plan if its exact planning inputs still match.
     studio.c_builder.preview_plan_key.clear();
@@ -4124,13 +4127,14 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
                 return Err("No unused intro videos remain after excluding the project's fixed intro media".into());
             }
             let cached=cached.filter(|shots|shots.iter().all(|shot|!fixed_intro_paths.contains(&shot.asset.path)));
-            let shots=match cached {
+            let mut shots=match cached {
                 Some(shots)=>shots,
                 None=>{
                     c_builder_intelligence::plan_profile(&assets,eligible_intro_assets.as_deref(),duration,
                         &image_weights,&video_weights,&profile,alignment.as_ref())?.0
                 }
             };
+            if let Some(package)=package.as_ref(){package.apply_video_speeds(&mut shots,&assets)?;}
             if cancel.load(std::sync::atomic::Ordering::Relaxed){return Err("Generation cancelled before saving any project".into());}
             publish_stage("assembly", 1, "Assembling timeline and supporting clips...");
             let current_music=package.as_ref().filter(|p|p.root.is_some()).map(|p|p.music_source()).unwrap_or_else(c_builder_music_source);

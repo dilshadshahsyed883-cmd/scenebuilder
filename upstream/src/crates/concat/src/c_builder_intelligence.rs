@@ -859,7 +859,7 @@ fn preferred_asset<'a>(
 /// Pick a deterministic, center-biased subclip window. Avoiding the extreme
 /// first/last frames reduces accidental black frames and hard cut-ins while
 /// preserving reproducible previews for a fixed seed.
-fn choose_video_trim(max_trim_us:u64,seed:u64,shot_index:usize)->u64{
+fn choose_video_trim(max_speed:1.0,trim_us:u64,seed:u64,shot_index:usize)->u64{
     if max_trim_us==0{return 0;}
     let margin=max_trim_us/4;
     let range=max_trim_us.saturating_sub(margin.saturating_mul(2)).saturating_add(1);
@@ -1423,7 +1423,7 @@ mod tests {
         let source=asset("/generic.mp4","Generic","video",Some(10.0));
         let relevant=asset("/jalen.mp4","Jalen Hurts","video",Some(10.0));
         let assets=vec![source.clone(),relevant];
-        let mut shots=vec![Shot{asset:source.clone(),start_us:0,duration_us:4_000_000,trim_us:0}];
+        let mut shots=vec![Shot{asset:source.clone(),start_us:0,duration_us:4_000_000,speed:1.0,trim_us:0}];
         let mut profile=Profile::default();
         let mut selection=MediaSelection::default();
         selection.videos_enabled=true;
@@ -1443,9 +1443,9 @@ mod tests {
         let d = asset("/d.mp4", "Eagles", "video", Some(10.0));
         let assets = vec![a.clone(), b.clone(), c.clone(), d.clone()];
         let mut shots = vec![
-            Shot { asset:a, start_us:0, duration_us:4_000_000, trim_us:0 },
-            Shot { asset:c, start_us:4_000_000, duration_us:4_000_000, trim_us:0 },
-            Shot { asset:b, start_us:8_000_000, duration_us:4_000_000, trim_us:0 },
+            Shot { asset:a, start_us:0, duration_us:4_000_000, speed:1.0,trim_us:0 },
+            Shot { asset:c, start_us:4_000_000, duration_us:4_000_000, speed:1.0,trim_us:0 },
+            Shot { asset:b, start_us:8_000_000, duration_us:4_000_000, speed:1.0,trim_us:0 },
         ];
         let alignment = KeywordAlignment {
             segments: vec![SegmentKeywords { start_us:0, end_us:8_000_000,
@@ -1474,7 +1474,7 @@ mod tests {
         let source=asset("/generic.mp4","Generic","video",Some(10.0));
         let short=asset("/eagles-short.mp4","Eagles","video",Some(2.0));
         let assets=vec![source.clone(),short];
-        let mut shots=vec![Shot{asset:source.clone(),start_us:0,duration_us:4_000_000,trim_us:0}];
+        let mut shots=vec![Shot{asset:source.clone(),start_us:0,duration_us:4_000_000,speed:1.0,trim_us:0}];
         let mut profile=Profile::default();
         let mut selection=MediaSelection::default();selection.videos_enabled=true;
         selection.videos.insert("Eagles".into(),KeywordSelection{selected:true,weight:100});
@@ -1492,7 +1492,7 @@ mod tests {
         let intro=asset("/intro.mp4","Intro","video",Some(8.0));
         let relevant=asset("/jalen.mp4","Jalen Hurts","video",Some(8.0));
         let assets=vec![relevant];
-        let mut shots=vec![Shot{asset:intro.clone(),start_us:0,duration_us:4_000_000,trim_us:0}];
+        let mut shots=vec![Shot{asset:intro.clone(),start_us:0,duration_us:4_000_000,speed:1.0,trim_us:0}];
         let mut profile=Profile::default();let mut selection=MediaSelection::default();selection.videos_enabled=true;
         selection.videos.insert("Jalen Hurts".into(),KeywordSelection{selected:true,weight:100});profile.media_selection=Some(selection);
         assert_eq!(align_shots(&mut shots,&assets,Some(&[intro.clone()]),&alignment,&profile),0);
@@ -1509,8 +1509,8 @@ mod tests {
         let assets=vec![source.clone(),relevant];
         let alignment=match_assets(&analysis,&assets);
         let mut shots=vec![
-            Shot{asset:source.clone(),start_us:0,duration_us:4_000_000,trim_us:0},
-            Shot{asset:source.clone(),start_us:6_000_000,duration_us:2_000_000,trim_us:0},
+            Shot{asset:source.clone(),start_us:0,duration_us:4_000_000,speed:1.0,trim_us:0},
+            Shot{asset:source.clone(),start_us:6_000_000,duration_us:2_000_000,speed:1.0,trim_us:0},
         ];
         let mut profile=Profile::default();
         profile.media_selection=Some(automatic_selection(&alignment,false));
@@ -1542,7 +1542,7 @@ mod tests {
         selection.images.insert("Eagles".into(), KeywordSelection { selected:true, weight:50 });
         selection.images.insert("Cowboys".into(), KeywordSelection { selected:true, weight:50 });
         profile.media_selection = Some(selection);
-        let mut shots = vec![Shot { asset:source, start_us:0, duration_us:10_000_000, trim_us:0 }];
+        let mut shots = vec![Shot { asset:source, start_us:0, duration_us:10_000_000, speed:1.0,trim_us:0 }];
 
         assert_eq!(align_shots(&mut shots, &assets, None, &alignment, &profile), 1);
         assert!(["Eagles", "Cowboys"].contains(&shots[0].asset.keyword.as_str()));
@@ -1571,7 +1571,7 @@ mod tests {
         let mut selection = MediaSelection::default();
         selection.images.insert("Eagles".into(), KeywordSelection { selected:true, weight:100 });
         profile.media_selection = Some(selection);
-        let mut shots = vec![Shot { asset:source, start_us:0, duration_us:5_000_000, trim_us:0 }];
+        let mut shots = vec![Shot { asset:source, start_us:0, duration_us:5_000_000, speed:1.0,trim_us:0 }];
 
         assert_eq!(align_shots(&mut shots, &assets, None, &alignment, &profile), 1);
         assert_eq!(shots[0].asset.path, "/eagles-fresh-1080.jpg");
@@ -1593,8 +1593,8 @@ mod tests {
         selection.images.insert("Eagles".into(), KeywordSelection { selected:true, weight:100 });
         profile.media_selection = Some(selection);
         let mut shots = vec![
-            Shot { asset:source.clone(), start_us:0, duration_us:4_000_000, trim_us:0 },
-            Shot { asset:source, start_us:4_000_000, duration_us:4_000_000, trim_us:0 },
+            Shot { asset:source.clone(), start_us:0, duration_us:4_000_000, speed:1.0,trim_us:0 },
+            Shot { asset:source, start_us:4_000_000, duration_us:4_000_000, speed:1.0,trim_us:0 },
         ];
 
         assert_eq!(align_shots(&mut shots, &assets, None, &alignment, &profile), 2);
@@ -1617,7 +1617,7 @@ mod tests {
         selection.videos_enabled = true;
         selection.videos.insert("Eagles".into(), KeywordSelection { selected:true, weight:100 });
         profile.media_selection = Some(selection);
-        let mut shots = vec![Shot { asset:source, start_us:0, duration_us:4_000_000, trim_us:0 }];
+        let mut shots = vec![Shot { asset:source, start_us:0, duration_us:4_000_000, speed:1.0,trim_us:0 }];
 
         assert_eq!(align_shots(&mut shots, &assets, None, &alignment, &profile), 1);
         assert_eq!(shots[0].asset.path, "/eagles-near.mp4");
@@ -1693,8 +1693,8 @@ mod tests {
         selection.images.insert("Cowboys".into(), KeywordSelection { selected:true, weight:50 });
         profile.media_selection = Some(selection);
         let mut shots = vec![
-            Shot { asset:intro.clone(), start_us:0, duration_us:5_000_000, trim_us:0 },
-            Shot { asset:source, start_us:5_000_000, duration_us:5_000_000, trim_us:0 },
+            Shot { asset:intro.clone(), start_us:0, duration_us:5_000_000, speed:1.0,trim_us:0 },
+            Shot { asset:source, start_us:5_000_000, duration_us:5_000_000, speed:1.0,trim_us:0 },
         ];
 
         assert_eq!(align_shots(&mut shots, &assets, Some(&intro_assets), &alignment, &profile), 1);
@@ -1706,7 +1706,7 @@ mod tests {
     fn alignment_uses_union_of_overlapping_caption_intervals_per_keyword() {
         let shot = Shot {
             asset:asset("/generic.jpg", "Generic", "image", None),
-            start_us:0, duration_us:10_000_000, trim_us:0,
+            start_us:0, duration_us:10_000_000, speed:1.0,trim_us:0,
         };
         let alignment = KeywordAlignment {
             segments:vec![

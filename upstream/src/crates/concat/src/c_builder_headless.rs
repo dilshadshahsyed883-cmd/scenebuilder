@@ -745,7 +745,10 @@ impl Snapshot {
         crate::c_builder_intelligence::prepare_profile_with_alignment(&mut profile,alignment.as_ref(),30)?;
         let mut readiness_issues=Vec::new();
         match crate::c_builder_intelligence::plan_profile(&normal.assets,None,duration,"","",&profile,alignment.as_ref()){
-            Ok((shots,_))=>{if let Err(error)=package.assemble(&shots){readiness_issues.push(error);}},
+            Ok((mut shots,_))=>{
+                if let Err(error)=package.apply_video_speeds(&mut shots,&normal.assets){readiness_issues.push(error);}
+                else if let Err(error)=package.assemble(&shots){readiness_issues.push(error);}
+            },
             Err(error)=>readiness_issues.push(error),
         }
         let opening=package.analysis.as_ref().map(|analysis|Value::Array(analysis.segments.iter().take(100).map(|s|json!({"start":s.start_us as f64/1e6,"end":s.end_us as f64/1e6,"text":s.text})).collect())).unwrap_or_else(||json!([]));
@@ -947,7 +950,8 @@ impl Snapshot {
         let alignment=self.alignment.clone();
         crate::c_builder_intelligence::prepare_profile_with_alignment(&mut p,alignment.as_ref(),30)?;
         let (p,selected)=intro_plan(p,self.duration,seconds,ids,&self.intros)?;
-        let (base,base_summary)=crate::c_builder_intelligence::plan_profile(&self.assets,Some(&selected),self.duration,"","",&p,alignment.as_ref())?;
+        let (mut base,base_summary)=crate::c_builder_intelligence::plan_profile(&self.assets,Some(&selected),self.duration,"","",&p,alignment.as_ref())?;
+        if let Some(package)=self.package.as_ref(){package.apply_video_speeds(&mut base,&self.assets)?;}
         verify_pools(&base,p.video_intro_seconds,&selected,&self.assets)?;
         let placements=if let Some(package)=self.package.as_ref(){package.placements.clone()}else{supporting_placements(&value,self.duration,self.supporting.as_deref(),&self.supporting_assets)?};
         let assembly=if placements.is_empty(){None}else{Some(c_builder::assemble_supporting_clips(&base,self.duration,&placements)?)};
@@ -1364,7 +1368,7 @@ mod audio_only_supporting_tests {
         let identity=file_stamp(&image).unwrap();
         let asset:Asset=serde_json::from_value(json!({"path":image.canonicalize().unwrap(),"keyword":"manual","kind":"image",
             "size":identity.0,"modified_ns":identity.1,"has_audio":false})).unwrap();
-        let shots=[Shot{asset,start_us:0,duration_us:10_000_000,trim_us:0}];
+        let shots=[Shot{asset,start_us:0,duration_us:10_000_000,speed:1.0,trim_us:0}];
         let output=library.join("output");fs::create_dir(&output).unwrap();
         let generated=c_builder::write_native_with_music_and_sidecars(&shots,&audio,10.0,&output,"Audio only",None,None,None,None,
             c_builder::BackgroundMusicSettings{enabled:false,..Default::default()},|_|Ok(())).unwrap();

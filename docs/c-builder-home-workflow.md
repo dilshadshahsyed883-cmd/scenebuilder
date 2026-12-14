@@ -59,3 +59,16 @@ Live `c_builder_status` and Headless inspection return `musicSettings` and `musi
 GUI playback preview and both generation paths share `build_native_project_with_music`. Music starts after the project-specific intro, spans the expanded narration/supporting timeline and receives the same supporting-clip ducking keyframes. The existing preview audio transport consumes the same native volume curves as export. No music-file picker or manual fade-duration controls are added.
 
 Verification for this change: source/diff review only; regression cases were added for schema bounds, music-source changes and preview versus saved-project timing/gains/keyframes. Compilation, automated tests and desktop listening remain pending the final verification run.
+
+### Per-clip video speed
+
+The optional main-project JSON field `videoSpeeds` is an array of rules relative to the selected project's `Clips/` folder:
+
+```json
+"videoSpeeds": [
+  { "mediaFilename": "Training/footwork.mp4", "speed": 0.75 },
+  { "mediaFilename": "Training/comparison.mp4", "speed": 1.5 }
+]
+```
+
+Each rule targets a video file in the scanned inventory. The planned timeline duration remains unchanged; source footage consumed is `timeline duration × speed`. For example, 0.75x uses 0.75 seconds of source for each 1 second on the timeline. The supported range is 0.0625x–16x. Repeated uses of the same source share its rule. Rules for missing, archived, or non-video files are rejected before generation.
