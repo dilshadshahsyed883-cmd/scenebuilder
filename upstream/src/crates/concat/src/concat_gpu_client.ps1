@@ -163,6 +163,190 @@ function Check-OfflineCancel {
 }
 # Read each unique packed media member back and compare its original SHA256.
 # Run before publication; no upload, extraction or worker contact.
+
+function Get-HyperFramesLayerReferences($project) {
+    $timeline=Get-HyperFramesActiveTimeline $project
+    $result=New-Object 'System.Collections.Generic.List[object]'
+    foreach ($clip in @($timeline.clips)) {
+        if ($null -eq $clip -or [string]$clip.kind -ine "layer") {continue}
+        $extra=$clip.extra
+        if ($null -eq $extra) {continue}
+        $property=$extra.PSObject.Properties["hyperframesWorkspace"]
+        if ($null -eq $property) {continue}
+        $value=$property.Value
+        if ($value -isnot [string] -or [string]::IsNullOrWhiteSpace($value)) {
+            throw "Native HyperFrames Layer has an invalid workspace reference."
+        }
+        $result.Add([pscustomobject]@{clip=$clip;extra=$extra;value=$value.Trim()})
+    }
+    return $result.ToArray()
+}
+function Get-HyperFramesActiveTimeline($project) {
+    $timelines=@($project.timelines)
+    if ($timelines.Count -gt 0) {
+        $active=@($timelines | Where-Object {$_.id -ceq $project.activeTimelineId} | Select-Object -First 1)
+        if ($active.Count -eq 0) {$active=@($timelines | Select-Object -First 1)}
+        if ($active.Count -eq 0 -or $null -eq $active[0]) {throw "Native project has no valid active timeline."}
+        return $active[0]
+    }
+    return $project
+}
+
+function Test-HyperFramesRelativePath([string]$value) {
+    if ([string]::IsNullOrWhiteSpace($value) -or $value.StartsWith("/") -or
+        $value.Contains("\") -or $value.Contains(":") -or $value.Contains([char]0)) {return $false}
+    foreach ($part in $value.Split("/")) {
+        if (-not $part -or $part -eq "." -or $part -eq "..") {return $false}
+    }
+    return $true
+}
+
+function Get-HyperFramesWorkspacePackage([string]$dir,$project) {
+    $references=@(Get-HyperFramesLayerReferences $project)
+    if ($references.Count -eq 0) {return $null}
+
+    $root=[IO.Path]::GetFullPath($dir)
+    $root=$root.TrimEnd([char[]]@([IO.Path]::DirectorySeparatorChar,[IO.Path]::AltDirectorySeparatorChar))
+    $prefix=$root+[IO.Path]::DirectorySeparatorChar
+    $workspacePaths=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($reference in $references) {
+        $raw=Convert-ConcatFilesystemPath ([string]$reference.value)
+        if ($raw -match '(^|[\\/])\.\.([\\/]|$)' -or $raw.Contains("://")) {
+            throw "HyperFrames workspace path contains an unsupported traversal or URI."
+        }
+        $candidate=if ([IO.Path]::IsPathRooted($raw)) {$raw} else {Join-Path $root $raw}
+        $full=[IO.Path]::GetFullPath($candidate)
+        if (-not $full.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)) {
+            throw "HyperFrames workspace must be inside the selected project folder."
+        }
+        if (-not (Test-Path -LiteralPath $full -PathType Container)) {
+            throw "Native HyperFrames Layer references a missing workspace: $full"
+        }
+        $current=$full
+        while ($current.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)) {
+            $item=Get-Item -LiteralPath $current -Force -ErrorAction Stop
+            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "HyperFrames workspace path must not contain symbolic links or reparse points."
+            }
+            $parent=Split-Path -Parent $current
+            if ($parent -eq $root -or $parent -eq $current) {break}
+            $current=$parent
+        }
+        [void]$workspacePaths.Add($full)
+    }
+    if ($workspacePaths.Count -ne 1) {
+        throw "A GPU project must use one project-local HyperFrames workspace; multiple workspace roots were found."
+    }
+    $workspace=$null
+    foreach ($path in $workspacePaths) {$workspace=$path;break}
+
+    $allowed=@(
+        ".html",".htm",".css",".js",".mjs",".cjs",".json",".webmanifest",".xml",".svg",
+        ".png",".jpg",".jpeg",".webp",".gif",".avif",".bmp",".tif",".tiff",".heic",".ico",
+        ".mp4",".mov",".webm",".m4v",".mkv",".avi",".mpg",".mpeg",".3gp",
+        ".wav",".mp3",".ogg",".flac",".m4a",".aac",
+        ".ttf",".otf",".woff",".woff2",".eot",
+        ".wasm",".bin",".gltf",".glb",".obj",".mtl",".hdr",".exr",".ktx2",".basis",
+        ".txt",".csv",".vtt",".srt"
+    )
+    $excluded=@(".git","node_modules",".cache","cache","renders","render","tmp","temp",
+        ".browser","browser",".playwright","playwright","screenshots","reports","logs")
+    $secretNames=@(".env",".env.local","credentials.json","secrets.json","token.json","auth.json","session.json")
+    $secretExtensions=@(".env",".pem",".key",".p12",".pfx",".crt",".log",".tmp",".bak",".db",".sqlite",".zip",".exe",".dll",".node")
+    $files=New-Object 'System.Collections.Generic.List[object]'
+    $pending=New-Object 'System.Collections.Generic.Stack[string]'
+    $pending.Push($workspace)
+    [long]$totalBytes=0
+    while ($pending.Count -gt 0) {
+        Check-OfflineCancel
+        $current=$pending.Pop()
+        foreach ($child in @(Get-ChildItem -LiteralPath $current -Force -ErrorAction Stop)) {
+            if (($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "HyperFrames workspace contains a symbolic link or reparse point."
+            }
+            if ($child.PSIsContainer) {
+                if ($excluded -contains $child.Name.ToLowerInvariant()) {continue}
+                $pending.Push($child.FullName)
+                continue
+            }
+            $name=$child.Name
+            if ($name.StartsWith(".",[StringComparison]::Ordinal) -or
+                $secretNames -contains $name.ToLowerInvariant()) {continue}
+            $extension=$child.Extension.ToLowerInvariant()
+            if ($secretExtensions -contains $extension -or $allowed -notcontains $extension) {continue}
+            $relative=$child.FullName.Substring($workspace.Length).TrimStart([char[]]@("\","/")).Replace("\","/")
+            if (-not (Test-HyperFramesRelativePath $relative)) {
+                throw "Unsafe HyperFrames workspace file path: $relative"
+            }
+            $size=[long]$child.Length
+            $totalBytes+=$size
+            if ($totalBytes -gt 100GB) {throw "HyperFrames workspace exceeds the 100 GiB source limit."}
+            $files.Add([pscustomobject]@{
+                path=$relative;source=$child.FullName;size=$size;sha256=(SHA-File $child.FullName)
+            })
+            if ($files.Count -gt 10000) {throw "HyperFrames workspace exceeds 10000 source files."}
+        }
+    }
+
+    $filePaths=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($file in $files) {[void]$filePaths.Add([string]$file.path)}
+    foreach ($required in @("index.html","scene-builder-bindings.json")) {
+        if (-not $filePaths.Contains($required)) {throw "HyperFrames workspace is missing required file: $required"}
+    }
+    $indexFile=$files | Where-Object {$_.path -ceq "index.html"} | Select-Object -First 1
+    if ($null -eq $indexFile -or $indexFile.size -le 0) {throw "HyperFrames index.html is empty."}
+    $bindingsFile=$files | Where-Object {$_.path -ceq "scene-builder-bindings.json"} | Select-Object -First 1
+    $bindingDocument=Get-Content -LiteralPath $bindingsFile.source -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($bindingDocument.schemaVersion -ne 1 -or $bindingDocument.engine -cne "HyperFrames") {
+        throw "Unsupported HyperFrames binding manifest."
+    }
+    $bindings=@($bindingDocument.bindings)
+    if ($bindings.Count -lt 1 -or $bindings.Count -gt 64) {
+        throw "GPU HyperFrames export requires 1–64 explicit composition bindings."
+    }
+    $timeline=Get-HyperFramesActiveTimeline $project
+    $timelineId=[string]$timeline.id
+    if ([string]::IsNullOrWhiteSpace($timelineId)) {throw "Native active timeline is missing its stable ID."}
+    $seen=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $indexText=Get-Content -LiteralPath $indexFile.source -Raw -Encoding UTF8
+    foreach ($binding in $bindings) {
+        $compositionId=[string]$binding.compositionId
+        $source=[string]$binding.source
+        if ($compositionId -notmatch '^[a-z0-9][a-z0-9-]{0,63}$' -or -not $seen.Add($compositionId)) {
+            throw "HyperFrames binding has an invalid or duplicate composition ID."
+        }
+        if ($binding.timelineId -cne $timelineId) {
+            throw "HyperFrames composition $compositionId is not bound to the active native timeline."
+        }
+        if (-not (Test-HyperFramesRelativePath $source) -or -not $filePaths.Contains($source)) {
+            throw "HyperFrames composition source is missing or escapes its workspace: $source"
+        }
+        $idPattern=[regex]::Escape($compositionId)
+        $sourcePattern=[regex]::Escape($source)
+        $mountPattern='(?is)<div\b(?=[^>]*\bdata-composition-id\s*=\s*["'']'+$idPattern+'["''])(?=[^>]*\bdata-composition-src\s*=\s*["'']'+$sourcePattern+'["''])[^>]*>\s*</div>'
+        if ([regex]::Matches($indexText,$mountPattern).Count -ne 1) {
+            throw "HyperFrames index.html does not contain exactly one matching mount for $compositionId."
+        }
+    }
+
+    foreach ($reference in $references) {
+        $reference.extra.hyperframesWorkspace="HyperFrames"
+    }
+    return [pscustomobject]@{
+        files=@($files.ToArray());binding_count=$bindings.Count;bytes=$totalBytes
+    }
+}
+
+function Get-ArchiveEntryHash($archive,[string]$member) {
+    $entry=$archive.GetEntry($member)
+    if ($null -eq $entry) {throw "Missing ZIP member: $member"}
+    $stream=$entry.Open()
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try {return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace("-","").ToLowerInvariant()}
+    finally {$sha.Dispose();$stream.Dispose()}
+}
+
+
 function Verify-OfflineBundle([string]$zip) {
     $archive=[IO.Compression.ZipFile]::OpenRead($zip)
     try {
@@ -170,22 +354,140 @@ function Verify-OfflineBundle([string]$zip) {
         if (!$controlEntry -or $controlEntry.Length -gt 16MB) {throw "Invalid ZIP control manifest."}
         $reader=[IO.StreamReader]::new($controlEntry.Open())
         try {$control=$reader.ReadToEnd() | ConvertFrom-Json} finally {$reader.Dispose()}
-        if (!$archive.GetEntry("project/"+$control.project_file)) {throw "ZIP project manifest missing."}
-        $seen=New-Object 'System.Collections.Generic.HashSet[string]'
+        if ($control.version -ne 1 -or $control.project_file -notin @("concat.json","wolfcut.json")) {
+            throw "Unsupported GPU ZIP control manifest."
+        }
+        $expected=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        [void]$expected.Add("bundle.json")
+        $projectMember="project/"+[string]$control.project_file
+        $projectEntry=$archive.GetEntry($projectMember)
+        if ($null -eq $projectEntry -or $projectEntry.Length -le 0 -or $projectEntry.Length -gt 128MB) {
+            throw "ZIP project manifest missing or invalid."
+        }
+        [void]$expected.Add($projectMember)
+        $projectReader=[IO.StreamReader]::new($projectEntry.Open(),[Text.Encoding]::UTF8)
+        try {$project=$projectReader.ReadToEnd() | ConvertFrom-Json} finally {$projectReader.Dispose()}
+        $mediaMap=[System.Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
         foreach ($ref in @($control.references)) {
-            Check-OfflineCancel
-            if (!$seen.Add([string]$ref.member)) {continue}
-            $entry=$archive.GetEntry([string]$ref.member)
-            if (!$entry -or $entry.Length -ne [long]$ref.size) {throw "ZIP media size verification failed."}
-            $stream=$entry.Open()
-            $hash=[Security.Cryptography.SHA256]::Create()
-            try {$digest=([BitConverter]::ToString($hash.ComputeHash($stream))).Replace("-","").ToLowerInvariant()}
-            finally {$hash.Dispose();$stream.Dispose()}
-            if ($digest -cne $ref.sha256) {throw "ZIP media checksum verification failed."}
+            $member=[string]$ref.member
+            if ($member -notmatch '^media/[a-f0-9]{32}(?:\.[a-z0-9]{1,12})?$' -or
+                $ref.size -lt 0 -or $ref.sha256 -notmatch '^[a-f0-9]{64}$') {
+                throw "Invalid media reference in ZIP control manifest."
+            }
+            if ($mediaMap.ContainsKey($member)) {
+                if ($mediaMap[$member].size -ne [long]$ref.size -or $mediaMap[$member].sha256 -cne [string]$ref.sha256) {
+                    throw "Conflicting media reference in ZIP control manifest."
+                }
+            } else {
+                $mediaMap.Add($member,[pscustomobject]@{size=[long]$ref.size;sha256=[string]$ref.sha256})
+            }
+            [void]$expected.Add($member)
+            $entry=$archive.GetEntry($member)
+            if ($null -eq $entry -or $entry.Length -ne [long]$ref.size) {throw "ZIP media size verification failed: $member"}
+            if ((Get-ArchiveEntryHash $archive $member) -cne [string]$ref.sha256) {
+                throw "ZIP media checksum verification failed: $member"
+            }
+        }
+
+        $workspaceReferences=@(Get-HyperFramesLayerReferences $project)
+        $hyperframes=$control.hyperframes
+        if ($workspaceReferences.Count -gt 0) {
+            if ($null -eq $hyperframes) {
+                throw "GPU ZIP omitted HyperFrames even though the native timeline contains a HyperFrames Layer."
+            }
+            if ($hyperframes.version -ne 1 -or $hyperframes.workspace -cne "HyperFrames" -or
+                $hyperframes.dependency_closure -cne "static-local-v2") {
+                throw "Unsupported HyperFrames bundle contract."
+            }
+            foreach ($reference in $workspaceReferences) {
+                if ($reference.value -cne "HyperFrames") {
+                    throw "Packaged native Layer retained a non-portable HyperFrames workspace path."
+                }
+            }
+            $hfFiles=@($hyperframes.files)
+            if ($hfFiles.Count -lt 1 -or $hfFiles.Count -gt 10000) {throw "Invalid HyperFrames file inventory."}
+            $hfPaths=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            foreach ($file in $hfFiles) {
+                $relative=[string]$file.path
+                $member=[string]$file.member
+                if (-not (Test-HyperFramesRelativePath $relative) -or
+                    $member -cne ("hyperframes/"+$relative) -or
+                    $file.size -lt 0 -or $file.sha256 -notmatch '^[a-f0-9]{64}$' -or
+                    -not $hfPaths.Add($relative)) {
+                    throw "Invalid or duplicate HyperFrames source reference."
+                }
+                [void]$expected.Add($member)
+                $entry=$archive.GetEntry($member)
+                if ($null -eq $entry -or $entry.Length -ne [long]$file.size) {
+                    throw "HyperFrames ZIP source size verification failed: $relative"
+                }
+                if ((Get-ArchiveEntryHash $archive $member) -cne [string]$file.sha256) {
+                    throw "HyperFrames ZIP source checksum verification failed: $relative"
+                }
+            }
+            $linked=@($hyperframes.linked_files)
+            foreach ($file in $linked) {
+                $relative=[string]$file.path
+                $member=[string]$file.member
+                if (-not (Test-HyperFramesRelativePath $relative) -or
+                    -not $hfPaths.Add($relative) -or -not $mediaMap.ContainsKey($member) -or
+                    $file.size -ne $mediaMap[$member].size -or
+                    [string]$file.sha256 -cne $mediaMap[$member].sha256) {
+                    throw "HyperFrames linked asset does not match a verified media member."
+                }
+            }
+            foreach ($required in @("index.html","scene-builder-bindings.json")) {
+                if (-not $hfPaths.Contains($required)) {throw "HyperFrames ZIP is missing required file: $required"}
+            }
+            $bindingEntry=$archive.GetEntry("hyperframes/scene-builder-bindings.json")
+            if ($null -eq $bindingEntry) {throw "HyperFrames binding manifest is missing from ZIP."}
+            $bindingReader=[IO.StreamReader]::new($bindingEntry.Open(),[Text.Encoding]::UTF8)
+            try {$bindingDocument=$bindingReader.ReadToEnd() | ConvertFrom-Json} finally {$bindingReader.Dispose()}
+            if ($bindingDocument.schemaVersion -ne 1 -or $bindingDocument.engine -cne "HyperFrames") {
+                throw "Invalid HyperFrames binding manifest in ZIP."
+            }
+            $bindings=@($bindingDocument.bindings)
+            if ($bindings.Count -lt 1 -or $bindings.Count -gt 64 -or
+                $bindings.Count -ne [int]$hyperframes.binding_count) {
+                throw "HyperFrames binding count does not match the package manifest."
+            }
+            $timeline=Get-HyperFramesActiveTimeline $project
+            $timelineId=[string]$timeline.id
+            $indexEntry=$archive.GetEntry("hyperframes/index.html")
+            $indexReader=[IO.StreamReader]::new($indexEntry.Open(),[Text.Encoding]::UTF8)
+            try {$indexText=$indexReader.ReadToEnd()} finally {$indexReader.Dispose()}
+            $seen=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            foreach ($binding in $bindings) {
+                $compositionId=[string]$binding.compositionId
+                $source=[string]$binding.source
+                if ($compositionId -notmatch '^[a-z0-9][a-z0-9-]{0,63}$' -or
+                    -not $seen.Add($compositionId) -or
+                    $binding.timelineId -cne $timelineId -or
+                    -not (Test-HyperFramesRelativePath $source) -or
+                    -not $hfPaths.Contains($source)) {
+                    throw "HyperFrames composition binding does not match the active native timeline or packaged sources."
+                }
+                $idPattern=[regex]::Escape($compositionId)
+                $sourcePattern=[regex]::Escape($source)
+                $mountPattern='(?is)<div\b(?=[^>]*\bdata-composition-id\s*=\s*["'']'+$idPattern+'["''])(?=[^>]*\bdata-composition-src\s*=\s*["'']'+$sourcePattern+'["''])[^>]*>\s*</div>'
+                if ([regex]::Matches($indexText,$mountPattern).Count -ne 1) {
+                    throw "HyperFrames index mount does not match composition binding: $compositionId"
+                }
+            }
+        } elseif ($null -ne $hyperframes) {
+            throw "ZIP contains an unreferenced HyperFrames workspace package."
+        }
+
+        $actual=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($entry in $archive.Entries) {
+            if (-not $actual.Add($entry.FullName)) {throw "Duplicate ZIP entry: $($entry.FullName)"}
+        }
+        if ($actual.Count -ne $expected.Count) {throw "ZIP contains missing or unexpected files."}
+        foreach ($name in $actual) {
+            if (-not $expected.Contains($name)) {throw "Unexpected ZIP entry: $name"}
         }
     } finally {$archive.Dispose()}
 }
-
 function Requires-CompoundRenderer($document) {
     $active=@($document.timelines | Where-Object {$_.id -ceq $document.activeTimelineId} | Select-Object -First 1)
     if ($active.Count -eq 0) {$active=@($document.timelines | Select-Object -First 1)}
@@ -297,8 +599,47 @@ function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
         $item=$lookup[$source]
         [void]$refs.Add(@{index=[int]$i;member=$item.member;size=$item.size;sha256=$item.sha256})
     }
+    $hyperframesWorkspace=Get-HyperFramesWorkspacePackage $dir $project
+    $hyperframesPackage=$null
+    if ($null -ne $hyperframesWorkspace) {
+        $hfFiles=New-Object 'System.Collections.Generic.List[object]'
+        $hfLinked=New-Object 'System.Collections.Generic.List[object]'
+        $hfArchiveFiles=New-Object 'System.Collections.Generic.List[object]'
+        [long]$hfArchiveBytes=0
+        foreach ($hfFile in $hyperframesWorkspace.files) {
+            $linked=$null
+            foreach ($mediaFile in $lookup.Values) {
+                if ($mediaFile.size -eq $hfFile.size -and $mediaFile.sha256 -ceq $hfFile.sha256) {
+                    $linked=$mediaFile
+                    break
+                }
+            }
+            if ($null -ne $linked) {
+                $hfLinked.Add(@{path=$hfFile.path;member=$linked.member;sha256=$hfFile.sha256;size=$hfFile.size})
+            } else {
+                $member="hyperframes/"+$hfFile.path
+                $hfFiles.Add(@{path=$hfFile.path;member=$member;sha256=$hfFile.sha256;size=$hfFile.size})
+                $hfArchiveFiles.Add([pscustomobject]@{source=$hfFile.source;member=$member;size=$hfFile.size})
+                $hfArchiveBytes += [long]$hfFile.size
+            }
+        }
+        if ($total + $hfArchiveBytes -gt 4GB) {
+            throw "Project media and HyperFrames source files exceed the 4 GiB GPU bundle limit."
+        }
+        $hyperframesPackage=[pscustomobject]@{
+            files=@($hfFiles.ToArray());linked_files=@($hfLinked.ToArray())
+            archive_files=@($hfArchiveFiles.ToArray());binding_count=$hyperframesWorkspace.binding_count
+            archive_bytes=$hfArchiveBytes;total_bytes=$hyperframesWorkspace.bytes
+        }
+    }
     $provided=Groq-BundleTranscript $project $dir $refs
     $manifestOverride=$null
+    if ($sfxProjection -or $null -ne $hyperframesPackage) {
+        $manifestOverride=$project | ConvertTo-Json -Depth 100 -Compress
+        if ([Text.Encoding]::UTF8.GetByteCount($manifestOverride) -gt 128MB) {
+            throw "GPU project with SFX/HyperFrames references exceeds 128 MiB."
+        }
+    }
     if ($sfxProjection) {
         $manifestOverride=$project | ConvertTo-Json -Depth 100 -Compress
         if ([Text.Encoding]::UTF8.GetByteCount($manifestOverride) -gt 128MB) {throw "GPU project with transition SFX exceeds 128 MiB"}
@@ -315,6 +656,16 @@ function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
         $archive=[IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Create,$true)
         try {
             $controlData=[ordered]@{version=1;project_file=[IO.Path]::GetFileName($manifest);references=@($refs.ToArray());render_contract=[ordered]@{id="concat-cuda-hybrid-v1";version=2}}
+            if ($null -ne $hyperframesPackage) {
+                $hfControl=[ordered]@{
+                    version=1;workspace="HyperFrames";dependency_closure="static-local-v2"
+                    files=@($hyperframesPackage.files);binding_count=[int]$hyperframesPackage.binding_count
+                }
+                if (@($hyperframesPackage.linked_files).Count -gt 0) {
+                    $hfControl.linked_files=@($hyperframesPackage.linked_files)
+                }
+                $controlData.hyperframes=$hfControl
+            }
             if (Requires-CompoundRenderer $project) {$controlData.render_contract.version=3}
             if (Requires-MaskRenderer $project) {$controlData.render_contract.version=4}
             $names=Project-Names $project ([IO.Path]::GetFileName($dir.TrimEnd([char[]]'\/')))
@@ -333,16 +684,31 @@ function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
                 $writer=[IO.StreamWriter]::new($entry.Open(),[Text.UTF8Encoding]::new($false))
                 try {$writer.Write($manifestOverride)} finally {$writer.Dispose()}
             }
+            $packageTotal=$total
+            if ($null -ne $hyperframesPackage) {$packageTotal += [long]$hyperframesPackage.archive_bytes}
             foreach($f in $lookup.Values) {
                 Check-OfflineCancel
                 [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$f.source,$f.member,[IO.Compression.CompressionLevel]::NoCompression) | Out-Null
-                # Telemetry only: do not change any ZIP entries, compression, or ordering.
                 if ($Operation -eq "OfflineBundle") {
                     $packed += [long]$f.size
-                    $pct=if ($total -gt 0) {[int][Math]::Min(99,[Math]::Floor(99.0*$packed/$total))} else {99}
+                    $pct=if ($packageTotal -gt 0) {[int][Math]::Min(99,[Math]::Floor(99.0*$packed/$packageTotal))} else {99}
                     if ($pct -ne $lastPercent) {
-                        Report "Packing media: $(Format-UploadProgress $packed $total)" $pct
+                        Report "Packing GPU project: $(Format-UploadProgress $packed $packageTotal)" $pct
                         $lastPercent=$pct
+                    }
+                }
+            }
+            if ($null -ne $hyperframesPackage) {
+                foreach($f in $hyperframesPackage.archive_files) {
+                    Check-OfflineCancel
+                    [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$f.source,$f.member,[IO.Compression.CompressionLevel]::Optimal) | Out-Null
+                    if ($Operation -eq "OfflineBundle") {
+                        $packed += [long]$f.size
+                        $pct=if ($packageTotal -gt 0) {[int][Math]::Min(99,[Math]::Floor(99.0*$packed/$packageTotal))} else {99}
+                        if ($pct -ne $lastPercent) {
+                            Report "Packing GPU project: $(Format-UploadProgress $packed $packageTotal)" $pct
+                            $lastPercent=$pct
+                        }
                     }
                 }
             }
@@ -352,7 +718,8 @@ function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
     # contents before reporting a ready package or starting an upload.
     if ($Operation -eq "OfflineBundle") {Report "Verifying ZIP media checksums..." 99}
     Verify-OfflineBundle $zip
-    Report "Packaged $($lookup.Count) media files." $(if ($Operation -eq "OfflineBundle") {99} else {0})
+    $hyperframesCount=if ($null -ne $hyperframesPackage) {@($hyperframesPackage.files).Count+@($hyperframesPackage.linked_files).Count} else {0}
+    Report "Packaged $($lookup.Count) media files and $hyperframesCount HyperFrames files." $(if ($Operation -eq "OfflineBundle") {99} else {0})
 }
 function Format-ByteSize([long]$bytes) {
     if ($bytes -lt 0) { $bytes = 0 }

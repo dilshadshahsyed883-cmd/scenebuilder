@@ -37,18 +37,52 @@ try {
     [IO.Directory]::CreateDirectory($project) | Out-Null
     [IO.Directory]::CreateDirectory($outDir) | Out-Null
     [IO.Directory]::CreateDirectory($env:LOCALAPPDATA) | Out-Null
+    $workspace=Join-Path $project "HyperFrames"
+    [IO.Directory]::CreateDirectory((Join-Path $workspace "compositions")) | Out-Null
+    [IO.Directory]::CreateDirectory((Join-Path $workspace "assets")) | Out-Null
+    [IO.Directory]::CreateDirectory((Join-Path $workspace "modules")) | Out-Null
+    [IO.File]::WriteAllText((Join-Path $workspace "index.html"),
+        '<!doctype html><html><head><link rel="stylesheet" href="styles.css"><script type="module" src="app.js"></script></head><body><div id="root" data-duration="5"><div data-composition-id="intro" data-composition-src="compositions/intro.html"></div></div></body></html>',
+        [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText((Join-Path $workspace "styles.css"),'.mark{background-image:url("assets/mark.svg")}',[Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText((Join-Path $workspace "app.js"),'import "./modules/helper.js";',[Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText((Join-Path $workspace "modules\helper.js"),'export const ready = true;',[Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText((Join-Path $workspace "assets\mark.svg"),'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><path d="M0 0h2v2H0z"/></svg>',[Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText((Join-Path $workspace "compositions\intro.html"),'<div><img src="../assets/mark.svg"></div>',[Text.UTF8Encoding]::new($false))
     $video=Join-Path $project "clip.mp4"
     $voice=Join-Path $project "voice.wav"
     [IO.File]::WriteAllBytes($video,[Text.Encoding]::UTF8.GetBytes("VIDEO NEVER CHANGED"*500))
     [IO.File]::WriteAllBytes($voice,[Text.Encoding]::UTF8.GetBytes("VOICE NEVER CHANGED"*500))
     $manifest=Join-Path $project "concat.json"
+    $binding=@{
+      compositionId="intro";source="compositions/intro.html";timelineId="timeline-1"
+      timelineStart=0;timelineDuration=5;compositionDuration=5;sourceOffset=0;speed=1
+      opacity=1;scale=1;offsetX=0;offsetY=0;rotation=0;trackIndex=0
+      targetTrackId=$null;targetTrackPolicy="topmost_visible_video";blend="normal"
+      alpha=$true;flipH=$false;flipV=$false
+    }
     @{
       version=1
       title="Project snapshot"
+      activeTimelineId="timeline-1"
+      timelines=@(@{
+        id="timeline-1"
+        tracks=@(@{id="video";visible=$true})
+        clips=@(@{
+          id="c43";kind="layer";trackId="video";start=0;duration=50.02
+          extra=@{hyperframesWorkspace=$workspace}
+        })
+      })
       media=@(@{path="clip.mp4";kind="video"},@{path="voice.wav";kind="audio"},@{path="clip.mp4";kind="video"})
-    } | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $manifest -Encoding UTF8
+    } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $manifest -Encoding UTF8
+    @{schemaVersion=1;engine="HyperFrames";bindings=@($binding)} |
+      ConvertTo-Json -Depth 12 -Compress | Set-Content -LiteralPath (Join-Path $workspace "scene-builder-bindings.json") -Encoding UTF8
     $sourceHashes=@{}
-    foreach($src in @($video,$voice,$manifest)) {
+    foreach($src in @($video,$voice,$manifest,
+        (Join-Path $workspace "index.html"),(Join-Path $workspace "styles.css"),
+        (Join-Path $workspace "app.js"),(Join-Path $workspace "modules\helper.js"),
+        (Join-Path $workspace "assets\mark.svg"),(Join-Path $workspace "compositions\intro.html"),
+        (Join-Path $workspace "scene-builder-bindings.json"))) {
         $sourceHashes[$src]=(Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash
     }
 
@@ -108,6 +142,22 @@ try {
                 $control.render_contract.version -ne 2) {
                 throw "Offline and queue ZIPs must declare the exact worker render contract"
             }
+            if ($control.hyperframes.version -ne 1 -or $control.hyperframes.workspace -cne "HyperFrames" -or
+                $control.hyperframes.dependency_closure -cne "static-local-v2" -or
+                $control.hyperframes.binding_count -ne 1 -or
+                @($control.hyperframes.files).Count -lt 2) {
+                throw "GPU ZIP omitted the complete HyperFrames source package."
+            }
+            $paths=@($control.hyperframes.files | ForEach-Object {$_.path})
+            if (($paths -notcontains "index.html") -or
+                ($paths -notcontains "scene-builder-bindings.json") -or
+                ($paths -notcontains "compositions/intro.html") -or
+                ($paths -notcontains "styles.css") -or
+                ($paths -notcontains "app.js") -or
+                ($paths -notcontains "modules/helper.js") -or
+                ($paths -notcontains "assets/mark.svg")) {
+                throw "HyperFrames ZIP omitted an HTML, composition, script, style or referenced asset."
+            }
         }
         $refA=@($a.references | ForEach-Object {"$($_.index):$($_.member):$($_.size):$($_.sha256)"})
         $refB=@($b.references | ForEach-Object {"$($_.index):$($_.member):$($_.size):$($_.sha256)"})
@@ -126,6 +176,11 @@ try {
     if ($LASTEXITCODE -ne 0 -or
         (Get-FileHash -LiteralPath (Join-Path $restored "concat.json.original")).Hash -ne $sourceHashes[$manifest]) {
         throw "Worker could not restore the actual Windows ZIP or changed its source manifest"
+    }
+    $restoredProject=Get-Content -LiteralPath (Join-Path $restored "concat.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($restoredProject.timelines[0].clips[0].extra.hyperframesWorkspace -cne "HyperFrames" -or
+        !(Test-Path -LiteralPath (Join-Path $restored "HyperFrames\compositions\intro.html") -PathType Leaf)) {
+        throw "Worker restore did not relink the native HyperFrames Layer to its portable workspace."
     }
     if ((Get-FileHash -LiteralPath $queueZip).Hash -ne $queueHash) {
         throw "Offline ZIP modified the existing GPU queue archive"

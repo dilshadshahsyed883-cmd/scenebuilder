@@ -88,6 +88,125 @@ def _load_project(root: Path):
     raise TransferError("No concat.json or legacy wolfcut.json found")
 
 
+
+
+def _project_timelines(project: dict):
+    timelines = project.get("timelines")
+    if isinstance(timelines, list) and timelines:
+        usable = [item for item in timelines if isinstance(item, dict)]
+        if not usable:
+            raise TransferError("Invalid native project timelines")
+        active_id = project.get("activeTimelineId")
+        active = next((item for item in usable if item.get("id") == active_id), usable[0])
+        return usable, active
+    return [project], project
+
+
+def _hyperframes_workspace_references(project: dict) -> list[str]:
+    _, active_timeline = _project_timelines(project)
+    references = []
+    for timeline in [active_timeline]:
+        clips = timeline.get("clips", [])
+        if clips is None:
+            continue
+        if not isinstance(clips, list):
+            raise TransferError("Invalid native timeline clip list")
+        for clip in clips:
+            if not isinstance(clip, dict):
+                raise TransferError("Invalid native timeline clip")
+            if str(clip.get("kind", "")).lower() != "layer":
+                continue
+            extra = clip.get("extra")
+            if extra is None:
+                continue
+            if not isinstance(extra, dict):
+                raise TransferError("Invalid native Layer metadata")
+            if "hyperframesWorkspace" not in extra:
+                continue
+            raw = extra.get("hyperframesWorkspace")
+            if not isinstance(raw, str) or not raw.strip():
+                raise TransferError("Native HyperFrames Layer has an empty workspace reference")
+            references.append(raw.strip())
+    return references
+
+
+def _rewrite_hyperframes_workspace_references(project: dict) -> None:
+    _, active_timeline = _project_timelines(project)
+    for timeline in [active_timeline]:
+        for clip in timeline.get("clips", []) or []:
+            if (isinstance(clip, dict) and str(clip.get("kind", "")).lower() == "layer"
+                    and isinstance(clip.get("extra"), dict)
+                    and "hyperframesWorkspace" in clip["extra"]):
+                clip["extra"]["hyperframesWorkspace"] = "HyperFrames"
+
+
+def _resolve_hyperframes_workspace(root: Path, project: dict) -> Path | None:
+    references = _hyperframes_workspace_references(project)
+    if not references:
+        return None
+    canonical_root = Path(root).resolve(strict=True)
+    resolved = set()
+    for raw in references:
+        if "://" in raw or "\x00" in raw:
+            raise TransferError("Native HyperFrames workspace reference is not a local project path")
+        normalized = raw.replace("\\", "/")
+        if any(part == ".." for part in normalized.split("/")):
+            raise TransferError("Native HyperFrames workspace path escapes the project")
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            candidate = canonical_root / candidate
+        if candidate.is_symlink():
+            raise TransferError("Native HyperFrames workspace must not be a symlink")
+        try:
+            workspace = candidate.resolve(strict=True)
+        except OSError:
+            raise TransferError("Native HyperFrames Layer references a missing workspace") from None
+        if not workspace.is_dir() or not workspace.is_relative_to(canonical_root):
+            raise TransferError("Native HyperFrames workspace must resolve inside the project folder")
+        current = candidate
+        while current != canonical_root and current != current.parent:
+            if current.is_symlink():
+                raise TransferError("Native HyperFrames workspace path contains a symlink")
+            current = current.parent
+        resolved.add(workspace)
+    if len(resolved) != 1:
+        raise TransferError("Active project layers reference multiple HyperFrames workspaces; one project-local workspace is supported")
+    return next(iter(resolved))
+
+
+class _HyperFramesMounts(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.mounts = {}
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() != "div":
+            return
+        values = dict(attrs)
+        composition_id = values.get("data-composition-id")
+        if composition_id:
+            self.mounts.setdefault(composition_id, []).append(values.get("data-composition-src"))
+
+
+def _validate_hyperframes_mounts(workspace: Path, bindings: list) -> None:
+    try:
+        source = (workspace / "index.html").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise TransferError("HyperFrames index.html is not readable UTF-8") from None
+    parser = _HyperFramesMounts()
+    try:
+        parser.feed(source)
+    except Exception:
+        raise TransferError("HyperFrames index.html has invalid composition markup") from None
+    for binding in bindings:
+        composition_id = binding["compositionId"]
+        mounts = parser.mounts.get(composition_id, [])
+        if len(mounts) != 1 or mounts[0] != binding["source"]:
+            raise TransferError(
+                f"HyperFrames composition mount does not match its native binding: {composition_id}"
+            )
+
+
 def _safe_workspace_relative(value: str) -> str:
     if (not isinstance(value, str) or not value or "\\" in value
             or "\x00" in value or ":" in value
@@ -313,8 +432,8 @@ def _resolve_hyperframes_reference(current: str, reference: str, available: set[
     return normalized
 
 
-def _hyperframes_sources(root: Path):
-    workspace = root / "HyperFrames"
+def _hyperframes_sources(root: Path, workspace_path: Path | None = None):
+    workspace = Path(workspace_path) if workspace_path is not None else root / "HyperFrames"
     if workspace.is_symlink():
         raise TransferError("HyperFrames workspace must not be a symlink")
     if not workspace.exists():
@@ -430,6 +549,7 @@ def _hyperframes_sources(root: Path):
         ],
     }
     bindings = _validate_hyperframes_bindings(workspace, included)
+    _validate_hyperframes_mounts(workspace, bindings)
     metadata["binding_count"] = len(bindings)
     return files, metadata
 
@@ -490,7 +610,17 @@ def pack(root: Path, destination: Path) -> dict:
     manifest_name, project, manifest_bytes = _load_project(root)
     has_projection = "transitionSfxRender" in project
     project = project_transition_audio(project, available=lambda item: local_sfx_available(root, item))
-    hyperframes_files, hyperframes_manifest = _hyperframes_sources(root)
+    hyperframes_workspace = _resolve_hyperframes_workspace(root, project)
+    if hyperframes_workspace is None:
+        hyperframes_files, hyperframes_manifest = [], None
+    else:
+        hyperframes_files, hyperframes_manifest = _hyperframes_sources(root, hyperframes_workspace)
+        if hyperframes_manifest is None:
+            raise TransferError("A native HyperFrames Layer references a workspace without a valid binding manifest")
+        _rewrite_hyperframes_workspace_references(project)
+        manifest_bytes = json.dumps(project, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if not 0 < len(manifest_bytes) <= MAX_PROJECT_MANIFEST_BYTES:
+            raise TransferError("Packaged project with HyperFrames references exceeds the 128 MiB manifest limit")
     media = project.get("media", [])
     if len(media) > 20000:
         raise TransferError("Too many media entries")
@@ -669,7 +799,8 @@ def restore(archive: Path, destination: Path) -> dict:
             hyperframes_links = {}
             if hyperframes is not None:
                 if (not isinstance(hyperframes, dict) or hyperframes.get("version") != 1
-                        or hyperframes.get("workspace") != "HyperFrames"):
+                        or hyperframes.get("workspace") != "HyperFrames"
+                        or hyperframes.get("dependency_closure") != "static-local-v2"):
                     raise TransferError("Unsupported HyperFrames workspace package")
                 source_files = hyperframes.get("files")
                 if not isinstance(source_files, list) or not 0 < len(source_files) <= MAX_HYPERFRAMES_FILES:
@@ -731,6 +862,15 @@ def restore(archive: Path, destination: Path) -> dict:
             project = json.loads(original.decode("utf-8-sig"))
             if not isinstance(project, dict) or not isinstance(project.get("media", []), list):
                 raise TransferError("Invalid project document")
+            workspace_references = _hyperframes_workspace_references(project)
+            if workspace_references and hyperframes is None:
+                raise TransferError(
+                    "Native HyperFrames Layer references a workspace, but the GPU ZIP is missing its HyperFrames package"
+                )
+            if hyperframes is not None and not workspace_references:
+                raise TransferError("GPU ZIP contains HyperFrames files but no native Layer references that workspace")
+            if any(reference != "HyperFrames" for reference in workspace_references):
+                raise TransferError("Packaged HyperFrames workspace references must use the bundle-relative path 'HyperFrames'")
             if requires_compound_timing_renderer(project) and (
                     not declared or declared.get("version") != COMPOUND_TIMING_BUNDLE_CONTRACT_VERSION):
                 raise TransferError("Independent compound timing requires render contract version 5")
@@ -797,6 +937,17 @@ def restore(archive: Path, destination: Path) -> dict:
                 )
                 if len(hyperframes_bindings) != binding_count:
                     raise TransferError("HyperFrames binding count differs from its verified manifest")
+                _, active_timeline = _project_timelines(project)
+                active_timeline_id = active_timeline.get("id")
+                if not isinstance(active_timeline_id, str) or not active_timeline_id:
+                    raise TransferError("Native active timeline is missing its stable ID for HyperFrames bindings")
+                if any(binding.get("timelineId") != active_timeline_id for binding in hyperframes_bindings):
+                    raise TransferError("HyperFrames composition bindings do not match the active native timeline")
+                _validate_hyperframes_mounts(staging / "HyperFrames", hyperframes_bindings)
+                # Re-run the same static-local dependency audit on the extracted
+                # workspace. A manifest cannot claim completeness while omitting
+                # an HTML/CSS/JS/JSON dependency or escaping the workspace root.
+                _hyperframes_sources(staging, staging / "HyperFrames")
             (staging / (project_name + ".original")).write_bytes(original)
             (staging / project_name).write_text(json.dumps(project, ensure_ascii=False, indent=2), encoding="utf-8")
         staging.rename(destination)
