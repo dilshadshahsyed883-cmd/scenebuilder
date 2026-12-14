@@ -268,6 +268,406 @@ fn previews() -> &'static Mutex<HashMap<String, PreviewSession>> {
     PREVIEWS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+#[derive(Clone)]
+struct PreviewDetails {
+    cli: Value,
+    port: u16,
+    studio_url: Option<String>,
+    server_url: String,
+}
+
+const PREVIEW_PORT_ATTEMPTS: usize = 12;
+const PREVIEW_PORT_SCAN_WINDOW: u16 = 64;
+
+fn preview_url_port(url: &str) -> Option<u16> {
+    let (_, remainder) = url.split_once("://")?;
+    let authority = remainder.split('/').next()?.rsplit('@').next()?;
+    authority.rsplit_once(':')?.1.parse::<u16>().ok()
+}
+
+fn preview_server_details(cli: &Value, fallback_port: Option<u16>) -> Result<PreviewDetails, ApiError> {
+    let result = cli.get("result").unwrap_or(cli);
+    let reported_port = result.get("port").and_then(Value::as_u64)
+        .and_then(|port| u16::try_from(port).ok())
+        .filter(|port| (1024..=65535).contains(port));
+    let (studio_url, server_url) = preview_urls(cli);
+    let url_port = server_url.as_deref().and_then(preview_url_port);
+    let port = match (reported_port, url_port, fallback_port) {
+        (Some(reported), Some(from_url), _) if reported != from_url => {
+            return Err(failed(format!(
+                "HyperFrames preview reported conflicting port values ({reported} and {from_url}); refusing to capture another project's server"
+            )));
+        }
+        (Some(reported), _, _) => reported,
+        (None, Some(from_url), _) => from_url,
+        (None, None, Some(fallback)) => fallback,
+        (None, None, None) => {
+            return Err(failed("HyperFrames reports a running preview but did not provide its actual port or server URL"));
+        }
+    };
+    if !(1024..=65535).contains(&port) {
+        return Err(failed("HyperFrames preview returned a port outside the supported local range"));
+    }
+    let server_url = match server_url {
+        Some(url) if preview_url_port(&url) == Some(port) => url,
+        _ => format!("http://127.0.0.1:{port}"),
+    };
+    Ok(PreviewDetails {
+        cli: cli.clone(),
+        port,
+        studio_url,
+        server_url,
+    })
+}
+
+fn preview_port_reserved(
+    registry: &HashMap<String, PreviewSession>,
+    port: u16,
+    except_id: Option<&str>,
+) -> bool {
+    registry.iter().any(|(id, session)| {
+        Some(id.as_str()) != except_id
+            && session.port == port
+            && matches!(session.phase.as_str(), "starting" | "running")
+    })
+}
+
+fn select_available_preview_port<F>(
+    preferred_port: u16,
+    registry: &HashMap<String, PreviewSession>,
+    excluded: &HashSet<u16>,
+    mut is_available: F,
+) -> Option<u16>
+where
+    F: FnMut(u16) -> bool,
+{
+    for offset in 0..PREVIEW_PORT_SCAN_WINDOW {
+        let Some(port) = preferred_port.checked_add(offset) else { break; };
+        if !excluded.contains(&port)
+            && !preview_port_reserved(registry, port, None)
+            && is_available(port)
+        {
+            return Some(port);
+        }
+    }
+    for port in 3002..=3100 {
+        if !excluded.contains(&port)
+            && !preview_port_reserved(registry, port, None)
+            && is_available(port)
+        {
+            return Some(port);
+        }
+    }
+    None
+}
+
+fn allocate_preview_port(
+    preferred_port: u16,
+    registry: &HashMap<String, PreviewSession>,
+    excluded: &HashSet<u16>,
+) -> Result<u16, ApiError> {
+    if let Some(port) = select_available_preview_port(
+        preferred_port,
+        registry,
+        excluded,
+        |port| std::net::TcpListener::bind(("127.0.0.1", port)).is_ok(),
+    ) {
+        return Ok(port);
+    }
+
+    // Fall back to an OS-assigned ephemeral port only after the preferred
+    // range has been checked. The registry reservation below prevents two
+    // Scene Builder sessions from choosing the same port concurrently.
+    for _ in 0..8 {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .map_err(|error| failed(format!("Could not allocate a local HyperFrames preview port: {error}")))?;
+        let port = listener.local_addr()
+            .map_err(|error| failed(format!("Could not inspect the allocated HyperFrames preview port: {error}")))?
+            .port();
+        drop(listener);
+        if !excluded.contains(&port) && !preview_port_reserved(registry, port, None) {
+            return Ok(port);
+        }
+    }
+    Err(refused("No available project-owned HyperFrames preview port could be allocated"))
+}
+
+fn reserve_preview_session(
+    root: &Path,
+    workspace: &Path,
+    preferred_port: u16,
+    excluded: &HashSet<u16>,
+) -> Result<PreviewSession, ApiError> {
+    let id = format!("hfp-{}", unique_token());
+    let mut registry = previews().lock()
+        .map_err(|_| failed("HyperFrames preview registry unavailable"))?;
+    registry.retain(|_, item| matches!(item.phase.as_str(), "starting" | "running"));
+    if registry.values().any(|item| item.path == root
+        && matches!(item.phase.as_str(), "starting" | "running"))
+    {
+        return Err(refused("A HyperFrames preview for this project is already starting or running; reuse its session instead of starting another"));
+    }
+    if registry.len() >= 16 {
+        return Err(refused("HyperFrames preview session limit reached"));
+    }
+    let port = allocate_preview_port(preferred_port, &registry, excluded)?;
+    let session = PreviewSession {
+        id: id.clone(),
+        path: root.to_path_buf(),
+        workspace: workspace.to_path_buf(),
+        port,
+        started: Instant::now(),
+        phase: "starting".into(),
+        owned_by_mcp: false,
+        studio_url: None,
+        server_url: None,
+        cli_result: None,
+    };
+    registry.insert(id, session.clone());
+    Ok(session)
+}
+
+fn remove_preview_session(id: &str) {
+    if let Ok(mut registry) = previews().lock() {
+        registry.remove(id);
+    }
+}
+
+fn preview_port_conflict(diagnostic: &str) -> bool {
+    let lower = diagnostic.to_ascii_lowercase();
+    [
+        "preview-port-unavailable",
+        "already in use",
+        "address already in use",
+        "eaddrinuse",
+        "port is occupied",
+        "port conflict",
+    ].iter().any(|needle| lower.contains(needle))
+}
+
+fn inspect_existing_preview(
+    workspace: &Path,
+    fallback_port: Option<u16>,
+) -> Result<Option<PreviewDetails>, ApiError> {
+    let output = run_cli_report(&cli_args(&["preview", "--status", "--json"]), workspace, 15)?;
+    if !output.success {
+        let diagnostic = tail(
+            if output.stderr.trim().is_empty() { &output.stdout } else { &output.stderr },
+            1800,
+        );
+        if let Ok(cli) = parse_json_output(&output.stdout, "preview status") {
+            if !preview_is_running(&cli) {
+                return Ok(None);
+            }
+            return preview_server_details(&cli, fallback_port).map(Some);
+        }
+        if preview_not_running_diagnostic(&diagnostic) {
+            return Ok(None);
+        }
+        return Err(failed(format!("Could not verify the existing HyperFrames preview: {diagnostic}")));
+    }
+    let cli = parse_json_output(&output.stdout, "preview status")?;
+    if !preview_is_running(&cli) {
+        return Ok(None);
+    }
+    preview_server_details(&cli, fallback_port).map(Some)
+}
+
+fn reuse_preview_session(
+    root: &Path,
+    workspace: &Path,
+) -> Result<Option<PreviewSession>, ApiError> {
+    let existing = previews().lock()
+        .map_err(|_| failed("HyperFrames preview registry unavailable"))?
+        .values()
+        .find(|session| session.path == root && session.workspace == workspace
+            && matches!(session.phase.as_str(), "starting" | "running"))
+        .cloned();
+
+    if let Some(existing) = existing {
+        if existing.phase == "starting" {
+            return Err(refused("The HyperFrames preview for this project is still starting; retry the preview request shortly"));
+        }
+        match inspect_existing_preview(workspace, Some(existing.port))? {
+            Some(details) => {
+                let mut registry = previews().lock()
+                    .map_err(|_| failed("HyperFrames preview registry unavailable"))?;
+                if preview_port_reserved(&registry, details.port, Some(&existing.id)) {
+                    return Err(refused(format!(
+                        "HyperFrames preview port {} is already assigned to another managed project; refusing cross-project reuse",
+                        details.port
+                    )));
+                }
+                let current = registry.get_mut(&existing.id)
+                    .ok_or_else(|| failed("HyperFrames preview session disappeared during status verification"))?;
+                current.port = details.port;
+                current.phase = "running".into();
+                current.studio_url = details.studio_url;
+                current.server_url = Some(details.server_url);
+                current.cli_result = Some(details.cli);
+                return Ok(Some(current.clone()));
+            }
+            None => {
+                remove_preview_session(&existing.id);
+                stop_capture(root)?;
+                return Ok(None);
+            }
+        }
+    }
+
+    // A preview started before this MCP connection is reusable only when the
+    // CLI verifies it from this exact project workspace. It remains user-owned.
+    let Some(details) = inspect_existing_preview(workspace, None)? else {
+        return Ok(None);
+    };
+    let mut registry = previews().lock()
+        .map_err(|_| failed("HyperFrames preview registry unavailable"))?;
+    if let Some(existing) = registry.values().find(|session| session.path == root
+        && matches!(session.phase.as_str(), "starting" | "running"))
+    {
+        if existing.phase == "starting" {
+            return Err(refused("The HyperFrames preview for this project is still starting; retry shortly"));
+        }
+        return Ok(Some(existing.clone()));
+    }
+    if preview_port_reserved(&registry, details.port, None) {
+        return Err(refused(format!(
+            "The existing HyperFrames preview reports port {}, which is already owned by another managed project; refusing cross-project reuse",
+            details.port
+        )));
+    }
+    registry.retain(|_, item| matches!(item.phase.as_str(), "starting" | "running"));
+    if registry.len() >= 16 {
+        return Err(refused("HyperFrames preview session limit reached"));
+    }
+    let session = PreviewSession {
+        id: format!("hfp-{}", unique_token()),
+        path: root.to_path_buf(),
+        workspace: workspace.to_path_buf(),
+        port: details.port,
+        started: Instant::now(),
+        phase: "running".into(),
+        owned_by_mcp: false,
+        studio_url: details.studio_url,
+        server_url: Some(details.server_url),
+        cli_result: Some(details.cli),
+    };
+    registry.insert(session.id.clone(), session.clone());
+    Ok(Some(session))
+}
+
+fn start_preview_server(
+    root: &Path,
+    workspace: &Path,
+    preferred_port: u16,
+    open: bool,
+) -> Result<PreviewSession, ApiError> {
+    let index = checked_workspace_file("index.html", workspace)?;
+    if !index.is_file() {
+        return Err(refused("HyperFrames index.html is unavailable for live preview"));
+    }
+    if let Some(existing) = reuse_preview_session(root, workspace)? {
+        return Ok(existing);
+    }
+
+    let mut excluded_ports = HashSet::new();
+    let mut conflicts = Vec::new();
+    for _ in 0..PREVIEW_PORT_ATTEMPTS {
+        let session = reserve_preview_session(root, workspace, preferred_port, &excluded_ports)?;
+        let mut command = vec![
+            "preview".to_owned(),
+            "--background".to_owned(),
+            "--port".to_owned(),
+            session.port.to_string(),
+            "--json".to_owned(),
+        ];
+        command.push(if open { "--open" } else { "--no-open" }.to_owned());
+
+        let output = match run_cli_report(&command, workspace, 120) {
+            Ok(output) if output.success => output,
+            Ok(output) => {
+                let diagnostic = tail(
+                    if output.stderr.trim().is_empty() { &output.stdout } else { &output.stderr },
+                    2400,
+                );
+                remove_preview_session(&session.id);
+                if preview_port_conflict(&diagnostic) {
+                    excluded_ports.insert(session.port);
+                    conflicts.push(diagnostic);
+                    continue;
+                }
+                return Err(failed(format!("HyperFrames preview could not start: {diagnostic}")));
+            }
+            Err(error) => {
+                remove_preview_session(&session.id);
+                if preview_port_conflict(&error.message) {
+                    excluded_ports.insert(session.port);
+                    conflicts.push(error.message);
+                    continue;
+                }
+                return Err(error);
+            }
+        };
+
+        let cli = match parse_json_output(&output.stdout, "preview start") {
+            Ok(value) => value,
+            Err(error) => {
+                remove_preview_session(&session.id);
+                return Err(error);
+            }
+        };
+        if cli.get("ok").and_then(Value::as_bool) == Some(false) {
+            let diagnostic = tail(&cli.to_string(), 2000);
+            remove_preview_session(&session.id);
+            if preview_port_conflict(&diagnostic) {
+                excluded_ports.insert(session.port);
+                conflicts.push(diagnostic);
+                continue;
+            }
+            return Err(failed(format!("HyperFrames preview start was refused: {diagnostic}")));
+        }
+
+        let result = cli.get("result").unwrap_or(&cli);
+        let owned_by_mcp = result.get("state").and_then(Value::as_str)
+            .is_some_and(|state| state.eq_ignore_ascii_case("started"));
+        let details = match preview_server_details(&cli, Some(session.port)) {
+            Ok(details) => details,
+            Err(error) => {
+                if owned_by_mcp {
+                    let _ = stop_preview_server(&session);
+                }
+                remove_preview_session(&session.id);
+                return Err(error);
+            }
+        };
+
+        let mut registry = previews().lock()
+            .map_err(|_| failed("HyperFrames preview registry unavailable"))?;
+        if preview_port_reserved(&registry, details.port, Some(&session.id)) {
+            registry.remove(&session.id);
+            return Err(refused(format!(
+                "HyperFrames selected port {} that is already assigned to another managed project; refusing cross-project capture",
+                details.port
+            )));
+        }
+        let current = registry.get_mut(&session.id)
+            .ok_or_else(|| failed("HyperFrames preview session disappeared while starting"))?;
+        current.port = details.port;
+        current.phase = "running".into();
+        current.owned_by_mcp = owned_by_mcp;
+        current.studio_url = details.studio_url;
+        current.server_url = Some(details.server_url);
+        current.cli_result = Some(details.cli);
+        return Ok(current.clone());
+    }
+
+    let detail = conflicts.last().map(|message| tail(message, 1200))
+        .unwrap_or_else(|| "No free local port was found in the preferred preview range".to_owned());
+    Err(refused(format!(
+        "Could not allocate a conflict-free HyperFrames preview port after {PREVIEW_PORT_ATTEMPTS} attempts. {detail}"
+    )))
+}
+
 const PREVIEW_WRAPPER_HTML: &str = include_str!("../../../../../tools/hyperframes/scene-builder-preview.html");
 const PREVIEW_CAPTURE_SCRIPT: &str = include_str!("../../../../../tools/hyperframes/preview_capture.mjs");
 
@@ -504,68 +904,7 @@ fn hyperframes_entrypoint() -> Result<PathBuf, ApiError> {
 }
 
 fn ensure_preview_server(root: &Path, workspace: &Path) -> Result<PreviewSession, ApiError> {
-    if let Some(existing) = previews().lock()
-        .map_err(|_| failed("HyperFrames preview registry unavailable"))?
-        .values()
-        .find(|session| session.path == root && session.phase == "running")
-        .cloned()
-    {
-        return Ok(existing);
-    }
-    let index = checked_workspace_file("index.html", workspace)?;
-    if !index.is_file() { return Err(refused("HyperFrames index.html is unavailable for live preview")); }
-    let id = format!("hfp-{}", unique_token());
-    let requested_port = 3002_u16;
-    let session = PreviewSession {
-        id: id.clone(), path: root.to_path_buf(), workspace: workspace.to_path_buf(),
-        port: requested_port, started: Instant::now(), phase: "starting".into(),
-        owned_by_mcp: false, studio_url: None, server_url: None, cli_result: None
-    };
-    {
-        let mut registry = previews().lock()
-            .map_err(|_| failed("HyperFrames preview registry unavailable"))?;
-        if registry.len() >= 16 { registry.retain(|_, item| item.phase == "running"); }
-        if registry.len() >= 16 { return Err(refused("HyperFrames preview session limit reached")); }
-        registry.insert(id.clone(), session);
-    }
-    let command = cli_args(&["preview", "--background", "--port", "3002", "--json", "--no-open"]);
-    let output = match run_cli_report(&command, workspace, 120) {
-        Ok(output) if output.success => output,
-        Ok(output) => {
-            if let Ok(mut registry) = previews().lock() { registry.remove(&id); }
-            return Err(failed(format!("HyperFrames preview could not start: {}", tail(if output.stderr.trim().is_empty() { &output.stdout } else { &output.stderr }, 2400))));
-        }
-        Err(error) => {
-            if let Ok(mut registry) = previews().lock() { registry.remove(&id); }
-            return Err(error);
-        }
-    };
-    let cli = match parse_json_output(&output.stdout, "preview start") {
-        Ok(value) => value,
-        Err(error) => {
-            if let Ok(mut registry) = previews().lock() { registry.remove(&id); }
-            return Err(error);
-        }
-    };
-    if cli.get("ok").and_then(Value::as_bool) == Some(false) {
-        if let Ok(mut registry) = previews().lock() { registry.remove(&id); }
-        return Err(failed(format!("HyperFrames preview start was refused: {}", tail(&cli.to_string(), 2000))));
-    }
-    let result = cli.get("result").unwrap_or(&cli);
-    let state = result.get("state").and_then(Value::as_str).unwrap_or("");
-    let actual_port = result.get("port").and_then(Value::as_u64)
-        .filter(|port| (1..=65535).contains(port)).unwrap_or(requested_port as u64) as u16;
-    let (studio_url, server_url) = preview_urls(&cli);
-    let owned_by_mcp = state.eq_ignore_ascii_case("started");
-    let mut registry = previews().lock().map_err(|_| failed("HyperFrames preview registry unavailable"))?;
-    let current = registry.get_mut(&id).ok_or_else(|| failed("HyperFrames preview session disappeared while starting"))?;
-    current.port = actual_port;
-    current.phase = "running".into();
-    current.owned_by_mcp = owned_by_mcp;
-    current.studio_url = studio_url;
-    current.server_url = server_url;
-    current.cli_result = Some(cli);
-    Ok(current.clone())
+    start_preview_server(root, workspace, 3002, false)
 }
 
 fn ensure_capture_session(
@@ -1012,6 +1351,9 @@ fn preview_session(args: &Value) -> Result<PreviewSession, ApiError> {
 
 fn preview_is_running(cli: &Value) -> bool {
     let result = cli.get("result").unwrap_or(cli);
+    if result.get("ok").and_then(Value::as_bool) == Some(false) {
+        return false;
+    }
     let state = result.get("state").and_then(Value::as_str).unwrap_or("");
     !matches!(state.to_ascii_lowercase().as_str(), "stopped" | "not-running" | "missing")
 }
@@ -1073,104 +1415,22 @@ pub(super) fn preview_start(args: Value, backend: &mut dyn Backend) -> Result<Va
     let view = project_view(backend, path)?;
     let root = canonical_project(path)?;
     let workspace = ensure_workspace(&root, &view)?;
-
-    {
-        let registry = previews().lock()
-            .map_err(|_| failed("HyperFrames preview registry unavailable"))?;
-        if let Some(existing) = registry.values().find(|session| {
-            session.path == root && matches!(session.phase.as_str(), "starting" | "running")
-        }) {
-            return Ok(json!({
-                "ok":true,
-                "sessionId":existing.id,
-                "phase":existing.phase,
-                "alreadyManaged":true,
-                "ownedByMcp":existing.owned_by_mcp,
-                "port":existing.port,
-                "studioUrl":existing.studio_url,
-                "serverUrl":existing.server_url,
-                "elapsedSeconds":existing.started.elapsed().as_secs_f64(),
-                "cli":existing.cli_result
-            }));
-        }
-    }
-
-    let id = format!("hfp-{}", unique_token());
-    let session = PreviewSession {
-        id:id.clone(), path:root.clone(), workspace:workspace.clone(),
-        port:requested_port as u16, started:Instant::now(), phase:"starting".into(),
-        owned_by_mcp:false, studio_url:None, server_url:None, cli_result:None
-    };
-    {
-        let mut registry = previews().lock()
-            .map_err(|_| failed("HyperFrames preview registry unavailable"))?;
-        if registry.len() >= 16 {
-            registry.retain(|_, item| item.phase == "running");
-        }
-        if registry.len() >= 16 {
-            return Err(refused("HyperFrames preview session limit reached"));
-        }
-        registry.insert(id.clone(), session);
-    }
-
-    let mut command = vec![
-        "preview".to_owned(), "--background".to_owned(),
-        "--port".to_owned(), requested_port.to_string(),
-        "--json".to_owned()
-    ];
-    command.push(if open { "--open" } else { "--no-open" }.to_owned());
-    let output = run_cli_report(&command, &workspace, 120);
-    let cli = match output {
-        Ok(output) if output.success => match parse_json_output(&output.stdout, "preview start") {
-            Ok(value) => value,
-            Err(error) => {
-                if let Ok(mut registry) = previews().lock() { registry.remove(&id); }
-                return Err(error);
-            }
-        },
-        Ok(output) => {
-            if let Ok(mut registry) = previews().lock() { registry.remove(&id); }
-            return Err(failed(format!(
-                "HyperFrames preview could not start: {}",
-                tail(if output.stderr.trim().is_empty() { &output.stdout } else { &output.stderr }, 2400)
-            )));
-        }
-        Err(error) => {
-            if let Ok(mut registry) = previews().lock() { registry.remove(&id); }
-            return Err(error);
-        }
-    };
-    if cli.get("ok").and_then(Value::as_bool) == Some(false) {
-        if let Ok(mut registry) = previews().lock() { registry.remove(&id); }
-        return Err(failed(format!("HyperFrames preview start was refused: {}", tail(&cli.to_string(), 2000))));
-    }
+    let session = start_preview_server(&root, &workspace, requested_port as u16, open)?;
+    let cli = session.cli_result.clone().unwrap_or(Value::Null);
     let result = cli.get("result").unwrap_or(&cli);
-    let state = result.get("state").and_then(Value::as_str).unwrap_or("");
-    let actual_port = result.get("port").and_then(Value::as_u64)
-        .filter(|port| (1..=65535).contains(port)).unwrap_or(requested_port) as u16;
-    let (studio_url, server_url) = preview_urls(&cli);
-    let owned_by_mcp = state.eq_ignore_ascii_case("started");
-    if let Ok(mut registry) = previews().lock() {
-        if let Some(session) = registry.get_mut(&id) {
-            session.port = actual_port;
-            session.phase = "running".into();
-            session.owned_by_mcp = owned_by_mcp;
-            session.studio_url = studio_url.clone();
-            session.server_url = server_url.clone();
-            session.cli_result = Some(cli.clone());
-        }
-    }
     Ok(json!({
         "ok":true,
-        "sessionId":id,
-        "phase":"running",
+        "sessionId":session.id,
+        "phase":session.phase,
+        "alreadyManaged":true,
         "project":root.to_string_lossy(),
         "workspace":workspace.to_string_lossy(),
-        "port":actual_port,
-        "studioUrl":studio_url,
-        "serverUrl":server_url,
+        "port":session.port,
+        "studioUrl":session.studio_url,
+        "serverUrl":session.server_url,
         "browserOpened":result.get("browserOpened"),
-        "ownedByMcp":owned_by_mcp,
+        "ownedByMcp":session.owned_by_mcp,
+        "elapsedSeconds":session.started.elapsed().as_secs_f64(),
         "hotReload":true,
         "cli":cli,
         "next":"Use hyperframes_preview_status to read the session and hyperframes_preview_stop to stop it."
@@ -1179,53 +1439,49 @@ pub(super) fn preview_start(args: Value, backend: &mut dyn Backend) -> Result<Va
 
 pub(super) fn preview_status(args: Value) -> Result<Value, ApiError> {
     let session = preview_session(&args)?;
-    let command = cli_args(&["preview", "--status", "--json"]);
-    let output = run_cli_report(&command, &session.workspace, 30)?;
-    if !output.success {
-        let diagnostic = tail(
-            if output.stderr.trim().is_empty() { &output.stdout } else { &output.stderr },
-            1800,
-        );
-        if preview_not_running_diagnostic(&diagnostic) {
+    let details = match inspect_existing_preview(&session.workspace, Some(session.port))? {
+        Some(details) => details,
+        None => {
             if let Ok(mut registry) = previews().lock() {
                 if let Some(current) = registry.get_mut(&session.id) {
                     current.phase = "stopped".into();
                 }
             }
             return Ok(json!({
-                "ok":false,"sessionId":session.id,"phase":"stopped",
+                "ok":false,
+                "sessionId":session.id,
+                "phase":"stopped",
+                "port":session.port,
+                "studioUrl":session.studio_url,
+                "serverUrl":session.server_url,
                 "ownedByMcp":session.owned_by_mcp,
-                "diagnostic":diagnostic
+                "captureReady":capture_running(&session.path),
+                "elapsedSeconds":session.started.elapsed().as_secs_f64(),
+                "diagnostic":"HyperFrames preview server is stopped or unavailable"
             }));
         }
-        return Err(failed(format!(
-            "Could not verify HyperFrames preview status for {}: {diagnostic}",
-            session.path.display()
-        )));
-    }
-    let cli = parse_json_output(&output.stdout, "preview status")?;
-    let is_running = preview_is_running(&cli);
-    let (studio_url, server_url) = preview_urls(&cli);
-    if let Ok(mut registry) = previews().lock() {
-        if let Some(current) = registry.get_mut(&session.id) {
-            current.phase = if is_running { "running" } else { "stopped" }.into();
-            if studio_url.is_some() { current.studio_url = studio_url.clone(); }
-            if server_url.is_some() { current.server_url = server_url.clone(); }
-            current.cli_result = Some(cli.clone());
-        }
-    }
+    };
+    let mut registry = previews().lock()
+        .map_err(|_| failed("HyperFrames preview registry unavailable"))?;
+    let current = registry.get_mut(&session.id)
+        .ok_or_else(|| failed("HyperFrames preview session disappeared during status check"))?;
+    current.phase = "running".into();
+    current.port = details.port;
+    current.studio_url = details.studio_url.clone();
+    current.server_url = Some(details.server_url.clone());
+    current.cli_result = Some(details.cli.clone());
     Ok(json!({
-        "ok":is_running,
+        "ok":true,
         "sessionId":session.id,
-        "phase":if is_running { "running" } else { "stopped" },
+        "phase":"running",
         "project":session.path.to_string_lossy(),
-        "port":session.port,
-        "studioUrl":studio_url.or(session.studio_url),
-        "serverUrl":server_url.or(session.server_url),
+        "port":details.port,
+        "studioUrl":details.studio_url.or(session.studio_url),
+        "serverUrl":details.server_url,
         "ownedByMcp":session.owned_by_mcp,
         "captureReady":capture_running(&session.path),
         "elapsedSeconds":session.started.elapsed().as_secs_f64(),
-        "cli":cli
+        "cli":details.cli
     }))
 }
 
