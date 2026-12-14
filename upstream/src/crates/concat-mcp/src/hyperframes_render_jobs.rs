@@ -256,6 +256,7 @@ struct PreviewSession {
     workspace: PathBuf,
     port: u16,
     started: Instant,
+    verified_at: Instant,
     phase: String,
     owned_by_mcp: bool,
     studio_url: Option<String>,
@@ -278,6 +279,7 @@ struct PreviewDetails {
 
 const PREVIEW_PORT_ATTEMPTS: usize = 12;
 const PREVIEW_PORT_SCAN_WINDOW: u16 = 64;
+const PREVIEW_STATUS_RECHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 fn preview_url_port(url: &str) -> Option<u16> {
     let (_, remainder) = url.split_once("://")?;
@@ -417,6 +419,7 @@ fn reserve_preview_session(
         workspace: workspace.to_path_buf(),
         port,
         started: Instant::now(),
+        verified_at: Instant::now(),
         phase: "starting".into(),
         owned_by_mcp: false,
         studio_url: None,
@@ -452,7 +455,7 @@ fn preview_reported_workspace_matches(
 ) -> Option<bool> {
     let result = cli.get("result").unwrap_or(cli);
     let mut reported_any = false;
-    for key in ["workspace", "workspacePath", "projectPath", "projectRoot", "root", "cwd", "path"] {
+    for key in ["workspace", "workspacePath", "project", "projectPath", "projectRoot", "directory", "workingDirectory", "root", "cwd", "path"] {
         let Some(value) = result.get(key).and_then(Value::as_str) else { continue; };
         let candidate = Path::new(value);
         if !candidate.is_absolute() { continue; }
@@ -519,6 +522,12 @@ fn reuse_preview_session(
         if existing.phase == "starting" {
             return Err(refused("The HyperFrames preview for this project is still starting; retry the preview request shortly"));
         }
+        // Native monitor frames call this path repeatedly. Trust the verified
+        // project/session lease briefly rather than spawning a CLI status
+        // process for every captured frame.
+        if existing.verified_at.elapsed() < PREVIEW_STATUS_RECHECK_INTERVAL {
+            return Ok(Some(existing));
+        }
         match inspect_existing_preview(root, workspace, Some(existing.port), false)? {
             Some(details) => {
                 let mut registry = previews().lock()
@@ -533,6 +542,7 @@ fn reuse_preview_session(
                     .ok_or_else(|| failed("HyperFrames preview session disappeared during status verification"))?;
                 current.port = details.port;
                 current.phase = "running".into();
+                current.verified_at = Instant::now();
                 current.studio_url = details.studio_url;
                 current.server_url = Some(details.server_url);
                 current.cli_result = Some(details.cli);
@@ -577,6 +587,7 @@ fn reuse_preview_session(
         workspace: workspace.to_path_buf(),
         port: details.port,
         started: Instant::now(),
+        verified_at: Instant::now(),
         phase: "running".into(),
         owned_by_mcp: false,
         studio_url: details.studio_url,
@@ -685,6 +696,7 @@ fn start_preview_server(
             .ok_or_else(|| failed("HyperFrames preview session disappeared while starting"))?;
         current.port = details.port;
         current.phase = "running".into();
+        current.verified_at = Instant::now();
         current.owned_by_mcp = owned_by_mcp;
         current.studio_url = details.studio_url;
         current.server_url = Some(details.server_url);
@@ -1490,10 +1502,17 @@ pub(super) fn preview_status(args: Value) -> Result<Value, ApiError> {
     };
     let mut registry = previews().lock()
         .map_err(|_| failed("HyperFrames preview registry unavailable"))?;
+    if preview_port_reserved(&registry, details.port, Some(session.id.as_str())) {
+        return Err(refused(format!(
+            "HyperFrames preview status reported port {} already assigned to another managed project",
+            details.port
+        )));
+    }
     let current = registry.get_mut(&session.id)
         .ok_or_else(|| failed("HyperFrames preview session disappeared during status check"))?;
     current.phase = "running".into();
     current.port = details.port;
+    current.verified_at = Instant::now();
     current.studio_url = details.studio_url.clone();
     current.server_url = Some(details.server_url.clone());
     current.cli_result = Some(details.cli.clone());
@@ -1727,6 +1746,7 @@ mod tests {
             workspace: PathBuf::from(format!("project-{id}/HyperFrames")),
             port,
             started: Instant::now(),
+            verified_at: Instant::now(),
             phase: phase.to_owned(),
             owned_by_mcp: true,
             studio_url: None,
