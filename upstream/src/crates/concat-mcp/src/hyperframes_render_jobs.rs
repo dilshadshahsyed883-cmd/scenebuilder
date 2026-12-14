@@ -1011,10 +1011,23 @@ fn preview_session(args: &Value) -> Result<PreviewSession, ApiError> {
 }
 
 fn preview_is_running(cli: &Value) -> bool {
-    let result=cli.get("result").unwrap_or(cli);
-    let state=result.get("state").and_then(Value::as_str).unwrap_or("");
-    cli.get("ok").and_then(Value::as_bool).unwrap_or(true)
-        && !matches!(state.to_ascii_lowercase().as_str(),"stopped"|"not-running"|"missing")
+    let result = cli.get("result").unwrap_or(cli);
+    let state = result.get("state").and_then(Value::as_str).unwrap_or("");
+    !matches!(state.to_ascii_lowercase().as_str(), "stopped" | "not-running" | "missing")
+}
+
+fn preview_not_running_diagnostic(diagnostic: &str) -> bool {
+    let lower = diagnostic.to_ascii_lowercase();
+    [
+        "not running",
+        "not-running",
+        "no preview",
+        "preview server not found",
+        "preview is stopped",
+        "preview server is stopped",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(*phrase))
 }
 
 fn stop_preview_server(session: &PreviewSession) -> Result<Value,ApiError> {
@@ -1027,8 +1040,7 @@ fn stop_preview_server(session: &PreviewSession) -> Result<Value,ApiError> {
         let status_output=run_cli_report(&cli_args(&["preview","--status","--json"]),&session.workspace,15)?;
         if !status_output.success {
             let diagnostic=tail(if status_output.stderr.trim().is_empty(){&status_output.stdout}else{&status_output.stderr},1200);
-            let lower=diagnostic.to_ascii_lowercase();
-            if ["not running","not-running","no preview","not found","missing","stopped"].iter().any(|p|lower.contains(p)){
+            if preview_not_running_diagnostic(&diagnostic) {
                 return Ok(stop_result);
             }
             return Err(failed(format!("HyperFrames preview stop could not be verified for {}: {diagnostic}",session.path.display())));
@@ -1170,14 +1182,26 @@ pub(super) fn preview_status(args: Value) -> Result<Value, ApiError> {
     let command = cli_args(&["preview", "--status", "--json"]);
     let output = run_cli_report(&command, &session.workspace, 30)?;
     if !output.success {
-        if let Ok(mut registry) = previews().lock() {
-            if let Some(current) = registry.get_mut(&session.id) { current.phase = "stopped".into(); }
+        let diagnostic = tail(
+            if output.stderr.trim().is_empty() { &output.stdout } else { &output.stderr },
+            1800,
+        );
+        if preview_not_running_diagnostic(&diagnostic) {
+            if let Ok(mut registry) = previews().lock() {
+                if let Some(current) = registry.get_mut(&session.id) {
+                    current.phase = "stopped".into();
+                }
+            }
+            return Ok(json!({
+                "ok":false,"sessionId":session.id,"phase":"stopped",
+                "ownedByMcp":session.owned_by_mcp,
+                "diagnostic":diagnostic
+            }));
         }
-        return Ok(json!({
-            "ok":false,"sessionId":session.id,"phase":"stopped",
-            "ownedByMcp":session.owned_by_mcp,
-            "diagnostic":tail(if output.stderr.trim().is_empty() { &output.stdout } else { &output.stderr }, 1800)
-        }));
+        return Err(failed(format!(
+            "Could not verify HyperFrames preview status for {}: {diagnostic}",
+            session.path.display()
+        )));
     }
     let cli = parse_json_output(&output.stdout, "preview status")?;
     let is_running = preview_is_running(&cli);
