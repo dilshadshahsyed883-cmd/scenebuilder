@@ -582,10 +582,10 @@ fn ensure_capture_session(
         if capture.child.try_wait().map_err(|error| failed(error.to_string()))?.is_none() {
             return Ok(existing.clone());
         }
-        let helper_dir = capture.helper_dir.clone();
         drop(capture);
-        if let Ok(mut registry) = captures().lock() { registry.remove(&key); }
-        let _ = fs::remove_dir_all(helper_dir);
+        // The process exited unexpectedly. Reuse the same verified cleanup
+        // path so its reader and isolated browser profile are not orphaned.
+        stop_capture(root)?;
     }
 
     let source_revision = workspace_revision(workspace)?;
@@ -1178,7 +1178,6 @@ pub(super) fn preview_status(args: Value) -> Result<Value, ApiError> {
         }));
     }
     let cli = parse_json_output(&output.stdout, "preview status")?;
-    let result = cli.get("result").unwrap_or(&cli);
     let is_running = preview_is_running(&cli);
     let (studio_url, server_url) = preview_urls(&cli);
     if let Ok(mut registry) = previews().lock() {

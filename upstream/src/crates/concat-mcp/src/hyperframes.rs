@@ -27,6 +27,7 @@ const MAX_MOTION_ASSERTIONS: usize = 128;
 const MAX_MOTION_SELECTOR_BYTES: usize = 512;
 const DEFAULT_PAGE_SIZE: usize = 100;
 const DEFAULT_CATALOG_LIMIT: usize = 50;
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[path = "hyperframes_render_jobs.rs"]
