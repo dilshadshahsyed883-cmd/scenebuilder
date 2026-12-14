@@ -8,7 +8,7 @@ umask 077
 
 fail() { printf 'BLOCKED: %s\n' "$*" >&2; exit 1; }
 # The approved SHA must be a real main-line commit; compare only Web inputs.
-# The terminal release verifies successful Web essential/security CI for that SHA.
+# The terminal release verifies successful manual main-branch Web checks for that SHA.
 verify_web_release() {
   local repo="$1" approved="$2" main_tip="$3" approved_tree main_tree
   [[ "$(git -C "$repo" rev-parse --verify "$approved^{commit}")" == "$approved" ]] ||
@@ -107,7 +107,7 @@ bash -n "$WORK/source/scenebuilder-web/deploy/guarded-release.sh" || fail 'Helpe
 for workflow in concat-web-foundation-ci.yml concat-web-admin-security-ci.yml; do
   curl -fsS --proto '=https' --connect-timeout 10 --max-time 25 \
     -H 'Accept: application/vnd.github+json' \
-    "https://api.github.com/repos/dilshadshahsyed883-cmd/scenebuilder/actions/workflows/$workflow/runs?branch=main&event=push&head_sha=$SHA&per_page=20" \
+    "https://api.github.com/repos/dilshadshahsyed883-cmd/scenebuilder/actions/workflows/$workflow/runs?branch=main&event=workflow_dispatch&head_sha=$SHA&per_page=20" \
     | python3 "$WORK/source/scenebuilder-web/deploy/verify-ci.py" "$SHA" "$workflow"
 done
 
