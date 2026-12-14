@@ -1866,6 +1866,29 @@ fn native_source_duration(workspace: &Path, timeline: &Value) -> Result<f64, Api
         if !binding.get("trackIndex").and_then(Value::as_u64).is_some_and(|value| value <= 1024) {
             return Err(invalid(format!("HyperFrames composition {composition_id} has an invalid trackIndex")));
         }
+        if binding.get("alpha") != Some(&Value::Bool(true)) {
+            return Err(invalid(format!("HyperFrames composition {composition_id} requires straight-alpha output")));
+        }
+        let blend = binding.get("blend").and_then(Value::as_str).unwrap_or("normal");
+        if !matches!(blend, "normal" | "multiply" | "screen" | "add" | "lighten" | "darken") {
+            return Err(invalid(format!("HyperFrames composition {composition_id} has an unsupported blend mode")));
+        }
+        for (key, fallback, min, max) in [
+            ("opacity", 1.0, 0.0, 1.0),
+            ("scale", 1.0, 0.01, 10.0),
+            ("stretchX", 1.0, 0.01, 10.0),
+            ("stretchY", 1.0, 0.01, 10.0),
+            ("offsetX", 0.0, -2.0, 2.0),
+            ("offsetY", 0.0, -2.0, 2.0),
+            ("rotation", 0.0, -360.0, 360.0),
+        ] {
+            let _ = number(key, fallback, min, max)?;
+        }
+        if binding.get("flipH").is_some_and(|value| !value.is_boolean())
+            || binding.get("flipV").is_some_and(|value| !value.is_boolean())
+        {
+            return Err(invalid(format!("HyperFrames composition {composition_id} has invalid flip flags")));
+        }
         end = end.max(binding_end);
     }
     if end < 0.25 { Ok(0.25) } else { Ok(end) }
@@ -4121,6 +4144,25 @@ mod tests {
             &contract, &json!({"path":"C:/SceneBuilderProject","start":0}),
             &contract, "hyperframes_add_source"
         ).is_err());
+    }
+
+
+    #[test]
+    fn native_source_clip_lookup_detects_an_existing_workspace_anchor() {
+        let project = json!({
+            "activeTimelineId":"main",
+            "timelines":[{
+                "id":"main",
+                "clips":[{
+                    "id":"c-native-hf",
+                    "extra":{"hyperframesWorkspace":"C:/Projects/Cut/HyperFrames"}
+                }]
+            }]
+        });
+        assert_eq!(
+            native_source_clip_id(&project, "C:/Projects/Cut/HyperFrames").as_deref(),
+            Some("c-native-hf")
+        );
     }
 
 
