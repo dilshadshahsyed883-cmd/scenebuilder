@@ -453,7 +453,12 @@ function Verify-OfflineBundle([string]$zip) {
                     -not $hfPaths.Add($relative) -or -not $mediaMap.ContainsKey($member) -or
                     $file.size -ne $mediaMap[$member].size -or
                     [string]$file.sha256 -cne $mediaMap[$member].sha256) {
-                    throw "HyperFrames linked asset does not match a verified media member."
+                    $mediaEntry=if ($mediaMap.ContainsKey($member)) {$mediaMap[$member]} else {$null}
+                throw ("HyperFrames linked asset does not match a verified media member: path=" + $relative +
+                    "; member=" + $member + "; size=" + [string]$file.size +
+                    "; mediaSize=" + [string]$(if ($null -ne $mediaEntry) {$mediaEntry.size} else {"missing"}) +
+                    "; hash=" + [string]$file.sha256 +
+                    "; mediaHash=" + [string]$(if ($null -ne $mediaEntry) {$mediaEntry.sha256} else {"missing"}))
                 }
             }
             foreach ($required in @("index.html","scene-builder-bindings.json")) {
