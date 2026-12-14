@@ -1616,7 +1616,9 @@ where F:FnOnce(&Path)->Result<(),String>{
         let mut project=build_native_project_with_music(shots,narration,source_duration,&name,profile,intro,supporting,music,music_settings)?;
         apply_narration_sources(&mut project,sources)?;
         if let Some(package)=package{
-            package.apply_timeline_instructions(&mut project,intro.map_or(0.0,ProjectIntro::duration),supporting)?;
+            let intro_duration=intro.map_or(0.0,ProjectIntro::duration)
+                +profile.map_or(0.0,|p|p.video_intro_seconds as f64);
+            package.apply_timeline_instructions(&mut project,intro_duration,supporting)?;
         }
         let settings = DocumentSettings {
             name: name.to_owned(), width: 1920, height: 1080, rate_num: 30, rate_den: 1
