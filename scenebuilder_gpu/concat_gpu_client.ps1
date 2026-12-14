@@ -443,9 +443,9 @@ function Verify-OfflineBundle([string]$zip) {
                 }
             }
             $linked=@()
-        if ($null -ne $hyperframes.linked_files) {
-            $linked=@($hyperframes.linked_files | Where-Object {$null -ne $_})
-        }
+            if ($null -ne $hyperframes.linked_files) {
+                $linked=@($hyperframes.linked_files | Where-Object {$null -ne $_})
+            }
             foreach ($file in $linked) {
                 $relative=[string]$file.path
                 $member=[string]$file.member
@@ -454,7 +454,7 @@ function Verify-OfflineBundle([string]$zip) {
                     $file.size -ne $mediaMap[$member].size -or
                     [string]$file.sha256 -cne $mediaMap[$member].sha256) {
                     $mediaEntry=if ($mediaMap.ContainsKey($member)) {$mediaMap[$member]} else {$null}
-                throw ("HyperFrames linked asset does not match a verified media member: path=" + $relative +
+                    throw ("HyperFrames linked asset does not match a verified media member: path=" + $relative +
                     "; member=" + $member + "; size=" + [string]$file.size +
                     "; mediaSize=" + [string]$(if ($null -ne $mediaEntry) {$mediaEntry.size} else {"missing"}) +
                     "; hash=" + [string]$file.sha256 +
