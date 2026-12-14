@@ -249,8 +249,14 @@ else
   # Root-private staging is intentionally not traversable by the service user.
   install -o root -g root -m 0644 "$STAGE/runtime-requirements.txt" "$RUNTIME/requirements.txt"
   runuser -u concatweb -- env -i PATH=/usr/bin:/bin HOME=/var/lib/concat-web bash -c 'umask 022; exec python3 -m venv "$1"' _ "$RUNTIME"
-  runuser -u concatweb -- env -i PATH=/usr/bin:/bin HOME=/var/lib/concat-web "$RUNTIME/bin/python" -m pip install --no-input --disable-pip-version-check -r "$RUNTIME/requirements.txt"
+  # The parent deploy helper uses umask 077 for private release material.
+  # Reset it only for dependency installation so runtime modules remain readable
+  # by concatweb after the shared cache is made root-owned.
+  runuser -u concatweb -- env -i PATH=/usr/bin:/bin HOME=/var/lib/concat-web bash -c 'umask 022; exec "$1" -m pip install --no-input --disable-pip-version-check -r "$2"' _ "$RUNTIME/bin/python" "$RUNTIME/requirements.txt"
   chown -hR root:root "$RUNTIME"
+  # Normalize wheel permissions before making the shared runtime immutable.
+  # The service needs read/execute access, but must not be able to modify it.
+  chmod -R a+rX "$RUNTIME"
   chmod -R go-w "$RUNTIME"
   runuser -u concatweb -- "$RUNTIME/bin/python" -m pip check
   printf '%s\n' "$RUNTIME_KEY" > "$RUNTIME/.verified"
