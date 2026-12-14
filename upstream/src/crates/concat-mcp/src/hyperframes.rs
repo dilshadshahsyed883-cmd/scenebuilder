@@ -4197,7 +4197,9 @@ mod tests {
             "tracks":[{"id":"V1","visible":true,"extra":{}}],
             "clips":[{"id":"footage","trackId":"V1","kind":"video"}]
         });
-        assert!(native_source_duration(&workspace, &json!({"id":"other","tracks":timeline["tracks"],"clips":timeline["clips"]})).is_err());
+        let mut other_timeline = timeline.clone();
+        other_timeline["id"] = json!("other");
+        assert!(native_source_duration(&workspace, &other_timeline).is_err());
         let mut escaping = base;
         escaping["bindings"][0]["source"] = json!("../outside.html");
         fs::write(workspace.join("scene-builder-bindings.json"), serde_json::to_vec(&escaping).unwrap()).unwrap();
