@@ -19,6 +19,9 @@ pub(crate) fn launch(project_dir: &str) -> Result<(), String> {
         .create_new(true)
         .open(&script)
         .map_err(|error| error.to_string())?;
+    // Windows PowerShell 5.1 needs a UTF-8 BOM to decode non-ASCII script text.
+    file.write_all(&[0xEF, 0xBB, 0xBF])
+        .map_err(|error| error.to_string())?;
     file.write_all(include_str!("concat_gpu_client.ps1").as_bytes())
         .map_err(|error| error.to_string())?;
     file.flush().map_err(|error| error.to_string())?;
