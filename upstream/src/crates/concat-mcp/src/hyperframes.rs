@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! HyperFrames integration for the existing Scene Builder MCP.
 //!
-//! HyperFrames authors and renders a complete scene locally. The rendered
-//! H.264 asset is imported through the normal Scene Builder API and placed
-//! on the active timeline. Scene Builder remains responsible for the final
-//! project render through its existing GPU export path.
+//! HyperFrames authors editable HTML compositions and can render delivery
+//! assets locally. Live projects can attach the workspace as a native source
+//! for monitor preview without an intermediate video; explicit render/import
+//! remains available when a flattened delivery asset is required.
 use crate::backend::Backend;
 use crate::production;
 use concat_api::{ApiError, ErrorCode, Request};
@@ -110,6 +110,7 @@ pub fn is_action(name: &str) -> bool {
             | "hyperframes_catalog"
             | "hyperframes_add"
             | "hyperframes_compose"
+            | "hyperframes_add_source"
             | "hyperframes_motion_assert"
             | "hyperframes_check"
             | "hyperframes_media"
@@ -252,6 +253,12 @@ pub fn schema(name: &str) -> Value {
             "required":["path","compositionId","html","start","duration"],
             "additionalProperties":false
         }),
+        "hyperframes_add_source" => json!({
+            "type":"object",
+            "properties":{"path":path},
+            "required":["path"],
+            "additionalProperties":false
+        }),
         "hyperframes_motion_assert" => json!({
             "type":"object",
             "properties":{
@@ -384,6 +391,7 @@ pub fn run(
         "hyperframes_catalog" => catalog(args, backend),
         "hyperframes_add" => add_item(args, backend),
         "hyperframes_compose" => compose(args, backend),
+        "hyperframes_add_source" => add_source(args, backend),
         "hyperframes_motion_assert" => motion_assert(args, backend),
         "hyperframes_check" => check(args, backend),
         "hyperframes_media" => media(args, backend),
@@ -1656,6 +1664,31 @@ fn add_item(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     } else {
         note = "Registry component installed. It is a reusable source snippet; include its installed file in a composition with hyperframes_compose.";
     }
+    let native_attachment = if mounted {
+        if backend.describe().get("mode").and_then(Value::as_str) == Some("live") {
+            match attach_native_source(path, &workspace, &view, backend) {
+                Ok(result) => result,
+                Err(error) => json!({
+                    "attached":false,
+                    "error":error.message,
+                    "retryTool":"hyperframes_add_source"
+                })
+            }
+        } else {
+            json!({
+                "attached":false,
+                "requiresMode":"live",
+                "retryTool":"hyperframes_add_source",
+                "message":"Switch to Live MCP and call hyperframes_add_source to attach this editable block to the native monitor."
+            })
+        }
+    } else {
+        Value::Null
+    };
+    let project_revision = native_attachment.get("projectRevision")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| production::revision(project));
     let installed_files = relative_installed_files(&payload,&workspace);
     Ok(json!({
         "ok":true,
@@ -1668,7 +1701,8 @@ fn add_item(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
         "installedFiles":installed_files,
         "install":payload,
         "stderr":tail(&add_output.stderr,1200),
-        "projectRevision":production::revision(project),
+        "projectRevision":project_revision,
+        "nativeAttachment":native_attachment,
         "note":note
     }))
 }
@@ -1805,6 +1839,203 @@ fn record_composition_binding(
     Ok(record)
 }
 
+fn native_source_duration(workspace: &Path, timeline: &Value) -> Result<f64, ApiError> {
+    let manifest_path = checked_workspace_file("scene-builder-bindings.json", workspace)?;
+    let metadata = fs::metadata(&manifest_path)
+        .map_err(|error| failed(format!("Could not inspect HyperFrames binding manifest: {error}")))?;
+    if metadata.len() > 16 * 1024 * 1024 {
+        return Err(refused("HyperFrames binding manifest exceeds the 16 MiB native-preview limit"));
+    }
+    let source = fs::read_to_string(&manifest_path)
+        .map_err(|error| failed(format!("Could not read HyperFrames binding manifest: {error}")))?;
+    let manifest: Value = serde_json::from_str(&source)
+        .map_err(|error| failed(format!("Invalid HyperFrames binding manifest: {error}")))?;
+    if manifest.get("schemaVersion").and_then(Value::as_u64) != Some(1)
+        || manifest.get("engine").and_then(Value::as_str) != Some("HyperFrames")
+    {
+        return Err(refused("Unsupported HyperFrames binding manifest schema"));
+    }
+    let bindings = manifest.get("bindings").and_then(Value::as_array)
+        .ok_or_else(|| failed("HyperFrames binding manifest has no bindings array"))?;
+    if bindings.is_empty() || bindings.len() > 64 {
+        return Err(refused("Native HyperFrames preview requires 1–64 composition bindings per workspace"));
+    }
+    let timeline_id = timeline.get("id").and_then(Value::as_str)
+        .ok_or_else(|| failed("The active Scene Builder timeline has no stable ID"))?;
+    let mut seen = std::collections::HashSet::new();
+    let mut end = 0.0_f64;
+    for (index, binding) in bindings.iter().enumerate() {
+        let composition_id = binding.get("compositionId").and_then(Value::as_str)
+            .ok_or_else(|| invalid(format!("bindings[{index}] is missing compositionId")))?;
+        if !safe_slug(composition_id) || composition_id == "root" || !seen.insert(composition_id) {
+            return Err(invalid(format!("bindings[{index}] has an invalid or duplicate compositionId")));
+        }
+        if binding.get("timelineId").and_then(Value::as_str) != Some(timeline_id) {
+            return Err(refused(format!("HyperFrames composition {composition_id} belongs to a different native timeline")));
+        }
+        let source = binding.get("source").and_then(Value::as_str)
+            .filter(|source| !source.is_empty() && !source.contains('\\'))
+            .ok_or_else(|| invalid(format!("HyperFrames composition {composition_id} has an invalid source path")))?;
+        let source_path = Path::new(source);
+        if source_path.is_absolute() || source_path.components().any(|part| {
+            matches!(part, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_))
+        }) {
+            return Err(refused(format!("HyperFrames composition {composition_id} source escapes its workspace")));
+        }
+        checked_workspace_file(source, workspace)?;
+        let number = |key: &str, fallback: f64, min: f64, max: f64| -> Result<f64, ApiError> {
+            let value = match binding.get(key) {
+                None => fallback,
+                Some(value) => value.as_f64()
+                    .ok_or_else(|| invalid(format!("HyperFrames composition {composition_id} has a nonnumeric {key}")))?,
+            };
+            if !value.is_finite() || !(min..=max).contains(&value) {
+                return Err(invalid(format!("HyperFrames composition {composition_id} has an invalid {key}")));
+            }
+            Ok(value)
+        };
+        let timeline_start = number("timelineStart", 0.0, 0.0, 86400.0)?;
+        let duration = number("timelineDuration", 0.0, 0.000001, 86400.0)?;
+        let composition_duration = number("compositionDuration", 0.0, 0.000001, 86400.0)?;
+        let source_offset = number("sourceOffset", 0.0, 0.0, 86400.0)?;
+        let speed = number("speed", 1.0, 0.1, 4.0)?;
+        if source_offset + duration * speed > composition_duration + 1e-6 {
+            return Err(invalid(format!("HyperFrames composition {composition_id} exceeds its source duration")));
+        }
+        let binding_end = timeline_start + duration;
+        if !binding_end.is_finite() || binding_end > 86400.0 {
+            return Err(invalid(format!("HyperFrames composition {composition_id} exceeds native timeline bounds")));
+        }
+        if !binding.get("trackIndex").and_then(Value::as_u64).is_some_and(|value| value <= 1024) {
+            return Err(invalid(format!("HyperFrames composition {composition_id} has an invalid trackIndex")));
+        }
+        if binding.get("alpha").and_then(Value::as_bool) != Some(true) {
+            return Err(invalid(format!("HyperFrames composition {composition_id} requires straight-alpha output")));
+        }
+        let blend = binding.get("blend").and_then(Value::as_str).unwrap_or("normal");
+        if !matches!(blend, "normal" | "multiply" | "screen" | "add" | "lighten" | "darken") {
+            return Err(invalid(format!("HyperFrames composition {composition_id} has an unsupported blend mode")));
+        }
+        for (key, fallback, min, max) in [
+            ("opacity", 1.0, 0.0, 1.0),
+            ("scale", 1.0, 0.01, 10.0),
+            ("stretchX", 1.0, 0.01, 10.0),
+            ("stretchY", 1.0, 0.01, 10.0),
+            ("offsetX", 0.0, -2.0, 2.0),
+            ("offsetY", 0.0, -2.0, 2.0),
+            ("rotation", 0.0, -360.0, 360.0),
+        ] {
+            let _ = number(key, fallback, min, max)?;
+        }
+        if binding.get("flipH").is_some_and(|value| !value.is_boolean())
+            || binding.get("flipV").is_some_and(|value| !value.is_boolean())
+        {
+            return Err(invalid(format!("HyperFrames composition {composition_id} has invalid flip flags")));
+        }
+        let tracks = timeline.get("tracks").and_then(Value::as_array)
+            .ok_or_else(|| failed("The active timeline has no readable tracks"))?;
+        let clips = timeline.get("clips").and_then(Value::as_array)
+            .ok_or_else(|| failed("The active timeline has no readable clips"))?;
+        let has_visual_clip = |track_id: &str| clips.iter().any(|clip| {
+            clip.get("trackId").and_then(Value::as_str) == Some(track_id)
+                && matches!(clip.get("kind").and_then(Value::as_str), Some("video" | "image"))
+        });
+        let is_locked = |track: &Value| {
+            // Track::extra is flattened by serde in the project snapshot.
+            track.get("locked").and_then(Value::as_bool) == Some(true)
+        };
+        match binding.get("targetTrackId") {
+            None | Some(Value::Null) => {
+                let topmost = tracks.iter().rev().find(|track| {
+                    track.get("visible").and_then(Value::as_bool).unwrap_or(true)
+                        && track.get("id").and_then(Value::as_str).is_some_and(|track_id| has_visual_clip(track_id))
+                }).ok_or_else(|| invalid("HyperFrames native preview requires a visible native video/image track"))?;
+                if is_locked(topmost) {
+                    return Err(refused("The topmost visible native video/image track is locked; specify another visible, unlocked trackId"));
+                }
+            }
+            Some(Value::String(track_id)) if !track_id.is_empty() => {
+                let track = tracks.iter().find(|track| track.get("id").and_then(Value::as_str) == Some(track_id.as_str()))
+                    .ok_or_else(|| invalid(format!("HyperFrames composition {composition_id} targets an unknown track")))?;
+                if !track.get("visible").and_then(Value::as_bool).unwrap_or(true) || is_locked(track)
+                    || !has_visual_clip(track_id)
+                {
+                    return Err(refused(format!("HyperFrames composition {composition_id} target must be a visible, unlocked video/image track")));
+                }
+            }
+            _ => return Err(invalid(format!("HyperFrames composition {composition_id} has an invalid targetTrackId"))),
+        }
+        end = end.max(binding_end);
+    }
+    if end < 0.25 { Ok(0.25) } else { Ok(end) }
+}
+
+fn native_source_clip_id(project: &Value, workspace: &str) -> Option<String> {
+    let timeline = active_timeline(project).ok()?;
+    timeline.get("clips")?.as_array()?.iter().find(|clip| {
+        // Clip::extra is flattened by serde in the project snapshot.
+        clip.get("kind").and_then(Value::as_str) == Some("layer")
+            && clip.get("hyperframesWorkspace").and_then(Value::as_str) == Some(workspace)
+    }).and_then(|clip| clip.get("id").and_then(Value::as_str)).map(str::to_owned)
+}
+
+fn attach_native_source(
+    path: &str,
+    workspace: &Path,
+    view: &Value,
+    backend: &mut dyn Backend,
+) -> Result<Value, ApiError> {
+    let project = project_object(view)?;
+    let timeline = active_timeline(project)?;
+    let duration = native_source_duration(workspace, timeline)?;
+    let workspace_text = workspace.to_str()
+        .ok_or_else(|| invalid("HyperFrames workspace path is not valid Unicode"))?;
+    let expected_revision = production::revision(project);
+    let existing_id = native_source_clip_id(project, workspace_text);
+    let reply = backend.call(Request::HyperFramesAddSource {
+        path: path.to_owned(),
+        workspace: workspace_text.to_owned(),
+        expected_revision,
+        start: 0.0,
+        duration,
+        source_start: 0.0,
+        speed: 1.0,
+    })?;
+    let result_project = reply.get("project")
+        .ok_or_else(|| failed("Native HyperFrames attachment returned no project snapshot"))?;
+    let source_clip_id = native_source_clip_id(result_project, workspace_text)
+        .ok_or_else(|| failed("Native HyperFrames attachment returned no matching source clip"))?;
+    let source_track_id = active_timeline(result_project)?
+        .get("clips").and_then(Value::as_array)
+        .and_then(|clips| clips.iter().find(|clip| {
+            clip.get("id").and_then(Value::as_str) == Some(source_clip_id.as_str())
+        }))
+        .and_then(|clip| clip.get("trackId")).and_then(Value::as_str)
+        .ok_or_else(|| failed("Native HyperFrames attachment returned no source track"))?;
+    Ok(json!({
+        "attached":true,
+        "sourceClipId":source_clip_id,
+        "sourceTrackId":source_track_id,
+        "reused":existing_id.is_some(),
+        "workspace":workspace_text,
+        "start":0.0,
+        "duration":duration,
+        "projectRevision":production::revision(result_project)
+    }))
+}
+
+fn add_source(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
+    let path = string_arg(&args, "path")?;
+    let view = project_view(backend, path)?;
+    let root = canonical_project(path)?;
+    let workspace = workspace_path(&root)?;
+    if !workspace.is_dir() {
+        return Err(refused("HyperFrames workspace is unavailable; run hyperframes_project first"));
+    }
+    checked_workspace_file("index.html", &workspace)?;
+    attach_native_source(path, &workspace, &view, backend)
+}
+
 fn compose(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     let path = string_arg(&args, "path")?;
     let composition_id = string_arg(&args, "compositionId")?;
@@ -1848,6 +2079,23 @@ fn compose(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
         &workspace, timeline, composition_id, &relative, track_index,
         duration, start, args.get("timelineBinding")
     )?;
+    let native_attachment = if backend.describe().get("mode").and_then(Value::as_str) == Some("live") {
+        match attach_native_source(path, &workspace, &view, backend) {
+            Ok(result) => result,
+            Err(error) => json!({
+                "attached":false,
+                "error":error.message,
+                "retryTool":"hyperframes_add_source"
+            })
+        }
+    } else {
+        json!({
+            "attached":false,
+            "requiresMode":"live",
+            "retryTool":"hyperframes_add_source",
+            "message":"Switch to Live MCP and call hyperframes_add_source to attach this editable workspace to the native monitor."
+        })
+    };
     Ok(json!({
         "ok":true,
         "compositionId":composition_id,
@@ -1858,6 +2106,7 @@ fn compose(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
         "trackIndex":track_index,
         "timelineBinding":binding,
         "bindingManifest":"scene-builder-bindings.json",
+        "nativeAttachment":native_attachment,
         "resolution":{"width":width,"height":height},
         "workspace":workspace.to_string_lossy()
     }))
@@ -3924,5 +4173,98 @@ mod tests {
         assert!(validate_render_options(&hdr,&json!({"format":"mov","encoder":"software"})).is_err());
         assert!(validate_render_options(&hdr,&json!({"format":"mp4"})).is_ok());
     }
+
+    #[test]
+    fn native_source_span_covers_every_bound_composition() {
+        let temp = tempdir().unwrap();
+        let workspace = temp.path().join(WORKSPACE_NAME);
+        fs::create_dir_all(workspace.join("compositions")).unwrap();
+        fs::write(workspace.join("index.html"), "<html></html>").unwrap();
+        fs::write(workspace.join("compositions/first.html"), "<template></template>").unwrap();
+        fs::write(workspace.join("compositions/second.html"), "<template></template>").unwrap();
+        let manifest = json!({
+            "schemaVersion":1,"engine":"HyperFrames","bindings":[
+                {"compositionId":"first","source":"compositions/first.html","timelineId":"main",
+                 "timelineStart":2.0,"timelineDuration":4.0,"compositionDuration":4.0,
+                 "sourceOffset":0.0,"speed":1.0,"trackIndex":0},
+                {"compositionId":"second","source":"compositions/second.html","timelineId":"main",
+                 "timelineStart":12.0,"timelineDuration":3.0,"compositionDuration":3.0,
+                 "sourceOffset":0.0,"speed":1.0,"trackIndex":0}
+            ]
+        });
+        fs::write(workspace.join("scene-builder-bindings.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let timeline = json!({
+            "id":"main",
+            "tracks":[{"id":"V1","visible":true,"extra":{}}],
+            "clips":[{"id":"footage","trackId":"V1","kind":"video"}]
+        });
+        assert_eq!(native_source_duration(&workspace, &timeline).unwrap(), 15.0);
+    }
+
+    #[test]
+    fn native_source_span_rejects_foreign_timelines_and_escaping_sources() {
+        let temp = tempdir().unwrap();
+        let workspace = temp.path().join(WORKSPACE_NAME);
+        fs::create_dir_all(workspace.join("compositions")).unwrap();
+        fs::write(workspace.join("index.html"), "<html></html>").unwrap();
+        fs::write(workspace.join("compositions/scene.html"), "<template></template>").unwrap();
+        let base = json!({
+            "schemaVersion":1,"engine":"HyperFrames","bindings":[{
+                "compositionId":"scene","source":"compositions/scene.html","timelineId":"main",
+                "timelineStart":0.0,"timelineDuration":2.0,"compositionDuration":2.0,
+                "sourceOffset":0.0,"speed":1.0,"trackIndex":0
+            }]
+        });
+        fs::write(workspace.join("scene-builder-bindings.json"), serde_json::to_vec(&base).unwrap()).unwrap();
+        let timeline = json!({
+            "id":"main",
+            "tracks":[{"id":"V1","visible":true,"extra":{}}],
+            "clips":[{"id":"footage","trackId":"V1","kind":"video"}]
+        });
+        let mut other_timeline = timeline.clone();
+        other_timeline["id"] = json!("other");
+        assert!(native_source_duration(&workspace, &other_timeline).is_err());
+        let mut invalid_target = base.clone();
+        invalid_target["bindings"][0]["targetTrackId"] = json!("missing");
+        fs::write(workspace.join("scene-builder-bindings.json"), serde_json::to_vec(&invalid_target).unwrap()).unwrap();
+        assert!(native_source_duration(&workspace, &timeline).is_err());
+        let mut escaping = base;
+        escaping["bindings"][0]["source"] = json!("../outside.html");
+        fs::write(workspace.join("scene-builder-bindings.json"), serde_json::to_vec(&escaping).unwrap()).unwrap();
+        assert!(native_source_duration(&workspace, &timeline).is_err());
+    }
+
+    #[test]
+    fn native_source_attachment_is_registered_as_a_path_only_live_action() {
+        assert!(is_action("hyperframes_add_source"));
+        let contract = schema("hyperframes_add_source");
+        let args = json!({"path":"C:/SceneBuilderProject"});
+        assert!(crate::schema::check(&contract, &args, &contract, "hyperframes_add_source").is_ok());
+        assert!(crate::schema::check(
+            &contract, &json!({"path":"C:/SceneBuilderProject","start":0}),
+            &contract, "hyperframes_add_source"
+        ).is_err());
+    }
+
+
+    #[test]
+    fn native_source_clip_lookup_detects_an_existing_workspace_anchor() {
+        let project = json!({
+            "activeTimelineId":"main",
+            "timelines":[{
+                "id":"main",
+                "clips":[{
+                    "id":"c-native-hf",
+                    "kind":"layer",
+                    "hyperframesWorkspace":"C:/Projects/Cut/HyperFrames"
+                }]
+            }]
+        });
+        assert_eq!(
+            native_source_clip_id(&project, "C:/Projects/Cut/HyperFrames").as_deref(),
+            Some("c-native-hf")
+        );
+    }
+
 
 }

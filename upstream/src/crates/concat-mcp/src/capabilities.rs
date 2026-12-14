@@ -170,6 +170,13 @@ fn policy(name: &str) -> Option<Policy> {
             "not_applicable",
             "not_applicable"
         ),
+        "hyperframes_add_source" => policy!(
+            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            "Attaches or reuses the validated project-local HyperFrames workspace as a native source for the integrated Scene Builder monitor. The GUI host enforces edit permission, project identity, workspace containment and current revision.",
+            "native_monitor_preview_from_editable_html_without_intermediate_video",
+            "attachment_only_final_export_not_verified",
+            "not_applicable_attachment_does_not_verify_gpu"
+        ),
         "hyperframes_media_probe" | "hyperframes_media_filmstrip" => policy!(
             LIVE_ONLY, NO_BATCH, NO_TARGETS,
             "Read-only metadata or sampled-frame inspection of a completed HyperFrames render owned by this MCP session; the GUI host revalidates the project-local path and job filename.",
@@ -1150,6 +1157,9 @@ impl Entry {
             }
             "hyperframes_prepare_sources" | "hyperframes_render" => (
                 "project_content", "hyperframes_context.revision",
+            ),
+            "hyperframes_add_source" => (
+                "project_content", "fresh project_get snapshot; GUI host rechecks before attachment",
             ),
             _ if status("expectedRevision") != "not_present" => {
                 ("project_content", "project_summary.revision")
@@ -2342,4 +2352,15 @@ mod tests {
         assert_eq!(batch_target_refusal("clip_group", "any"), None);
         assert!(batch_target_refusal("adjustment_layer_add", "image").is_some());
     }
+    #[test]
+    fn hyperframes_native_source_attachment_is_live_only() {
+        let entry = registry().entry("hyperframes_add_source").unwrap();
+        assert!(entry.supported_directly("live"));
+        assert!(!entry.supported_directly("headless"));
+        assert!(!entry.supported_directly("window"));
+        assert!(mode_refusal("hyperframes_add_source", "headless").is_some());
+        assert!(mode_refusal("hyperframes_add_source", "window").is_some());
+    }
+
+
 }
