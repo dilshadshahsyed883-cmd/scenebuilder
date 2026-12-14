@@ -1277,6 +1277,61 @@ fn terminate_owned_process_tree(child: &mut Child, label: &str) -> Result<(), Ap
     }
 }
 
+/// Stop only browser processes launched with this capture's unique user-data
+/// directory. The Node helper may exit before Chrome's descendants; taskkill
+/// on an already-exited helper PID cannot reach those orphaned processes.
+#[cfg(windows)]
+fn stop_profile_processes(profile_dir: &Path) -> Result<(), ApiError> {
+    use std::os::windows::process::CommandExt;
+    let profile = profile_dir.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$profile = '{profile}'; Get-CimInstance Win32_Process | Where-Object {{ $_.Name -match '^(chrome|msedge|brave)\\.exe$' -and $_.CommandLine -and $_.CommandLine.IndexOf('--user-data-dir=' + $profile, [StringComparison]::OrdinalIgnoreCase) -ge 0 }} | ForEach-Object {{ $_.ProcessId }}"
+    );
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .creation_flags(0x0800_0000).output()
+        .map_err(|e| failed(format!("Could not inspect HyperFrames isolated browser processes: {e}")))?;
+    if !output.status.success() {
+        return Err(failed(format!(
+            "Could not inspect HyperFrames isolated browser processes: {}",
+            tail(&String::from_utf8_lossy(&output.stderr), 800)
+        )));
+    }
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let Ok(pid) = line.trim().parse::<u32>() else { continue; };
+        Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .creation_flags(0x0800_0000).status()
+            .map_err(|e| failed(format!("Could not stop isolated HyperFrames browser process {pid}: {e}")))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn stop_profile_processes(_profile_dir: &Path) -> Result<(), ApiError> { Ok(()) }
+
+fn release_capture_directory(helper_dir: &Path) -> Result<(), ApiError> {
+    let profile_dir = helper_dir.join("profile");
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut last_error = None;
+    loop {
+        stop_profile_processes(&profile_dir)?;
+        match fs::remove_dir_all(helper_dir) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => last_error = Some(error),
+        }
+        if Instant::now() >= deadline { break; }
+        thread::sleep(Duration::from_millis(150));
+    }
+    Err(failed(format!(
+        "HyperFrames browser processes were stopped, but its isolated profile could not be released at {} after bounded retries: {}",
+        helper_dir.display(), last_error.map(|error| error.to_string()).unwrap_or_else(|| "unknown filesystem error".into())
+    )))
+}
+
 fn stop_capture(root: &Path) -> Result<(), ApiError> {
     let key=root.to_string_lossy().into_owned();
     let session=captures().lock().map_err(|_|failed("HyperFrames capture registry unavailable"))?.get(&key).cloned();
@@ -1302,16 +1357,13 @@ fn stop_capture(root: &Path) -> Result<(), ApiError> {
         (capture.helper_dir.clone(),capture.reader.take())
     };
     if let Some(reader)=reader { reader.join().map_err(|_|failed("HyperFrames browser capture output reader did not finish"))?; }
-    match fs::remove_dir_all(&helper_dir) {
-        Ok(())=>{},
-        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
-        Err(e)=>return Err(failed(format!("HyperFrames browser exited, but its isolated profile could not be released at {}: {e}",helper_dir.display()))),
-    }
+    // Always inspect the unique profile, even if the Node parent has already
+    // exited. Chrome descendants carry the same --user-data-dir argument.
+    release_capture_directory(&helper_dir)?;
     let mut registry=captures().lock().map_err(|_|failed("HyperFrames capture registry unavailable after shutdown"))?;
     if registry.get(&key).is_some_and(|current|Arc::ptr_eq(current,&session)){registry.remove(&key);}
     Ok(())
 }
-
 
 fn capture_running(root: &Path) -> bool {
     let key = root.to_string_lossy().into_owned();
