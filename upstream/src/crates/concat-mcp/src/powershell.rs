@@ -544,17 +544,3 @@ pub fn shutdown()->Result<(),ApiError>{
     if errors.is_empty(){Ok(())}else{Err(failed(format!("PowerShell shutdown cleanup incomplete: {}",errors.join("; "))))}
 }
 
-}
-
-/// Reap all processes owned by this MCP session when its transport closes.
-pub fn shutdown() {
-    let active = match jobs().lock() {
-        Ok(registry) => registry.values().cloned().collect::<Vec<_>>(),
-        Err(_) => return,
-    };
-    for job in active {
-        let running = job.state.lock().map(|state| state.phase == "running").unwrap_or(false);
-        if running { let _ = stop_job(&job, false); }
-        join_readers(&job);
-    }
-}

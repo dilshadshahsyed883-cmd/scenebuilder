@@ -3494,6 +3494,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         });
     });
     let result = app.run();
+    if let Err(error) = concat_mcp::shutdown() {
+        log::error!("close: MCP-owned process cleanup incomplete: {error}");
+    }
     drop(tunnel_watch);
     // leave() intentionally skips destructors, so stop our own child now.
     shell.studio.borrow_mut().host.chatgpt_tunnel.stop();

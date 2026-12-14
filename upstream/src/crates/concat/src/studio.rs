@@ -3155,6 +3155,12 @@ impl Studio {
                 } else if let Err(error) = self.host.playback.clear_project() {
                     log::warn!("project deletion blocked: {error}");
                     self.notify(&error, true);
+                } else if let Err(error) = concat_mcp::prepare_project_delete(&path) {
+                    log::warn!("project deletion blocked by active MCP work: {error}");
+                    self.notify(&error, true);
+                } else if let Err(error) = concat_mcp::project_closed(&path) {
+                    log::warn!("project deletion blocked by process cleanup: {error}");
+                    self.notify(&error, true);
                 } else {
                     match concat_host::project_delete::recycle(
                         &self.host.dirs.config, &path, &name, None,
@@ -11806,11 +11812,18 @@ impl Studio {
         // The launch screen's card for this project is read again: the
         // edit just made may have moved its first frame and its length.
         // The old poster stays up until the new one replaces it.
-        if let Some(session) = self.session.as_ref() {
-            self.lengths.remove(session.path());
-            // Background MCP PowerShell jobs are tied to this exact project.
-            // Stop them only after the save succeeded and the close is certain.
-            concat_mcp::project_closed(session.path());
+        let released_path = self.session.as_ref().map(|session| session.path().to_owned());
+        if let Some(path) = released_path {
+            self.lengths.remove(&path);
+            // Stop this project's browser, server, render and PowerShell workers
+            // after the save succeeds; failures stay visible and block deletion.
+            if let Err(error) = concat_mcp::project_closed(&path) {
+                let message = format!(
+                    "Project closed, but some owned processes could not be stopped: {error}. Project deletion will remain blocked until cleanup succeeds."
+                );
+                log::warn!("{message}");
+                self.notify(&message, true);
+            }
         }
         if let Some(session) = self.session.as_ref() {
             self.host.open_projects.release(session.path());

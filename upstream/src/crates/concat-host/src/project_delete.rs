@@ -327,7 +327,7 @@ pub fn recycle(
     drop(guard);
     #[cfg(not(windows))]
     let _guard = guard;
-    recycle_directory(&target.path)?;
+    recycle_directory_with_retry(&target.path)?;
     match fs::symlink_metadata(&target.path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!(
@@ -338,6 +338,32 @@ pub fn recycle(
     projects::forget(config, selected_path).map_err(|e| format!(
         "Project moved to Recycle Bin, but Recent metadata could not be updated: {e}"
     ))
+}
+
+fn is_transient_recycle_conflict(error:&str)->bool{
+    let lower=error.to_ascii_lowercase();
+    ["0x80270028","0x80070020","0x80070021","sharing violation","lock violation"]
+        .iter().any(|marker|lower.contains(marker))
+}
+
+fn recycle_directory_with_retry(path:&Path)->Result<(),String>{
+    const BACKOFF_MS:[u64;4]=[100,250,500,1000];
+    for attempt in 0..=BACKOFF_MS.len(){
+        match recycle_directory(path){
+            Ok(())=>return Ok(()),
+            Err(error) if is_transient_recycle_conflict(&error)&&attempt<BACKOFF_MS.len()=>{
+                std::thread::sleep(std::time::Duration::from_millis(BACKOFF_MS[attempt]));
+            }
+            Err(error) if is_transient_recycle_conflict(&error)=>{
+                return Err(format!(
+                    "{error}. Windows still reports a sharing/lock conflict after {} bounded attempts; close the application or preview using the folder and retry. The Recent entry was preserved.",
+                    BACKOFF_MS.len()+1
+                ));
+            }
+            Err(error)=>return Err(error),
+        }
+    }
+    unreachable!("bounded recycle retry always returns")
 }
 
 #[cfg(windows)]
@@ -430,9 +456,11 @@ mod native_recycle {
         // come from an open file handle or an ACL; do not bypass the project
         // lock or retry as a permanent delete.
         let error = |stage: &'static str| move |e: windows::core::Error| {
-            let detail = if e.code().0 as u32 == 0x8027_0021 {
-                " (source access denied; check open handles and folder permissions)"
-            } else { "" };
+            let detail = match e.code().0 as u32 {
+                0x8027_0028 => " (Windows sharing violation; another process may still hold a project handle)",
+                0x8027_0021 => " (source access denied; check open handles and folder permissions)",
+                _ => "",
+            };
             format!("Native Windows Recycle Bin failed during {stage}: {e}{detail}")
         };
         unsafe {
@@ -601,4 +629,13 @@ mod tests {
         assert!(projects::recents(&config).is_empty());
         assert_eq!(fs::read(outside).unwrap(), b"untouched");
     }
+    #[test]
+    fn retries_only_transient_windows_sharing_or_lock_conflicts() {
+        assert!(is_transient_recycle_conflict("Native Windows Recycle Bin failed: 0x80270028"));
+        assert!(is_transient_recycle_conflict("Windows error 32: sharing violation"));
+        assert!(is_transient_recycle_conflict("Windows error 33: lock violation"));
+        assert!(!is_transient_recycle_conflict("0x80070005 access denied"));
+        assert!(!is_transient_recycle_conflict("project manifest changed"));
+    }
+
 }

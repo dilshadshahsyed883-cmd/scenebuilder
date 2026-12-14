@@ -142,5 +142,21 @@ class HomeProjectManagement(unittest.TestCase):
         self.assertIn("if root.on-start && !root.c-builder-home: StartScreen", app)
 
 
+    def test_project_process_cleanup_precedes_recycle(self):
+        delete = STUDIO.split("Some(Confirm::DeleteRecent", 1)[1].split("None =>", 1)[0]
+        preflight = delete.index("concat_mcp::prepare_project_delete(&path)")
+        cleanup = delete.index("concat_mcp::project_closed(&path)")
+        recycle = delete.index("concat_host::project_delete::recycle(")
+        self.assertLess(preflight, cleanup)
+        self.assertLess(cleanup, recycle)
+        release = STUDIO.split("fn release_project(&mut self)", 1)[1].split("fn request_posters", 1)[0]
+        self.assertIn("concat_mcp::project_closed(&path)", release)
+        capture = (ROOT / "concat-mcp/src/hyperframes_render_jobs.rs").read_text(encoding="utf-8")
+        powershell = (ROOT / "concat-mcp/src/powershell.rs").read_text(encoding="utf-8")
+        self.assertIn("terminate_owned_process_tree", capture)
+        self.assertIn("stop_preview_server", capture)
+        self.assertIn("taskkill", powershell)
+
+
 if __name__ == "__main__":
     unittest.main()
