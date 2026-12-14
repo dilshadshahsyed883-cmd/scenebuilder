@@ -1651,6 +1651,31 @@ fn add_item(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     } else {
         note = "Registry component installed. It is a reusable source snippet; include its installed file in a composition with hyperframes_compose.";
     }
+    let native_attachment = if mounted {
+        if backend.describe().get("mode").and_then(Value::as_str) == Some("live") {
+            match attach_native_source(path, &workspace, &view, backend) {
+                Ok(result) => result,
+                Err(error) => json!({
+                    "attached":false,
+                    "error":error.message,
+                    "retryTool":"hyperframes_add_source"
+                })
+            }
+        } else {
+            json!({
+                "attached":false,
+                "requiresMode":"live",
+                "retryTool":"hyperframes_add_source",
+                "message":"Switch to Live MCP and call hyperframes_add_source to attach this editable block to the native monitor."
+            })
+        }
+    } else {
+        Value::Null
+    };
+    let project_revision = native_attachment.get("projectRevision")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| production::revision(project));
     let installed_files = relative_installed_files(&payload,&workspace);
     Ok(json!({
         "ok":true,
@@ -1663,7 +1688,8 @@ fn add_item(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
         "installedFiles":installed_files,
         "install":payload,
         "stderr":tail(&add_output.stderr,1200),
-        "projectRevision":production::revision(project),
+        "projectRevision":project_revision,
+        "nativeAttachment":native_attachment,
         "note":note
     }))
 }
@@ -1888,6 +1914,40 @@ fn native_source_duration(workspace: &Path, timeline: &Value) -> Result<f64, Api
             || binding.get("flipV").is_some_and(|value| !value.is_boolean())
         {
             return Err(invalid(format!("HyperFrames composition {composition_id} has invalid flip flags")));
+        }
+        let tracks = timeline.get("tracks").and_then(Value::as_array)
+            .ok_or_else(|| failed("The active timeline has no readable tracks"))?;
+        let clips = timeline.get("clips").and_then(Value::as_array)
+            .ok_or_else(|| failed("The active timeline has no readable clips"))?;
+        let has_visual_clip = |track_id: &str| clips.iter().any(|clip| {
+            clip.get("trackId").and_then(Value::as_str) == Some(track_id)
+                && matches!(clip.get("kind").and_then(Value::as_str), Some("video" | "image"))
+        });
+        let is_locked = |track: &Value| {
+            track.get("extra").and_then(Value::as_object)
+                .and_then(|extra| extra.get("locked"))
+                .and_then(Value::as_bool) == Some(true)
+        };
+        match binding.get("targetTrackId") {
+            None | Some(Value::Null) => {
+                let topmost = tracks.iter().rev().find(|track| {
+                    track.get("visible").and_then(Value::as_bool).unwrap_or(true)
+                        && track.get("id").and_then(Value::as_str).is_some_and(has_visual_clip)
+                }).ok_or_else(|| invalid("HyperFrames native preview requires a visible native video/image track"))?;
+                if is_locked(topmost) {
+                    return Err(refused("The topmost visible native video/image track is locked; specify another visible, unlocked trackId"));
+                }
+            }
+            Some(Value::String(track_id)) if !track_id.is_empty() => {
+                let track = tracks.iter().find(|track| track.get("id").and_then(Value::as_str) == Some(track_id))
+                    .ok_or_else(|| invalid(format!("HyperFrames composition {composition_id} targets an unknown track")))?;
+                if !track.get("visible").and_then(Value::as_bool).unwrap_or(true) || is_locked(track)
+                    || !has_visual_clip(track_id)
+                {
+                    return Err(refused(format!("HyperFrames composition {composition_id} target must be a visible, unlocked video/image track")));
+                }
+            }
+            _ => return Err(invalid(format!("HyperFrames composition {composition_id} has an invalid targetTrackId"))),
         }
         end = end.max(binding_end);
     }
@@ -4109,7 +4169,12 @@ mod tests {
             ]
         });
         fs::write(workspace.join("scene-builder-bindings.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
-        assert_eq!(native_source_duration(&workspace, &json!({"id":"main"})).unwrap(), 15.0);
+        let timeline = json!({
+            "id":"main",
+            "tracks":[{"id":"V1","visible":true,"extra":{}}],
+            "clips":[{"id":"footage","trackId":"V1","kind":"video"}]
+        });
+        assert_eq!(native_source_duration(&workspace, &timeline).unwrap(), 15.0);
     }
 
     #[test]
@@ -4127,11 +4192,16 @@ mod tests {
             }]
         });
         fs::write(workspace.join("scene-builder-bindings.json"), serde_json::to_vec(&base).unwrap()).unwrap();
-        assert!(native_source_duration(&workspace, &json!({"id":"other"})).is_err());
+        let timeline = json!({
+            "id":"main",
+            "tracks":[{"id":"V1","visible":true,"extra":{}}],
+            "clips":[{"id":"footage","trackId":"V1","kind":"video"}]
+        });
+        assert!(native_source_duration(&workspace, &json!({"id":"other","tracks":timeline["tracks"],"clips":timeline["clips"]})).is_err());
         let mut escaping = base;
         escaping["bindings"][0]["source"] = json!("../outside.html");
         fs::write(workspace.join("scene-builder-bindings.json"), serde_json::to_vec(&escaping).unwrap()).unwrap();
-        assert!(native_source_duration(&workspace, &json!({"id":"main"})).is_err());
+        assert!(native_source_duration(&workspace, &timeline).is_err());
     }
 
     #[test]
