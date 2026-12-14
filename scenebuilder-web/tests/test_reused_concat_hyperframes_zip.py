@@ -20,19 +20,23 @@ class HyperFramesBundleTests(unittest.TestCase):
         return hashlib.sha256(data).hexdigest()
 
     def write_bundle(self, *, hyperframes=True, bad_digest=False, extra_member=False,
-                     unsafe_path=False, bad_link=False, project_has_layer=True):
+                     unsafe_path=False, bad_link=False, project_has_layer=True,
+                     layer_reference_format="extra"):
         index_html = b"<!doctype html><html><body>HyperFrames</body></html>"
         media_bytes = b"linked project media"
         media_member = "media/" + ("a" * 32) + ".mp4"
         project = {"media": [], "activeTimelineId": "timeline-1", "timelines": []}
         if project_has_layer:
+            layer = {"id": "layer-1", "kind": "layer"}
+            if layer_reference_format in {"top_level", "both", "conflict"}:
+                layer["hyperframesWorkspace"] = (
+                    "OtherWorkspace" if layer_reference_format == "conflict" else "HyperFrames"
+                )
+            if layer_reference_format in {"extra", "both", "conflict"}:
+                layer["extra"] = {"hyperframesWorkspace": "HyperFrames"}
             project["timelines"] = [{
                 "id": "timeline-1",
-                "clips": [{
-                    "id": "layer-1",
-                    "kind": "layer",
-                    "extra": {"hyperframesWorkspace": "HyperFrames"},
-                }],
+                "clips": [layer],
             }]
         control = {"version": 1, "project_file": "concat.json", "references": []}
         archive_files = {}
@@ -85,6 +89,19 @@ class HyperFramesBundleTests(unittest.TestCase):
     def test_hyperframes_source_and_linked_media_are_accepted(self):
         expected = self.write_bundle()
         self.assertEqual(bundle_manifest(self.path), expected)
+
+    def test_top_level_native_layer_workspace_reference_is_accepted(self):
+        expected = self.write_bundle(layer_reference_format="top_level")
+        self.assertEqual(bundle_manifest(self.path), expected)
+
+    def test_matching_top_level_and_extra_workspace_references_are_accepted(self):
+        expected = self.write_bundle(layer_reference_format="both")
+        self.assertEqual(bundle_manifest(self.path), expected)
+
+    def test_conflicting_top_level_and_extra_workspace_references_are_rejected(self):
+        self.write_bundle(layer_reference_format="conflict")
+        with self.assertRaisesRegex(JobError, "conflicting workspace references"):
+            bundle_manifest(self.path)
 
     def test_hyperframes_source_checksum_is_verified(self):
         self.write_bundle(bad_digest=True)
