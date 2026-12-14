@@ -482,7 +482,7 @@ fn inspect_existing_preview(
                 return Ok(None);
             }
             match preview_reported_workspace_matches(&cli, root, workspace) {
-                Some(false) => return Err(refused("The existing HyperFrames preview belongs to a different project workspace")),
+                Some(false) => return Ok(None),
                 None if require_project_identity => return Ok(None),
                 _ => {}
             }
@@ -498,7 +498,7 @@ fn inspect_existing_preview(
         return Ok(None);
     }
     match preview_reported_workspace_matches(&cli, root, workspace) {
-        Some(false) => Err(refused("The existing HyperFrames preview belongs to a different project workspace")),
+        Some(false) => Ok(None),
         None if require_project_identity => Ok(None),
         _ => preview_server_details(&cli, fallback_port).map(Some),
     }
