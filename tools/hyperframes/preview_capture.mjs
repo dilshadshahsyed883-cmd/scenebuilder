@@ -43,22 +43,37 @@ const writeFrame = async (metadata, png) => {
 };
 
 const closePages = async () => {
-  for (const page of pages.values()) await page.close().catch(() => {});
+  await Promise.all([...pages.values()].map(page => page.close().catch(() => {})));
   pages.clear();
 };
 const reloadPages = async () => {
-  for (const [compositionId, page] of pages) {
-    await page.reload({ waitUntil: "domcontentloaded", timeout: 45000 });
-    await waitForComposition(page);
-    const renderer = await pageRenderer(page);
-    requireHardwareRenderer(renderer.renderer, renderer.vendor, "Reloaded desktop composition");
-    page.__sceneBuilderGpu = renderer;
-  }
+  // Drop only cached tabs. The browser/profile stays alive; the next request
+  // recreates pages from the latest project revision without slow reload races.
+  await closePages();
 };
-const waitForComposition = async page => page.waitForFunction(() => {
-  const frame = document.getElementById("scene-builder-hyperframes-frame");
-  return !!(frame && frame.contentWindow && frame.contentDocument && frame.contentDocument.readyState === "complete");
-}, { timeout: 45000 });
+const discardPage = async (compositionId, page) => {
+  if (pages.get(compositionId) === page) pages.delete(compositionId);
+  await page.close().catch(() => {});
+};
+const waitForComposition = async page => {
+  const state = await page.waitForFunction(() => {
+    const frame = document.getElementById("scene-builder-hyperframes-frame");
+    const documentInComposition = frame && frame.contentDocument;
+    if (!frame || !documentInComposition || documentInComposition.readyState !== "complete") return false;
+    if ((documentInComposition.body?.innerText || "").trim() === "Not found.") return "not-found";
+    return "ready";
+  }, { timeout: 20000 }).then(handle => handle.jsonValue());
+  if (state !== "ready") throw new Error("Project composition route returned Not found (HTTP 404)");
+};
+const withStageTimeout = (promise, timeoutMs, stage) => {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(stage + " timed out after " + timeoutMs + "ms")), timeoutMs);
+    })
+  ]).finally(() => clearTimeout(timer));
+};
 const pageRenderer = async page => page.evaluate(() => {
   const frame = document.getElementById("scene-builder-hyperframes-frame");
   const documentInComposition = frame && frame.contentDocument;
@@ -99,9 +114,12 @@ const getPage = async compositionId => {
       if (url.origin === origin || ["data:", "blob:", "about:"].includes(url.protocol)) request.continue().catch(() => {});
       else request.abort().catch(() => {});
     });
-    await page.goto(previewUrl + "?compositionId=" + encodeURIComponent(compositionId), {
-      waitUntil: "domcontentloaded", timeout: 45000
+    const response = await page.goto(previewUrl + "?compositionId=" + encodeURIComponent(compositionId), {
+      waitUntil: "domcontentloaded", timeout: 20000
     });
+    if (!response || response.status() < 200 || response.status() >= 300) {
+      throw new Error("Preview wrapper returned HTTP " + (response ? response.status() : "no response") + " at " + page.url());
+    }
     await waitForComposition(page);
     const renderer = await pageRenderer(page);
     requireHardwareRenderer(renderer.renderer, renderer.vendor, "Desktop composition");
@@ -190,17 +208,33 @@ try {
           || Math.abs(timeSeconds * frameRate - frameIndex) > 1e-6
           || request.width !== 1920 || request.height !== 1080) throw new Error("Invalid frame request");
       const page = await getPage(compositionId);
-      const seek = await page.evaluate(async ({ time, transform, compositionId }) => {
-        if (typeof window.__sceneBuilderTransform !== "function" || typeof window.__sceneBuilderSeek !== "function") {
-          throw new Error("Scene Builder preview seek/transform bridge is unavailable");
-        }
-        window.__sceneBuilderTransform(transform || {});
-        return await window.__sceneBuilderSeek(time, compositionId);
-      }, { time: timeSeconds, transform: request.transform || {}, compositionId });
+      let seek;
+      try {
+        seek = await withStageTimeout(page.evaluate(async ({ time, transform, compositionId }) => {
+          if (typeof window.__sceneBuilderTransform !== "function" || typeof window.__sceneBuilderSeek !== "function") {
+            throw new Error("Scene Builder preview seek/transform bridge is unavailable");
+          }
+          window.__sceneBuilderTransform(transform || {});
+          return await window.__sceneBuilderSeek(time, compositionId);
+        }, { time: timeSeconds, transform: request.transform || {}, compositionId }), 15000, "HyperFrames seek/readiness");
+      } catch (error) {
+        if (/timed out/i.test(String(error?.message || error))) await discardPage(compositionId, page);
+        throw error;
+      }
       if (!seek || seek.compositionId !== compositionId || seek.timeSeconds !== timeSeconds) {
         throw new Error("HyperFrames preview did not acknowledge the requested frame");
       }
-      const png = await page.screenshot({ type: "png", omitBackground: true, optimizeForSpeed: true });
+      let png;
+      try {
+        png = await withStageTimeout(
+          page.screenshot({ type: "png", omitBackground: true, optimizeForSpeed: true }),
+          10000,
+          "HyperFrames frame screenshot"
+        );
+      } catch (error) {
+        if (/timed out/i.test(String(error?.message || error))) await discardPage(compositionId, page);
+        throw error;
+      }
       if (png.length > 64 * 1024 * 1024 || png.length < 26
           || png.toString("hex", 0, 8) !== "89504e470d0a1a0a"
           || png.toString("ascii", 12, 16) !== "IHDR") throw new Error("Frame is not a bounded PNG");
