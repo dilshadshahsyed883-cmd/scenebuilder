@@ -72,3 +72,35 @@ The optional main-project JSON field `videoSpeeds` is an array of rules relative
 ```
 
 Each rule targets a video file in the scanned inventory. The planned timeline duration remains unchanged; source footage consumed is `timeline duration × speed`. For example, 0.75x uses 0.75 seconds of source for each 1 second on the timeline. The supported range is 0.0625x–16x. Repeated uses of the same source share its rule. Rules for missing, archived, or non-video files are rejected before generation.
+
+### Typography, captions and sound effects in the main project JSON
+
+All three are optional top-level arrays in the selected main project JSON. Text and sound-effect times use the concatenated narration clock (seconds); C Builder maps them through Supporting clips insertions and offsets them after the project intro.
+
+- `typography[]`: `text`, `startSeconds`, `durationSeconds`, optional native `style`, `offsetX`, `offsetY`, and `scale`.
+- `captions[]`: `text`, `startSeconds`, `endSeconds`, optional native `style`, `offsetX`, `offsetY`, and `scale`. Defaults use Hanken Grotesk caption styling and bottom placement.
+- `soundEffects[]`: `mediaFilename` (relative to `SFX/` or `Sound effects/`), `startSeconds`, `durationSeconds`, optional `sourceStartSeconds`, `volume`, `fadeInSeconds`, and `fadeOutSeconds`. The SFX folder is required only when this array is non-empty. Effects pause across Supporting clips insertions and resume at the matching source position; a fade cannot cross an insertion.
+
+Example:
+
+```json
+{
+  "typography": [
+    {
+      "text": "FOOTWORK",
+      "startSeconds": 4.0,
+      "durationSeconds": 2.5,
+      "style": { "fontFamily": "\"Cabinet Grotesk\"", "fontSize": 0.09, "fontWeight": 700, "align": "center" },
+      "offsetY": -0.1
+    }
+  ],
+  "captions": [
+    { "text": "Keep your feet balanced.", "startSeconds": 6.2, "endSeconds": 7.4 }
+  ],
+  "soundEffects": [
+    { "mediaFilename": "whoosh.wav", "startSeconds": 4.0, "durationSeconds": 0.8, "volume": 0.8, "fadeInSeconds": 0.05, "fadeOutSeconds": 0.2 }
+  ]
+}
+```
+
+Text style fields use the native Concat `TextStyle` schema. Caption and typography timings are explicit; C Builder does not invent word-level caption timing from plain text.
