@@ -81,6 +81,7 @@ class LocalAdminManualReleaseTests(unittest.TestCase):
             '-C "$WORK/source/scenebuilder-web"',
             '$WORK/source/scenebuilder-web/deploy/guarded-release.sh',
             "BRANCH='main'", 
+            "event=workflow_dispatch",
             "CONCAT_MAIN_PREFLIGHT=PASS",
             'refs/remotes/origin/$BRANCH',
             'verify_web_release "$WORK/source" "$SHA" "$REMOTE"',
