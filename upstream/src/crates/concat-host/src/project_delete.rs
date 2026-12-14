@@ -382,7 +382,7 @@ mod native_recycle {
     use super::*;
     use std::os::windows::ffi::OsStrExt;
     use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
-    use windows::core::{implement, HRESULT, PCWSTR, Ref, Result as WinResult};
+    use windows::core::{implement, HRESULT, PCWSTR, PWSTR, Ref, Result as WinResult};
     use windows::Win32::Foundation::E_FAIL;
     use windows::Win32::Storage::FileSystem::GetDriveTypeW;
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, CoCreateInstance,
@@ -410,11 +410,12 @@ mod native_recycle {
         let mut pending = vec![root.to_path_buf()];
         const MAX_REGISTERED_FILES: usize = 4096;
         while let Some(folder) = pending.pop() {
-            let Ok(entries) = fs::read_dir(folder) else { continue; };
+            let Ok(entries) = fs::read_dir(&folder) else { continue; };
             for entry in entries.flatten() {
                 let path = entry.path();
-                let Ok(kind) = entry.file_type() else { continue; };
-                if kind.is_symlink() { continue; }
+                let Ok(metadata) = fs::symlink_metadata(&path) else { continue; };
+                if unsafe_link(&metadata) { continue; }
+                let kind = metadata.file_type();
                 if kind.is_dir() {
                     pending.push(path);
                 } else if kind.is_file() {
