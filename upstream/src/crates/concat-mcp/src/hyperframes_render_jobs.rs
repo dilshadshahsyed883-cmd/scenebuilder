@@ -1312,22 +1312,38 @@ fn stop_profile_processes(profile_dir: &Path) -> Result<(), ApiError> {
 #[cfg(not(windows))]
 fn stop_profile_processes(_profile_dir: &Path) -> Result<(), ApiError> { Ok(()) }
 
+fn is_profile_sharing_violation(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(32 | 33))
+}
+
 fn release_capture_directory(helper_dir: &Path) -> Result<(), ApiError> {
     let profile_dir = helper_dir.join("profile");
     let deadline = Instant::now() + Duration::from_secs(6);
+    let mut retries = 0u32;
     let mut last_error = None;
     loop {
+        // Re-scan the unique profile between attempts: a browser descendant may
+        // outlive its parent and continue holding the profile's lock.
         stop_profile_processes(&profile_dir)?;
         match fs::remove_dir_all(helper_dir) {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => last_error = Some(error),
+            Err(error) if cfg!(windows) && is_profile_sharing_violation(&error) => {
+                last_error = Some(error);
+            }
+            Err(error) => {
+                return Err(failed(format!(
+                    "Could not release the HyperFrames isolated profile at {}: {error}. Project deletion remains blocked.",
+                    helper_dir.display()
+                )));
+            }
         }
         if Instant::now() >= deadline { break; }
-        thread::sleep(Duration::from_millis(150));
+        retries += 1;
+        thread::sleep(Duration::from_millis((u64::from(retries) * 250).min(750)));
     }
     Err(failed(format!(
-        "HyperFrames browser processes were stopped, but its isolated profile could not be released at {} after bounded retries: {}",
+        "HyperFrames browser processes were stopped, but its isolated profile could not be released at {} after {retries} bounded sharing-violation retries: {}. Project deletion remains blocked; retry close/delete after the remaining handle is released.",
         helper_dir.display(), last_error.map(|error| error.to_string()).unwrap_or_else(|| "unknown filesystem error".into())
     )))
 }
@@ -1649,6 +1665,9 @@ pub(super) fn project_closed(path: &str) -> Result<(), ApiError> {
 /// Refuse deletion while an unimported render or external preview still uses the project.
 pub(super) fn prepare_project_delete(path:&str)->Result<(),ApiError>{
     let root=canonical_project(path)?;
+    // Project close can return with a retryable profile lock. A later delete
+    // attempt must finish this same session-owned cleanup before proceeding.
+    stop_capture(&root)?;
     let controls=jobs().lock().map_err(|_|failed("Render job registry unavailable"))?.values()
         .filter(|control|control.path==root).cloned().collect::<Vec<_>>();
     for control in controls {
@@ -1872,6 +1891,25 @@ mod tests {
         assert_eq!(preview_reported_workspace_matches(&unknown, &root, &workspace), None);
     }
 
+
+    #[test]
+    fn profile_cleanup_retries_only_windows_sharing_violations() {
+        assert!(is_profile_sharing_violation(&std::io::Error::from_raw_os_error(32)));
+        assert!(is_profile_sharing_violation(&std::io::Error::from_raw_os_error(33)));
+        assert!(!is_profile_sharing_violation(&std::io::Error::from_raw_os_error(5)));
+    }
+
+    #[test]
+    fn profile_cleanup_is_idempotent_after_success_or_prior_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("capture");
+        let profile = helper.join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(profile.join("SingletonLock"), "owned").unwrap();
+        release_capture_directory(&helper).unwrap();
+        assert!(!helper.exists());
+        release_capture_directory(&helper).unwrap();
+    }
 
     #[test]
     fn workspace_lock_excludes_parallel_renders_and_releases_on_drop() {
