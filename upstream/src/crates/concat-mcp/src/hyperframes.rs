@@ -1892,7 +1892,7 @@ fn native_source_duration(workspace: &Path, timeline: &Value) -> Result<f64, Api
         if !binding.get("trackIndex").and_then(Value::as_u64).is_some_and(|value| value <= 1024) {
             return Err(invalid(format!("HyperFrames composition {composition_id} has an invalid trackIndex")));
         }
-        if binding.get("alpha") != Some(&Value::Bool(true)) {
+        if binding.get("alpha").and_then(Value::as_bool) != Some(true) {
             return Err(invalid(format!("HyperFrames composition {composition_id} requires straight-alpha output")));
         }
         let blend = binding.get("blend").and_then(Value::as_str).unwrap_or("normal");
@@ -1932,14 +1932,14 @@ fn native_source_duration(workspace: &Path, timeline: &Value) -> Result<f64, Api
             None | Some(Value::Null) => {
                 let topmost = tracks.iter().rev().find(|track| {
                     track.get("visible").and_then(Value::as_bool).unwrap_or(true)
-                        && track.get("id").and_then(Value::as_str).is_some_and(has_visual_clip)
+                        && track.get("id").and_then(Value::as_str).is_some_and(|track_id| has_visual_clip(track_id))
                 }).ok_or_else(|| invalid("HyperFrames native preview requires a visible native video/image track"))?;
                 if is_locked(topmost) {
                     return Err(refused("The topmost visible native video/image track is locked; specify another visible, unlocked trackId"));
                 }
             }
             Some(Value::String(track_id)) if !track_id.is_empty() => {
-                let track = tracks.iter().find(|track| track.get("id").and_then(Value::as_str) == Some(track_id))
+                let track = tracks.iter().find(|track| track.get("id").and_then(Value::as_str) == Some(track_id.as_str()))
                     .ok_or_else(|| invalid(format!("HyperFrames composition {composition_id} targets an unknown track")))?;
                 if !track.get("visible").and_then(Value::as_bool).unwrap_or(true) || is_locked(track)
                     || !has_visual_clip(track_id)
@@ -4200,6 +4200,10 @@ mod tests {
         let mut other_timeline = timeline.clone();
         other_timeline["id"] = json!("other");
         assert!(native_source_duration(&workspace, &other_timeline).is_err());
+        let mut invalid_target = base.clone();
+        invalid_target["bindings"][0]["targetTrackId"] = json!("missing");
+        fs::write(workspace.join("scene-builder-bindings.json"), serde_json::to_vec(&invalid_target).unwrap()).unwrap();
+        assert!(native_source_duration(&workspace, &timeline).is_err());
         let mut escaping = base;
         escaping["bindings"][0]["source"] = json!("../outside.html");
         fs::write(workspace.join("scene-builder-bindings.json"), serde_json::to_vec(&escaping).unwrap()).unwrap();
