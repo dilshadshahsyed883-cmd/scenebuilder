@@ -68,10 +68,16 @@ try {
       timelines=@(@{
         id="timeline-1"
         tracks=@(@{id="video";visible=$true})
-        clips=@(@{
-          id="c43";kind="layer";trackId="video";start=0;duration=50.02
-          extra=@{hyperframesWorkspace=$workspace}
-        })
+        clips=@(
+          @{
+            id="c43";kind="layer";trackId="video";start=0;duration=50.02
+            extra=@{hyperframesWorkspace=$workspace}
+          },
+          @{
+            id="c44";kind="layer";trackId="video";start=0;duration=50.02
+            hyperframesWorkspace=$workspace
+          }
+        )
       })
       media=@(@{path="clip.mp4";kind="video"},@{path="voice.wav";kind="audio"},@{path="clip.mp4";kind="video"})
     } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $manifest -Encoding UTF8
