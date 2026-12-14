@@ -33,3 +33,7 @@ These rules govern future changes; they do not certify that the current branch i
 - Do not trigger a test workflow, EXE build, GPU image rebuild or unrelated UI change without user authorization.
 
 MCP discovery extension: clients that support paging may start tools/list with params._meta["scenebuilder.toolsPageBytes"] set to an integer from 16,384 to 262,144. Follow the returned nextCursor in params.cursor until absent. The byte target is soft for a single indivisible tool. Ordinary tools/list requests return the entire catalogue, with no cursor.
+
+## Permanent manual-only EXE build policy (owner instruction, 2026-12-14)
+- Never start an EXE build automatically after source edits, commits, pushes, merges or completed fixes. Build the EXE only when the user explicitly requests it.
+- Main-branch EXE workflows must remain manual-only (`workflow_dispatch`); reusable build engines may use `workflow_call` from explicitly requested manual runs. Do not restore automatic EXE build triggers.
