@@ -179,14 +179,14 @@ class ExactMainCIGateTests(unittest.TestCase):
         sha="a"*40
         repository="dilshadshahsyed883-cmd/scenebuilder"
         for workflow in ["concat-web-foundation-ci.yml","concat-web-admin-security-ci.yml"]:
-            run={"head_sha":sha,"head_branch":"main","event":"push","status":"completed",
+            run={"head_sha":sha,"head_branch":"main","event":"workflow_dispatch","status":"completed",
                  "conclusion":"success","path":".github/workflows/"+workflow,
                  "repository":{"full_name":repository},"head_repository":{"full_name":repository}}
             def verify(payload):
                 return verifier.verified(payload,sha,workflow)
             self.assertTrue(verify({"workflow_runs":[run]}))
             self.assertFalse(verify({"workflow_runs":[]}))
-            for field, value in (("head_sha","b"*40),("event","pull_request"),
+            for field, value in (("head_sha","b"*40),("event","push"),
                                  ("status","in_progress"),("conclusion","failure"),
                                  ("head_branch","feature"),("path","other.yml"),
                                  ("head_repository",{"full_name":"other/repo"})):
