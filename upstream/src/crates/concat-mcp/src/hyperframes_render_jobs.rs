@@ -1744,7 +1744,7 @@ fn cancel_and_join_unimported(controls: Vec<Arc<Control>>) -> Result<(), ApiErro
 mod tests {
     use super::*;
 
-    fn preview_session(id: &str, port: u16, phase: &str) -> PreviewSession {
+    fn make_preview_session(id: &str, port: u16, phase: &str) -> PreviewSession {
         PreviewSession {
             id: id.to_owned(),
             path: PathBuf::from(format!("project-{id}")),
@@ -1763,7 +1763,7 @@ mod tests {
     #[test]
     fn preview_port_allocator_skips_busy_and_other_project_ports() {
         let mut registry = HashMap::new();
-        registry.insert("other".to_owned(), preview_session("other", 3003, "running"));
+        registry.insert("other".to_owned(), make_preview_session("other", 3003, "running"));
         let selected = select_available_preview_port(3002, &registry, &HashSet::new(), |port| port != 3002);
         assert_eq!(selected, Some(3004));
     }
@@ -1771,7 +1771,7 @@ mod tests {
     #[test]
     fn stopped_preview_sessions_do_not_reserve_their_ports() {
         let mut registry = HashMap::new();
-        registry.insert("stopped".to_owned(), preview_session("stopped", 3002, "stopped"));
+        registry.insert("stopped".to_owned(), make_preview_session("stopped", 3002, "stopped"));
         let selected = select_available_preview_port(3002, &registry, &HashSet::new(), |_| true);
         assert_eq!(selected, Some(3002));
     }
