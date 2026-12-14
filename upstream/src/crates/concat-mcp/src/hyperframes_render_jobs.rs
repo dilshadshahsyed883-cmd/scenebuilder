@@ -574,11 +574,13 @@ fn ensure_capture_session(
     server_url: &str,
 ) -> Result<Arc<Mutex<CaptureSession>>, ApiError> {
     let key = root.to_string_lossy().into_owned();
-    if let Some(existing) = captures().lock()
-        .map_err(|_| failed("HyperFrames capture registry unavailable"))?
-        .get(&key).cloned()
-    {
-        let mut capture = existing.lock().map_err(|_| failed("HyperFrames capture session unavailable"))?;
+    let existing = {
+        let registry = captures().lock()
+            .map_err(|_| failed("HyperFrames capture registry unavailable"))?;
+        registry.get(&key).cloned()
+    };
+    if let Some(existing) = existing {
+        let capture = existing.lock().map_err(|_| failed("HyperFrames capture session unavailable"))?;
         if capture.child.try_wait().map_err(|error| failed(error.to_string()))?.is_none() {
             return Ok(existing.clone());
         }
