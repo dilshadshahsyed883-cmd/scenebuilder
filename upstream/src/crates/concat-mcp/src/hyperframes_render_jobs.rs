@@ -737,6 +737,7 @@ struct CachedPreviewFrame {
 
 struct CaptureSession {
     child: Child,
+    server_url: String,
     stdin: ChildStdin,
     responses: mpsc::Receiver<CaptureResponse>,
     reader: Option<thread::JoinHandle<()>>,
@@ -963,12 +964,15 @@ fn ensure_capture_session(
     };
     if let Some(existing) = existing {
         let capture = existing.lock().map_err(|_| failed("HyperFrames capture session unavailable"))?;
-        if capture.child.try_wait().map_err(|error| failed(error.to_string()))?.is_none() {
+        let same_server = capture.server_url == server_url;
+        let browser_alive = capture.child.try_wait()
+            .map_err(|error| failed(error.to_string()))?.is_none();
+        if same_server && browser_alive {
             return Ok(existing.clone());
         }
         drop(capture);
-        // The process exited unexpectedly. Reuse the same verified cleanup
-        // path so its reader and isolated browser profile are not orphaned.
+        // Recreate the browser if the owned server moved to a new port or the
+        // capture process exited. Never keep capturing from a stale URL.
         stop_capture(root)?;
     }
 
@@ -1069,7 +1073,7 @@ fn ensure_capture_session(
         )));
     }
     let session = Arc::new(Mutex::new(CaptureSession {
-        child, stdin, responses, reader: Some(reader), next_id: 1,
+        child, server_url: server_url.to_owned(), stdin, responses, reader: Some(reader), next_id: 1,
         frame_cache: VecDeque::new(),
         frame_cache_bytes: 0,
         has_captured_frame: false,
