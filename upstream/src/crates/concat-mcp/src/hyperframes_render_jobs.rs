@@ -1409,9 +1409,12 @@ fn preview_not_running_diagnostic(diagnostic: &str) -> bool {
         "not running",
         "not-running",
         "no preview",
+        "no running preview",
+        "preview not found",
         "preview server not found",
         "preview is stopped",
         "preview server is stopped",
+        "not active",
     ]
     .iter()
     .any(|phrase| lower.contains(*phrase))
