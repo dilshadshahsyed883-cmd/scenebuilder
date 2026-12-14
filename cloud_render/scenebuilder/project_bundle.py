@@ -117,16 +117,28 @@ def _hyperframes_workspace_references(project: dict) -> list[str]:
             if str(clip.get("kind", "")).lower() != "layer":
                 continue
             extra = clip.get("extra")
-            if extra is None:
-                continue
-            if not isinstance(extra, dict):
+            if extra is not None and not isinstance(extra, dict):
                 raise TransferError("Invalid native Layer metadata")
-            if "hyperframesWorkspace" not in extra:
+
+            has_top_level = "hyperframesWorkspace" in clip
+            has_nested = isinstance(extra, dict) and "hyperframesWorkspace" in extra
+            if not has_top_level and not has_nested:
                 continue
-            raw = extra.get("hyperframesWorkspace")
-            if not isinstance(raw, str) or not raw.strip():
-                raise TransferError("Native HyperFrames Layer has an empty workspace reference")
-            references.append(raw.strip())
+
+            raw_values = []
+            if has_top_level:
+                raw_values.append(clip.get("hyperframesWorkspace"))
+            if has_nested:
+                raw_values.append(extra.get("hyperframesWorkspace"))
+
+            normalized = []
+            for raw in raw_values:
+                if not isinstance(raw, str) or not raw.strip():
+                    raise TransferError("Native HyperFrames Layer has an empty workspace reference")
+                normalized.append(raw.strip())
+            if len(set(normalized)) > 1:
+                raise TransferError("Native HyperFrames Layer has conflicting workspace references")
+            references.append(normalized[0])
     return references
 
 
@@ -134,10 +146,13 @@ def _rewrite_hyperframes_workspace_references(project: dict) -> None:
     _, active_timeline = _project_timelines(project)
     for timeline in [active_timeline]:
         for clip in timeline.get("clips", []) or []:
-            if (isinstance(clip, dict) and str(clip.get("kind", "")).lower() == "layer"
-                    and isinstance(clip.get("extra"), dict)
-                    and "hyperframesWorkspace" in clip["extra"]):
-                clip["extra"]["hyperframesWorkspace"] = "HyperFrames"
+            if not isinstance(clip, dict) or str(clip.get("kind", "")).lower() != "layer":
+                continue
+            if "hyperframesWorkspace" in clip:
+                clip["hyperframesWorkspace"] = "HyperFrames"
+            extra = clip.get("extra")
+            if isinstance(extra, dict) and "hyperframesWorkspace" in extra:
+                extra["hyperframesWorkspace"] = "HyperFrames"
 
 
 def _resolve_hyperframes_workspace(root: Path, project: dict) -> Path | None:
