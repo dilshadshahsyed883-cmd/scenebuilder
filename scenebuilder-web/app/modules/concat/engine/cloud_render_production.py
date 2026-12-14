@@ -25,6 +25,9 @@ from fastapi import HTTPException
 LOG = logging.getLogger(__name__)
 MAX_ZIP = 4 * 1024 ** 3  # Concat GPU resumable upload limit
 MAX_MANIFEST = 128 * 1024 ** 2
+MAX_HYPERFRAMES_FILES = 10_000
+MAX_HYPERFRAMES_BYTES = 100 * 1024 ** 3
+MAX_BUNDLE_ENTRIES = 20_000 + MAX_HYPERFRAMES_FILES + 2
 LEGACY_MANIFEST_LIMIT = 2 * 1024 ** 2
 MODE = "cuda-hybrid-v1"
 CHUNK = 8 * 1024 ** 2
@@ -172,14 +175,61 @@ class DriveIntake:
 
 
 
+def _safe_hyperframes_path(value):
+    """Accept only canonical project-relative POSIX paths from the ZIP manifest."""
+    if (not isinstance(value, str) or not value or "\\" in value
+            or "\x00" in value or ":" in value or value.startswith("/")):
+        raise JobError("Unsafe HyperFrames workspace path.")
+    parts = value.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise JobError("Unsafe HyperFrames workspace path.")
+    return value
+
+
+def _project_hyperframes_references(project):
+    """Match the Desktop packer's active-timeline workspace reference contract."""
+    timelines = project.get("timelines") or [project]
+    if (not isinstance(timelines, list) or not timelines
+            or not all(isinstance(timeline, dict) for timeline in timelines)):
+        raise JobError("Invalid Concat project timelines.")
+    active = next(
+        (timeline for timeline in timelines if timeline.get("id") == project.get("activeTimelineId")),
+        timelines[0],
+    )
+    clips = active.get("clips", [])
+    if clips is None:
+        clips = []
+    if not isinstance(clips, list):
+        raise JobError("Invalid native timeline clip list.")
+    references = []
+    for clip in clips:
+        if not isinstance(clip, dict):
+            raise JobError("Invalid native timeline clip.")
+        if str(clip.get("kind", "")).lower() != "layer":
+            continue
+        extra = clip.get("extra")
+        if extra is None:
+            continue
+        if not isinstance(extra, dict):
+            raise JobError("Invalid native Layer metadata.")
+        if "hyperframesWorkspace" not in extra:
+            continue
+        raw = extra.get("hyperframesWorkspace")
+        if not isinstance(raw, str) or not raw.strip():
+            raise JobError("Native HyperFrames Layer has an empty workspace reference.")
+        references.append(raw.strip())
+    return references
+
+
 def bundle_manifest(path):
-    """Read the original JSON without extracting or changing the uploaded ZIP."""
+    """Validate a Desktop Concat ZIP, including its complete HyperFrames source package."""
     try:
         with path.open("rb") as stream:
             # ZipFile loads the full central directory. Bound it before allocation,
-            # including for ZIP64 bundles produced by the Desktop packer.
+            # including ZIP64 bundles and the additional HyperFrames source inventory.
             end = zipfile._EndRecData(stream)
-        if not end or end[zipfile._ECD_ENTRIES_TOTAL] > 20_002 or end[zipfile._ECD_SIZE] > 32 * 1024 ** 2:
+        if (not end or end[zipfile._ECD_ENTRIES_TOTAL] > MAX_BUNDLE_ENTRIES
+                or end[zipfile._ECD_SIZE] > 32 * 1024 ** 2):
             raise JobError("Invalid ZIP or oversized ZIP directory.")
         with zipfile.ZipFile(path) as archive:
             entries = archive.infolist()
@@ -190,50 +240,154 @@ def bundle_manifest(path):
                 raise JobError("ZIP contains duplicate, linked, or encrypted entries.")
             if sum(entry.file_size for entry in entries) > 500 * 1024 ** 3:
                 raise JobError("Concat ZIP exceeds the worker's extraction limit.")
-            control_info = members["bundle.json"]
-            if control_info.file_size > 16 * 1024 ** 2:
-                raise JobError("Concat bundle metadata is too large.")
+            control_info = members.get("bundle.json")
+            if control_info is None or control_info.file_size > 16 * 1024 ** 2:
+                raise JobError("Concat bundle metadata is missing or too large.")
             control = json.loads(archive.read(control_info))
-            project = control["project_file"]
+            if not isinstance(control, dict):
+                raise JobError("Invalid Concat bundle metadata.")
+            project_name = control["project_file"]
             refs = control["references"]
-            if control["version"] != 1 or project not in ("concat.json", "wolfcut.json"):
+            if (type(control["version"]) is not int or control["version"] != 1
+                    or project_name not in ("concat.json", "wolfcut.json")):
                 raise JobError("Unsupported Concat ZIP format. Use Prepare ZIP Only in Concat.")
             if not isinstance(refs, list) or len(refs) > 20_000:
                 raise JobError("Invalid Concat media references.")
-            info = members["project/" + project]
-            if not 0 < info.file_size <= MAX_MANIFEST:
-                raise JobError(f"Concat project manifest exceeds the {MAX_MANIFEST // (1024 ** 2)} MiB worker limit.")
+            project_member = "project/" + project_name
+            info = members.get(project_member)
+            if info is None or not 0 < info.file_size <= MAX_MANIFEST:
+                raise JobError(
+                    f"Concat project manifest exceeds the {MAX_MANIFEST // (1024 ** 2)} MiB worker limit."
+                )
             manifest = archive.read(info).removeprefix(b"\xef\xbb\xbf")
-            media = json.loads(manifest)["media"]
+            project = json.loads(manifest)
+            if not isinstance(project, dict):
+                raise JobError("Invalid Concat project document.")
+            media = project.get("media", [])
             if not isinstance(media, list):
                 raise JobError("Invalid Concat project media list.")
-            expected = {"bundle.json", info.filename}
+
+            expected = {"bundle.json", project_member}
+            # Each archive member is verified once even when several project
+            # records intentionally refer to the same packaged media file.
             verified = {}
             for ref in refs:
-                member, index, digest, size = (ref[k] for k in ("member", "index", "sha256", "size"))
-                if (not re.fullmatch(r"media/[a-f0-9]{32}(?:\.[a-z0-9]{1,12})?", member)
-                        or type(index) is not int or not 0 <= index < len(media)
-                        or not isinstance(media[index], dict) or not SHA256.fullmatch(digest)
-                        or type(size) is not int or size != members[member].file_size
-                        or verified.get(member, digest) != digest):
+                if not isinstance(ref, dict):
                     raise JobError("Concat ZIP has invalid media references.")
-                verified[member] = digest
+                member, index, digest, size = (
+                    ref.get(key) for key in ("member", "index", "sha256", "size")
+                )
+                if (not isinstance(member, str)
+                        or not re.fullmatch(r"media/[a-f0-9]{32}(?:\.[a-z0-9]{1,12})?", member)
+                        or type(index) is not int or not 0 <= index < len(media)
+                        or not isinstance(media[index], dict)
+                        or not isinstance(digest, str) or not SHA256.fullmatch(digest)
+                        or type(size) is not int or size < 0
+                        or member not in members or size != members[member].file_size
+                        or members[member].is_dir()
+                        or verified.get(member, (digest, size)) != (digest, size)):
+                    raise JobError("Concat ZIP has invalid media references.")
+                verified[member] = (digest, size)
                 expected.add(member)
+
+            hyperframes = control.get("hyperframes")
+            hyperframes_checksums = {}
+            hyperframes_paths = set()
+            total_hyperframes = 0
+            if hyperframes is not None:
+                if (not isinstance(hyperframes, dict)
+                        or type(hyperframes.get("version")) is not int
+                        or hyperframes.get("version") != 1
+                        or hyperframes.get("workspace") != "HyperFrames"
+                        or hyperframes.get("dependency_closure") != "static-local-v2"):
+                    raise JobError("Unsupported HyperFrames workspace package.")
+                source_files = hyperframes.get("files")
+                if (not isinstance(source_files, list)
+                        or not 0 < len(source_files) <= MAX_HYPERFRAMES_FILES):
+                    raise JobError("Invalid HyperFrames source file list.")
+                binding_count = hyperframes.get("binding_count", 0)
+                if type(binding_count) is not int or not 0 <= binding_count <= 5000:
+                    raise JobError("Invalid HyperFrames binding count.")
+
+                for item in source_files:
+                    if not isinstance(item, dict):
+                        raise JobError("Invalid HyperFrames source reference.")
+                    relative = _safe_hyperframes_path(item.get("path"))
+                    member = item.get("member")
+                    digest = item.get("sha256")
+                    size = item.get("size")
+                    entry = members.get(member) if isinstance(member, str) else None
+                    if (member != "hyperframes/" + relative
+                            or relative in hyperframes_paths
+                            or not isinstance(digest, str) or not SHA256.fullmatch(digest)
+                            or type(size) is not int or size < 0
+                            or entry is None or entry.is_dir() or entry.file_size != size):
+                        raise JobError("Invalid HyperFrames source member, size or checksum.")
+                    hyperframes_paths.add(relative)
+                    hyperframes_checksums[member] = (digest, size)
+                    total_hyperframes += size
+                    if total_hyperframes > MAX_HYPERFRAMES_BYTES:
+                        raise JobError("HyperFrames source package exceeds 100 GiB.")
+                    expected.add(member)
+
+                linked_files = hyperframes.get("linked_files", [])
+                if not isinstance(linked_files, list) or len(linked_files) > MAX_HYPERFRAMES_FILES:
+                    raise JobError("Invalid HyperFrames linked media reference list.")
+                for item in linked_files:
+                    if not isinstance(item, dict):
+                        raise JobError("Invalid HyperFrames linked media reference.")
+                    relative = _safe_hyperframes_path(item.get("path"))
+                    member = item.get("member")
+                    digest = item.get("sha256")
+                    size = item.get("size")
+                    if (relative in hyperframes_paths
+                            or not isinstance(member, str)
+                            or not re.fullmatch(r"media/[a-f0-9]{32}(?:\.[a-z0-9]{1,12})?", member)
+                            or member not in verified
+                            or not isinstance(digest, str) or not SHA256.fullmatch(digest)
+                            or type(size) is not int or size < 0
+                            or verified[member] != (digest, size)):
+                        raise JobError(
+                            "HyperFrames linked asset does not match a verified media member."
+                        )
+                    hyperframes_paths.add(relative)
+                    total_hyperframes += size
+                    if total_hyperframes > MAX_HYPERFRAMES_BYTES:
+                        raise JobError("HyperFrames source package exceeds 100 GiB.")
+                if "index.html" not in hyperframes_paths:
+                    raise JobError("HyperFrames package is missing index.html.")
+
+            workspace_references = _project_hyperframes_references(project)
+            if workspace_references and hyperframes is None:
+                raise JobError(
+                    "Native HyperFrames Layer references a workspace, but the GPU ZIP is missing its HyperFrames package."
+                )
+            if hyperframes is not None and not workspace_references:
+                raise JobError(
+                    "GPU ZIP contains HyperFrames files but no native Layer references that workspace."
+                )
+            if any(reference != "HyperFrames" for reference in workspace_references):
+                raise JobError(
+                    "Packaged HyperFrames workspace references must use the bundle-relative path 'HyperFrames'."
+                )
+
             if expected != members.keys():
-                raise JobError("Concat ZIP contains unexpected files.")
-            # Checking just the ZIP directory is not sufficient: truncated or
-            # corrupt media may otherwise fail only on the paid GPU worker.
-            for member, digest in verified.items():
+                raise JobError("Concat ZIP contains missing or unexpected files.")
+
+            # Verify bytes, not only central-directory metadata. Linked files are
+            # already covered by their referenced media checksum.
+            for member, (digest, _size) in {**verified, **hyperframes_checksums}.items():
                 actual = hashlib.sha256()
                 with archive.open(member) as stream:
                     while block := stream.read(CHUNK):
                         actual.update(block)
                 if actual.hexdigest() != digest:
+                    if member.startswith("hyperframes/"):
+                        raise JobError("HyperFrames source checksum mismatch.")
                     raise JobError("Concat ZIP media checksum mismatch.")
             return manifest
     except (zipfile.BadZipFile, KeyError, TypeError, ValueError, OSError, RecursionError, NotImplementedError):
         raise JobError("Invalid Concat ZIP. Use a bundle made with Prepare ZIP Only.") from None
-
 
 class Worker:
     def __init__(self, endpoint, token, salad_key, health, timeout):
