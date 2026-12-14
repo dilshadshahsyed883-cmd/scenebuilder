@@ -623,3 +623,48 @@ mod manifest_discovery_tests {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[cfg(test)]
+mod video_speed_tests {
+    use super::*;
+    fn scratch()->PathBuf{
+        let root=std::env::temp_dir().join(format!("cb-speed-{}-{}",std::process::id(),cb::random_seed()));
+        fs::create_dir(&root).unwrap();root
+    }
+    fn video_asset(path:&Path)->cb::Asset{
+        serde_json::from_value(json!({"path":path,"keyword":"footwork","kind":"video","size":1,"modified_ns":1,
+            "duration":10.0,"width":1920,"height":1080,"frame_rate":30.0,"frame_rate_fraction":"30/1",
+            "video_codec":"h264","audio_codec":"aac","has_audio":true,"used_count":0})).unwrap()
+    }
+    #[test]
+    fn speed_rules_resolve_inside_clips_and_apply_to_every_use_of_the_source(){
+        let root=scratch().canonicalize().unwrap();
+        let clips=root.join("Clips");fs::create_dir(&clips).unwrap();
+        let path=clips.join("footwork.mp4");fs::write(&path,b"video").unwrap();
+        let path=path.canonicalize().unwrap();
+        let mut package=ProjectPackage::empty(Some(root.clone()),"story".into());
+        package.clips_folder=Some(clips);
+        package.resolve_video_speeds(&json!({"videoSpeeds":[{"mediaFilename":"footwork.mp4","speed":0.75}]})).unwrap();
+        let asset=video_asset(&path);
+        let mut shots=vec![
+            cb::Shot{asset:asset.clone(),start_us:0,duration_us:2_000_000,speed:1.0,trim_us:0},
+            cb::Shot{asset:asset.clone(),start_us:2_000_000,duration_us:2_000_000,speed:1.0,trim_us:2_000_000},
+        ];
+        package.apply_video_speeds(&mut shots,&[asset]).unwrap();
+        assert!(shots.iter().all(|shot|(shot.speed-0.75).abs()<0.0001));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn speed_rules_reject_invalid_ranges_and_duplicate_sources(){
+        let root=scratch().canonicalize().unwrap();
+        let clips=root.join("Clips");fs::create_dir(&clips).unwrap();
+        fs::write(clips.join("footwork.mp4"),b"video").unwrap();
+        let mut package=ProjectPackage::empty(Some(root.clone()),"story".into());
+        package.clips_folder=Some(clips);
+        assert!(package.resolve_video_speeds(&json!({"videoSpeeds":[{"mediaFilename":"footwork.mp4","speed":0.01}]})).is_err());
+        assert!(package.resolve_video_speeds(&json!({"videoSpeeds":[
+            {"mediaFilename":"footwork.mp4","speed":1.0},{"mediaFilename":"footwork.mp4","speed":1.5}
+        ]})).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+}
