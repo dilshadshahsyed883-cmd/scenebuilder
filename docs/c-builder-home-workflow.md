@@ -66,12 +66,12 @@ The optional main-project JSON field `videoSpeeds` is an array of rules relative
 
 ```json
 "videoSpeeds": [
-  { "mediaFilename": "Training/footwork.mp4", "speed": 0.75 },
-  { "mediaFilename": "Training/comparison.mp4", "speed": 1.5 }
+  { "mediaFilename": "Training/footwork.mp4", "occurrence": 1, "speed": 0.75 },
+  { "mediaFilename": "Training/footwork.mp4", "occurrence": 2, "speed": 1.5 }
 ]
 ```
 
-Each rule targets a video file in the scanned inventory. The planned timeline duration remains unchanged; source footage consumed is `timeline duration × speed`. For example, 0.75x uses 0.75 seconds of source for each 1 second on the timeline. The supported range is 0.0625x–16x. Repeated uses of the same source share its rule. Rules for missing, archived, or non-video files are rejected before generation.
+Each rule targets a selected occurrence of a video file in timeline order. The optional 1-based `occurrence` makes speed truly per clip; omit it to apply the same speed to every use of that file. The planned timeline duration remains unchanged; source footage consumed is `timeline duration × speed`. For example, 0.75x uses 0.75 seconds of source for each 1 second on the timeline. The supported range is 0.0625x–16x. Repeated uses of the same source share its rule. Rules for missing, archived, or non-video files are rejected before generation.
 
 ### Typography, captions and sound effects in the main project JSON
 

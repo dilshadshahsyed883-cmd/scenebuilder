@@ -15,7 +15,7 @@ pub struct Section {
     pub analysis: Option<intelligence::NarrationAnalysis>,
 }
 #[derive(Clone, Debug)]
-struct VideoSpeedRule { path:PathBuf, speed:f64 }
+struct VideoSpeedRule { path:PathBuf, occurrence:Option<usize>, speed:f64 }
 #[derive(Clone, Debug)]
 struct TextPlacement {
     start_us:u64, end_us:u64, text:String, style:TextStyle,
@@ -471,13 +471,22 @@ impl ProjectPackage {
         let clips=self.clips_folder.as_ref().ok_or("Video speed rules require a project Clips/ folder")?;
         let mut seen=BTreeSet::new();
         for row in rows{
-            reject_unknown(row,&["mediaFilename","speed"])?;
+            reject_unknown(row,&["mediaFilename","occurrence","speed"])?;
             let filename=str_field(row,"mediaFilename")?;
             let path=reference(clips,filename)?;
             let speed=number(row,"speed")?;
             if !(0.0625..=16.0).contains(&speed){return Err(format!("Video speed for {filename} must be between 0.0625x and 16x"));}
-            if !seen.insert(path.clone()){return Err(format!("Duplicate video speed rule for {filename}"));}
-            self.video_speeds.push(VideoSpeedRule{path,speed});
+            let occurrence=match row.get("occurrence"){
+                None=>None,
+                Some(value)=>Some(value.as_u64().and_then(|n|usize::try_from(n).ok()).filter(|n|*n>0)
+                    .ok_or_else(||format!("Video speed occurrence for {filename} must be a positive 1-based integer"))?),
+            };
+            if occurrence.is_none()&&seen.iter().any(|(existing,_)|existing==&path)
+                ||occurrence.is_some()&&seen.contains(&(path.clone(),None))
+                ||!seen.insert((path.clone(),occurrence)){
+                return Err(format!("Conflicting or duplicate video speed rule for {filename}"));
+            }
+            self.video_speeds.push(VideoSpeedRule{path,occurrence,speed});
         }
         Ok(())
     }
@@ -488,9 +497,15 @@ impl ProjectPackage {
                 .ok_or_else(||format!("videoSpeeds references media not present in the selected Clips/: {filename}"))?;
             if asset.kind!="video"{return Err(format!("videoSpeeds can only target video files: {filename}"));}
         }
-        for shot in shots{
-            if let Some(rule)=self.video_speeds.iter().find(|rule|Path::new(&shot.asset.path)==rule.path){
-                shot.speed=rule.speed;
+        for rule in &self.video_speeds{
+            let matches=shots.iter().enumerate().filter(|(_,shot)|Path::new(&shot.asset.path)==rule.path)
+                .map(|(index,_)|index).collect::<Vec<_>>();
+            if let Some(occurrence)=rule.occurrence{
+                let index=*matches.get(occurrence-1).ok_or_else(||format!(
+                    "videoSpeeds occurrence {occurrence} does not exist for {}",rule.path.display()))?;
+                shots[index].speed=rule.speed;
+            }else{
+                for index in matches{shots[index].speed=rule.speed;}
             }
         }
         let total=shots.last().map(cb::Shot::end_us).unwrap_or(0);
@@ -634,6 +649,7 @@ fn manifest_priority(path:&Path,project_name:&str)->u8{
 fn discover_manifest(root:&Path)->Result<Option<PathBuf>,String>{
     let project_name=root.file_name().unwrap_or_default().to_string_lossy();
     let mut candidates=Vec::new();
+    let mut candidate_errors=Vec::new();
     for path in files(root)?.into_iter().filter(|path|extension(path)=="json"&&!reserved_root_json(path)){
         match read_json(&path){
             Ok((value,_)) if is_manifest_value(&path,&value)?=>candidates.push(path),
@@ -642,12 +658,15 @@ fn discover_manifest(root:&Path)->Result<Option<PathBuf>,String>{
                 let stem=path.file_stem().unwrap_or_default().to_string_lossy();
                 if stem.eq_ignore_ascii_case("main")||stem.to_ascii_lowercase().starts_with("main_")
                     ||stem.eq_ignore_ascii_case(&project_name){
-                    return Err(format!("Could not read candidate main project JSON {}: {error}",path.display()));
+                    candidate_errors.push(format!("{}: {error}",path.display()));
                 }
             }
         }
     }
-    if candidates.is_empty(){return Ok(None);}
+    if candidates.is_empty(){
+        if !candidate_errors.is_empty(){return Err(format!("Could not read candidate main project JSON: {}",candidate_errors.join("; ")));}
+        return Ok(None);
+    }
     let best=candidates.iter().map(|path|manifest_priority(path,&project_name)).min().unwrap_or(2);
     let mut preferred=candidates.into_iter().filter(|path|manifest_priority(path,&project_name)==best).collect::<Vec<_>>();
     preferred.sort();
@@ -884,14 +903,18 @@ mod video_speed_tests {
         let path=path.canonicalize().unwrap();
         let mut package=ProjectPackage::empty(Some(root.clone()),"story".into());
         package.clips_folder=Some(clips);
-        package.resolve_video_speeds(&json!({"videoSpeeds":[{"mediaFilename":"footwork.mp4","speed":0.75}]})).unwrap();
+        package.resolve_video_speeds(&json!({"videoSpeeds":[
+            {"mediaFilename":"footwork.mp4","occurrence":1,"speed":0.75},
+            {"mediaFilename":"footwork.mp4","occurrence":2,"speed":1.5}
+        ]})).unwrap();
         let asset=video_asset(&path);
         let mut shots=vec![
             cb::Shot{asset:asset.clone(),start_us:0,duration_us:2_000_000,speed:1.0,trim_us:0},
             cb::Shot{asset:asset.clone(),start_us:2_000_000,duration_us:2_000_000,speed:1.0,trim_us:2_000_000},
         ];
         package.apply_video_speeds(&mut shots,&[asset]).unwrap();
-        assert!(shots.iter().all(|shot|(shot.speed-0.75).abs()<0.0001));
+        assert!((shots[0].speed-0.75).abs()<0.0001);
+        assert!((shots[1].speed-1.5).abs()<0.0001);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
