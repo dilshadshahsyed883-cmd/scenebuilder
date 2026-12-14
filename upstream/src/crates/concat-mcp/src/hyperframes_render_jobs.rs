@@ -746,7 +746,6 @@ struct CaptureSession {
     /// Small LRU of exact, validated browser frames across active compositions.
     frame_cache: VecDeque<CachedPreviewFrame>,
     frame_cache_bytes: usize,
-    has_captured_frame: bool,
     /// Isolated browser profile and helper files, removed when capture stops.
     helper_dir: PathBuf,
     /// Last project-local source revision successfully loaded in the page.
@@ -875,7 +874,6 @@ fn reload_capture_if_changed(root: &Path, workspace: &Path) -> Result<(), ApiErr
         }
         capture.frame_cache.clear();
         capture.frame_cache_bytes = 0;
-        capture.has_captured_frame = false;
         capture.last_workspace_revision = current_revision;
         return Ok(());
     }
@@ -952,6 +950,16 @@ fn ensure_preview_server(root: &Path, workspace: &Path) -> Result<PreviewSession
     start_preview_server(root, workspace, 3002, false)
 }
 
+fn encode_preview_path_segment(value: &str) -> String {
+    value.bytes().map(|byte| {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            (byte as char).to_string()
+        } else {
+            format!("%{byte:02X}")
+        }
+    }).collect()
+}
+
 fn ensure_capture_session(
     root: &Path,
     workspace: &Path,
@@ -994,7 +1002,13 @@ fn ensure_capture_session(
     if !wrapper.exists() || fs::read_to_string(&wrapper).ok().as_deref() != Some(PREVIEW_WRAPPER_HTML) {
         write_atomic(&wrapper, PREVIEW_WRAPPER_HTML)?;
     }
-    let preview_url = format!("{}/scene-builder-preview.html", server_url.trim_end_matches('/'));
+    let project_id = workspace.file_name().and_then(|name| name.to_str())
+        .ok_or_else(|| refused("HyperFrames workspace folder name is not a valid project ID"))?;
+    let preview_url = format!(
+        "{}/api/projects/{}/preview/scene-builder-preview.html",
+        server_url.trim_end_matches('/'),
+        encode_preview_path_segment(project_id),
+    );
     let mut command = background_command(node);
     command.arg(&helper)
         .env("HYPERFRAMES_ENTRYPOINT", entrypoint)
@@ -1077,7 +1091,6 @@ fn ensure_capture_session(
         child, server_url: server_url.to_owned(), stdin, responses, reader: Some(reader), next_id: 1,
         frame_cache: VecDeque::new(),
         frame_cache_bytes: 0,
-        has_captured_frame: false,
         helper_dir,
         last_workspace_revision: source_revision,
     }));
@@ -1129,7 +1142,6 @@ fn capture_frame(
         if let Some(cached) = capture.frame_cache.remove(index) {
             let png = cached.png.clone();
             capture.frame_cache.push_back(cached);
-            capture.has_captured_frame = true;
             return Ok(png);
         }
     }
@@ -1148,13 +1160,10 @@ fn capture_frame(
     });
     writeln!(capture.stdin, "{request}").map_err(|error| failed(format!("Could not send preview seek: {error}")))?;
     capture.stdin.flush().map_err(|error| failed(format!("Could not flush preview seek: {error}")))?;
-    // The first request includes the browser's page load and WebGL check;
-    // later seeks reuse that page and only need the short frame deadline.
-    let timeout = if !capture.has_captured_frame {
-        Duration::from_secs(10)
-    } else {
-        Duration::from_secs(3)
-    };
+    // A composition switch or LRU page eviction can require a cold browser
+    // navigation, iframe readiness and WebGL validation. The helper bounds
+    // those stages to 65 seconds; leave a small transport/OS scheduling margin.
+    let timeout = Duration::from_secs(75);
     let deadline = Instant::now() + timeout;
     let response = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -1168,15 +1177,12 @@ fn capture_frame(
                 mpsc::RecvTimeoutError::Disconnected =>
                     "HyperFrames monitor browser disconnected".to_owned(),
             }))?;
-        let same_frame = response.header.get("compositionId").and_then(Value::as_str) == Some(composition_id)
-            && response.header.get("frameIndex").and_then(Value::as_u64) == Some(frame_index)
-            && response.header.get("frameRate").and_then(Value::as_f64) == Some(frame_rate)
-            && response.header.get("timeSeconds").and_then(Value::as_f64) == Some(capture_time);
-        if response.header.get("id").and_then(Value::as_u64) == Some(id) || same_frame {
+        if response.header.get("id").and_then(Value::as_u64) == Some(id) {
             break response;
         }
-        // A previous request can finish after its caller timed out. Reuse it
-        // only when its composition and exact source-frame identity match.
+        // Discard every late response by request ID. Matching only composition
+        // and time is insufficient because an older request may carry a
+        // different transform for the same source frame.
     };
     let header = response.header;
     if header.get("ok").and_then(Value::as_bool) != Some(true) {
@@ -1214,7 +1220,6 @@ fn capture_frame(
     {
         return Err(failed("HyperFrames binary PNG failed its bounded length, SHA-256 or RGBA8 header validation"));
     }
-    capture.has_captured_frame = true;
     if bytes.len() <= MAX_PREVIEW_FRAME_CACHE_BYTES {
         while capture.frame_cache.len() >= MAX_PREVIEW_FRAME_CACHE_ENTRIES
             || capture.frame_cache_bytes.saturating_add(bytes.len()) > MAX_PREVIEW_FRAME_CACHE_BYTES
