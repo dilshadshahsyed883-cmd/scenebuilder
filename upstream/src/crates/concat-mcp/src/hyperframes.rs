@@ -27,6 +27,7 @@ const MAX_MOTION_ASSERTIONS: usize = 128;
 const MAX_MOTION_SELECTOR_BYTES: usize = 512;
 const DEFAULT_PAGE_SIZE: usize = 100;
 const DEFAULT_CATALOG_LIMIT: usize = 50;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[path = "hyperframes_render_jobs.rs"]
 mod render_jobs;
@@ -63,8 +64,12 @@ pub fn preview_invalidate(project_root: &str) {
 }
 
 /// Stop project-owned browser capture when the GUI closes the project.
-pub fn project_closed(path: &str) {
-    render_jobs::project_closed(path);
+pub fn project_closed(path: &str) -> Result<(), ApiError> {
+    render_jobs::project_closed(path)
+}
+
+pub fn prepare_project_delete(path: &str) -> Result<(), ApiError> {
+    render_jobs::prepare_project_delete(path)
 }
 
 #[path = "hyperframes_captions.rs"]
@@ -72,9 +77,13 @@ mod captions;
 #[path = "hyperframes_media_audit.rs"]
 mod media_audit;
 
-pub(crate) fn shutdown() {
-    render_jobs::shutdown();
-    render_jobs::preview_shutdown();
+pub(crate) fn shutdown() -> Result<(), ApiError> {
+    let mut errors = Vec::new();
+    if let Err(error) = render_jobs::shutdown() { errors.push(error.message); }
+    if let Err(error) = render_jobs::preview_shutdown() { errors.push(error.message); }
+    if errors.is_empty() { Ok(()) } else {
+        Err(failed(format!("HyperFrames shutdown cleanup incomplete: {}", errors.join("; "))))
+    }
 }
 
 pub fn is_action(name: &str) -> bool {
@@ -868,7 +877,7 @@ fn run_cli_resolved(cli: &CliCommand, arguments: &[String], cwd: &Path, timeout_
         if let Some(control) = control {
             control.logs(&stdout_path, &stderr_path);
             if control.cancelled() {
-                stop_cli_tree(&mut child);
+                stop_cli_tree(&mut child)?;
                 let _ = fs::remove_file(&stdout_path);
                 let _ = fs::remove_file(&stderr_path);
                 return Err(refused("HyperFrames render was cancelled"));
@@ -878,7 +887,7 @@ fn run_cli_resolved(cli: &CliCommand, arguments: &[String], cwd: &Path, timeout_
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(100)),
             Ok(None) => {
-                stop_cli_tree(&mut child);
+                stop_cli_tree(&mut child)?;
                 let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
                 let _ = fs::remove_file(&stdout_path);
                 let _ = fs::remove_file(&stderr_path);
@@ -888,7 +897,7 @@ fn run_cli_resolved(cli: &CliCommand, arguments: &[String], cwd: &Path, timeout_
                 )));
             }
             Err(error) => {
-                stop_cli_tree(&mut child);
+                stop_cli_tree(&mut child)?;
                 let _ = fs::remove_file(&stdout_path);
                 let _ = fs::remove_file(&stderr_path);
                 return Err(failed(format!("Could not wait for HyperFrames: {error}")));
@@ -914,14 +923,44 @@ fn run_cli_resolved(cli: &CliCommand, arguments: &[String], cwd: &Path, timeout_
     })
 }
 
-fn stop_cli_tree(child: &mut std::process::Child) {
+fn stop_cli_tree(child: &mut std::process::Child) -> Result<(), ApiError> {
+    let pid=child.id();
+    if child.try_wait().map_err(|e|failed(format!("Could not inspect owned HyperFrames process {pid}: {e}")))?.is_some(){return Ok(());}
     #[cfg(windows)]
-    { let _ = Command::new("taskkill").args(["/PID", &child.id().to_string(), "/T", "/F"]).status(); }
+    {
+        use std::os::windows::process::CommandExt;
+        let output=Command::new("taskkill").args(["/PID",&pid.to_string(),"/T","/F"])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW).output()
+            .map_err(|e|failed(format!("Could not terminate owned HyperFrames process tree (PID {pid}): {e}")))?;
+        if !output.status.success()&&child.try_wait().map_err(|e|failed(e.to_string()))?.is_none(){
+            return Err(failed(format!("Could not terminate owned HyperFrames process tree (PID {pid}): {}",tail(&String::from_utf8_lossy(&output.stderr),800))));
+        }
+    }
     #[cfg(unix)]
-    { let _ = Command::new("kill").args(["-KILL", "--", &format!("-{}", child.id())]).status(); }
-    let _ = child.kill();
-    let _ = child.wait();
+    {
+        let group=format!("-{pid}");
+        let _=Command::new("kill").args(["-TERM","--",&group]).status();
+        let grace=Instant::now()+Duration::from_secs(2);
+        while Instant::now()<grace{
+            if child.try_wait().map_err(|e|failed(e.to_string()))?.is_some(){return Ok(());}
+            thread::sleep(Duration::from_millis(25));
+        }
+        if child.try_wait().map_err(|e|failed(e.to_string()))?.is_none(){
+            let output=Command::new("kill").args(["-KILL","--",&group]).output().map_err(|e|failed(e.to_string()))?;
+            if !output.status.success()&&child.try_wait().map_err(|e|failed(e.to_string()))?.is_none(){
+                return Err(failed(format!("Could not force-stop owned HyperFrames process tree (PID {pid})")));
+            }
+        }
+    }
+    let deadline=Instant::now()+Duration::from_secs(5);
+    loop{
+        if child.try_wait().map_err(|e|failed(format!("Could not verify owned HyperFrames process {pid}: {e}")))?.is_some(){return Ok(());}
+        if Instant::now()>=deadline{return Err(failed(format!("Owned HyperFrames process tree (PID {pid}) did not exit after bounded termination")));}
+        thread::sleep(Duration::from_millis(25));
+    }
 }
+
 
 fn tail(value: &str, maximum: usize) -> String {
     if value.chars().count() <= maximum {

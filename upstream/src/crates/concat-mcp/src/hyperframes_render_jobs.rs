@@ -989,7 +989,7 @@ pub(super) fn preview_frame_for_composition_at_rate(
     let server_url = preview.server_url.unwrap_or_else(|| format!("http://127.0.0.1:{}", preview.port));
     let capture = ensure_capture_session(&root, &workspace, &server_url)?;
     if let Err(error) = reload_capture_if_changed(&root, &workspace) {
-        stop_capture(&root);
+        let _ = stop_capture(&root);
         return Err(error);
     }
     capture_frame(&capture, composition_id, time, frame_rate, width, height, &transform)
@@ -1179,7 +1179,6 @@ pub(super) fn preview_status(args: Value) -> Result<Value, ApiError> {
     }
     let cli = parse_json_output(&output.stdout, "preview status")?;
     let result = cli.get("result").unwrap_or(&cli);
-    let state = result.get("state").and_then(Value::as_str).unwrap_or("");
     let is_running = preview_is_running(&cli);
     let (studio_url, server_url) = preview_urls(&cli);
     if let Ok(mut registry) = previews().lock() {
