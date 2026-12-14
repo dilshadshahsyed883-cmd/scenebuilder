@@ -406,7 +406,7 @@ mod native_recycle {
     }
 
     fn restart_manager_lockers(root: &Path) -> Result<Vec<String>, String> {
-        let mut resources = vec![root.to_path_buf()];
+        let mut resources = Vec::new();
         let mut pending = vec![root.to_path_buf()];
         const MAX_REGISTERED_FILES: usize = 4096;
         while let Some(folder) = pending.pop() {
@@ -426,6 +426,9 @@ mod native_recycle {
             if resources.len() >= MAX_REGISTERED_FILES { break; }
         }
 
+        if resources.is_empty() {
+            return Ok(Vec::new());
+        }
         let wide_resources = resources.iter()
             .map(|path| path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>())
             .collect::<Vec<_>>();
@@ -471,14 +474,22 @@ mod native_recycle {
             } else if status.0 != 0 {
                 return Err(format!("Restart Manager process details failed (0x{:08X})", status.0));
             }
+            let more_available = needed as usize > processes.len();
             processes.truncate((count as usize).min(processes.len()));
-            let details = processes.iter().map(|process| {
+            let total = processes.len();
+            let mut details = processes.iter().take(10).map(|process| {
                 let end = process.strAppName.iter().position(|character| *character == 0)
                     .unwrap_or(process.strAppName.len());
                 let name = String::from_utf16_lossy(&process.strAppName[..end]);
                 let name = if name.is_empty() { "Unknown process".to_owned() } else { name };
                 format!("{name} (PID {})", process.Process.dwProcessId)
             }).collect::<Vec<_>>();
+            if total > 10 {
+                details.push(format!("{} additional process entries omitted", total - 10));
+            }
+            if more_available {
+                details.push("More locking processes may be present".to_owned());
+            }
             return Ok(details);
         }
         Err("Restart Manager process list changed repeatedly during inspection".into())
