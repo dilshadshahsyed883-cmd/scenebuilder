@@ -185,8 +185,9 @@ try {
     }
     $restoredProject=Get-Content -LiteralPath (Join-Path $restored "concat.json") -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($restoredProject.timelines[0].clips[0].extra.hyperframesWorkspace -cne "HyperFrames" -or
+        $restoredProject.timelines[0].clips[1].hyperframesWorkspace -cne "HyperFrames" -or
         !(Test-Path -LiteralPath (Join-Path $restored "HyperFrames\compositions\intro.html") -PathType Leaf)) {
-        throw "Worker restore did not relink the native HyperFrames Layer to its portable workspace."
+        throw "Worker restore did not relink both nested and direct native HyperFrames Layer references to the portable workspace."
     }
     if ((Get-FileHash -LiteralPath $queueZip).Hash -ne $queueHash) {
         throw "Offline ZIP modified the existing GPU queue archive"
