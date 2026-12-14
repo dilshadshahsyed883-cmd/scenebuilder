@@ -8,7 +8,9 @@ filename is historical; its remote branch verification must target `main`.
 ## Source and security acceptance (Steps 1–3)
 
 1. Start only from a reviewed exact first-parent commit on **`main`** with
-   successful Web essential and admin security CI. All work must be merged by
+   successful Web essential and admin security CI. Manually dispatch both
+   named Web workflows from `main` for the exact approved SHA; the release
+   guard verifies those `workflow_dispatch` runs. All work must be merged by
    PR into `main` before release. The terminal operator verifies both Web CI
    results for the approved SHA; the guard verifies that SHA is on main's
    first-parent history and that its entire `scenebuilder-web/` tree and root
@@ -94,4 +96,4 @@ is intentionally for creating a site when no Scene Builder vhost exists. Do not
 replace ACME challenge routes or alter existing Scene Nginx blocks.
 
 ## CI-gated runtime reuse
-The manual terminal wrapper now verifies successful main-push runs of both Web CI workflows for the approved SHA before installing the helper. The existing first-parent and unchanged Web-tree/workflow checks still permit later GPU/desktop-only commits. No VPS full regression suite; shared immutable dependencies are keyed by declared build/runtime requirements and host interpreter identity. Each release retains its own venv and installed application. Keep every shared runtime referenced by a retained release. Host import/pip checks, SQLite backup, local-admin and service rollback gates are retained. No EXE/GPU build or deployment is part of these Web changes.
+The manual terminal wrapper now verifies successful `workflow_dispatch` runs of both Web CI workflows from `main` for the approved SHA before installing the helper. The existing first-parent and unchanged Web-tree/workflow checks still permit later GPU/desktop-only commits. No VPS full regression suite; shared immutable dependencies are keyed by declared build/runtime requirements and host interpreter identity. Each release retains its own venv and installed application. Keep every shared runtime referenced by a retained release. Host import/pip checks, SQLite backup, local-admin and service rollback gates are retained. No EXE/GPU build or deployment is part of these Web changes.
