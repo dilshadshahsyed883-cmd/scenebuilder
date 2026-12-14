@@ -438,7 +438,7 @@ mod native_recycle {
 
         let mut handle = 0u32;
         let mut session_key = [0u16; 33];
-        let start = unsafe { RmStartSession(&mut handle, 0, PWSTR(session_key.as_mut_ptr())) };
+        let start = unsafe { RmStartSession(&mut handle, Some(0), PWSTR(session_key.as_mut_ptr())) };
         if start.0 != 0 {
             return Err(format!("Restart Manager session start failed (0x{:08X})", start.0));
         }
