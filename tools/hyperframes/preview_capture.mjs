@@ -11,8 +11,18 @@ const previewUrl = process.env.HYPERFRAMES_PREVIEW_URL;
 const userDataDir = process.env.HYPERFRAMES_USER_DATA_DIR;
 if (!browserPath || !previewUrl || !userDataDir) throw new Error("Browser path, preview URL and isolated profile are required");
 const maxPages = Math.max(1, Math.min(4, Number(process.env.HYPERFRAMES_MAX_PAGES) || 4));
-const softwareRenderer = /swiftshader|llvmpipe|softpipe|software rasterizer/i;
+// This helper serves the desktop monitor, not the remote CUDA worker. Local
+// PNG capture needs hardware compositing/WebGL, but no NVIDIA PCI/CUDA match.
+// The worker keeps its separate, strict helper under cloud_render/.
+const softwareRenderer = /swiftshader|llvmpipe|softpipe|lavapipe|software|swrast|microsoft basic render|\bwarp\b|gdi generic/i;
+const hardwareVendor = /intel|nvidia|\bamd\b|\bati\b|radeon|apple|qualcomm|adreno|\barm\b|mali/i;
 const enabled = value => typeof value === "string" && value.startsWith("enabled");
+const requireHardwareRenderer = (renderer, vendor, context) => {
+  const identity = `${renderer || ""} ${vendor || ""}`;
+  if (!renderer || softwareRenderer.test(identity) || !hardwareVendor.test(identity)) {
+    throw new Error(`${context} requires verified hardware WebGL (software rendering is unsupported): ${renderer || "unknown"}`);
+  }
+};
 const frameProtocolVersion = 2;
 let browser;
 const pages = new Map();
@@ -41,10 +51,7 @@ const reloadPages = async () => {
     await page.reload({ waitUntil: "domcontentloaded", timeout: 45000 });
     await waitForComposition(page);
     const renderer = await pageRenderer(page);
-    if (!renderer.renderer || softwareRenderer.test(renderer.renderer)
-        || !/nvidia/i.test(renderer.renderer + renderer.vendor)) {
-      throw new Error("Reloaded composition is not using NVIDIA hardware WebGL: " + (renderer.renderer || "unknown"));
-    }
+    requireHardwareRenderer(renderer.renderer, renderer.vendor, "Reloaded desktop composition");
     page.__sceneBuilderGpu = renderer;
   }
 };
@@ -97,9 +104,7 @@ const getPage = async compositionId => {
     });
     await waitForComposition(page);
     const renderer = await pageRenderer(page);
-    if (!renderer.renderer || softwareRenderer.test(renderer.renderer) || !/nvidia/i.test(renderer.renderer + renderer.vendor)) {
-      throw new Error("Composition page is not using NVIDIA hardware WebGL: " + (renderer.renderer || "unknown"));
-    }
+    requireHardwareRenderer(renderer.renderer, renderer.vendor, "Desktop composition");
     page.__sceneBuilderGpu = renderer;
     pages.set(compositionId, page);
     return page;
@@ -132,25 +137,26 @@ try {
   const features = gpu.featureStatus || {};
   const gpuCompositing = enabled(features.gpu_compositing);
   const webglEnabled = enabled(features.webgl) || enabled(features.webgl2);
-  const activeDevices = (gpu.devices || []).filter(device => device && device.active === true);
-  if (!gpuRenderer || softwareRenderer.test(gpuRenderer) || !gpuCompositing || !webglEnabled
-      || !/nvidia/i.test(gpuRenderer + gpuVendor) || activeDevices.length !== 1) {
-    throw new Error("NVIDIA hardware GPU compositing/WebGL and one active physical GPU were not verified: " + gpuRenderer);
+  requireHardwareRenderer(gpuRenderer, gpuVendor, "Desktop HyperFrames preview");
+  if (!gpuCompositing || !webglEnabled) {
+    throw new Error(`Desktop HyperFrames preview requires hardware GPU compositing and WebGL: ${gpuRenderer} (compositing=${features.gpu_compositing || "unavailable"}, webgl=${features.webgl || "unavailable"}, webgl2=${features.webgl2 || "unavailable"})`);
   }
-  const activeDevice = activeDevices[0];
-  const gpuDevice = {
+  // Chrome's active/PCI fields are diagnostic only on the desktop. Hybrid
+  // laptops may expose multiple adapters or omit the active-device marker.
+  // No CUDA transfer or device-identity certification is claimed here.
+  const activeDevices = (gpu.devices || []).filter(device => device && device.active === true);
+  const activeDevice = activeDevices.length === 1 ? activeDevices[0] : null;
+  const gpuDevice = activeDevice ? {
     vendorId: Number(activeDevice.vendorId),
     deviceId: Number(activeDevice.deviceId),
     deviceString: String(activeDevice.deviceString || ""),
     vendorString: String(activeDevice.vendorString || ""),
     driverVendor: String(activeDevice.driverVendor || ""),
     driverVersion: String(activeDevice.driverVersion || "")
-  };
-  if (gpuDevice.vendorId !== 0x10de || !Number.isInteger(gpuDevice.deviceId) || gpuDevice.deviceId <= 0) {
-    throw new Error("Chrome did not expose a valid NVIDIA PCI vendor/device identity");
-  }
+  } : null;
   process.stdout.write(JSON.stringify({
     ready: true, protocolVersion: frameProtocolVersion, gpuRenderer, gpuVendor,
+    gpuPolicy: "desktop-hardware-preview",
     gpuFeatures: { gpuCompositing, webglEnabled },
     gpuDevice, activeGpuDeviceCount: activeDevices.length
   }) + "\n");

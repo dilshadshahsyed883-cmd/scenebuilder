@@ -68,6 +68,12 @@ ChatGPT reads the narration and decides the visual treatment, layout, motion and
 
 ## Requirements
 
+- Native desktop monitor preview requires verified hardware GPU compositing and
+  WebGL. Intel, AMD and NVIDIA adapters are accepted; software renderers such as
+  SwiftShader, llvmpipe and WARP are refused. Desktop preview does not require a
+  single active adapter or NVIDIA PCI identity, and its PNG capture does not
+  certify CUDA interoperability. The remote GPU worker uses a separate capture
+  helper and retains its NVIDIA/device-identity, CUDA and NVENC requirements.
 - Node.js 22.19.0 or newer.
 - HyperFrames CLI: npm install -g hyperframes.
 - FFmpeg/FFprobe and a working Chrome/HyperFrames browser installation.
