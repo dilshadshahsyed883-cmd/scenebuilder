@@ -3049,11 +3049,16 @@ impl State {
                 .map_or(!alignment.video_scores.is_empty(), |selection| selection.videos_enabled)
         });
         let mut selection = crate::c_builder_intelligence::automatic_selection(&alignment, videos_enabled);
-        // Automatic percentages are defaults; explicit user choices always win.
+        // Explicit selections authored in the project JSON override automatic defaults,
+        // while newly discovered groups still receive narration-derived defaults.
         let available_images=self.assets.iter().filter(|asset|asset.kind=="image")
             .map(|asset|asset.keyword.clone()).collect::<BTreeSet<_>>();
         let available_videos=self.assets.iter().filter(|asset|asset.kind=="video")
             .map(|asset|asset.keyword.clone()).collect::<BTreeSet<_>>();
+        if let Some(existing)=current.media_selection.as_ref(){
+            merge_manual_keyword_overrides(&mut selection.images,&existing.images,&available_images)?;
+            merge_manual_keyword_overrides(&mut selection.videos,&existing.videos,&available_videos)?;
+        }
         // Learned preferences seed future projects; corrections made in the
         // current project take precedence over those long-term defaults.
         let learned_images=learned_rules_for_library(&self.learned_image_rules,&available_images,70);

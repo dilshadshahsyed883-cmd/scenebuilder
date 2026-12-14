@@ -4340,8 +4340,19 @@ fn c_builder_load_input(studio:&mut Studio,path:std::path::PathBuf,folder:bool){
 }
 fn c_builder_load_input_with_mode(studio:&mut Studio,path:std::path::PathBuf,folder:bool,refresh:bool){
     if studio.c_builder.scanning||studio.c_builder.intro_scanning||studio.cb_pending_used.is_some(){return;}
-    if folder{studio.c_builder.project_folder=path.to_string_lossy().into_owned();}
-    let assets=studio.c_builder.assets.clone();
+    if folder{
+        studio.c_builder.project_folder=path.to_string_lossy().into_owned();
+        if !refresh{
+            studio.c_builder.assets.clear();
+            studio.c_builder.folder.clear();
+            studio.c_builder.keyword_summary.clear();
+            studio.c_builder.narration.clear();
+            studio.c_builder.narration_json.clear();
+            studio.c_builder.narration_audio_stamp=None;
+            studio.c_builder.project_package=None;
+        }
+    }
+    let assets=if folder{Vec::new()}else{studio.c_builder.assets.clone()};
     let selected_audio=(!studio.c_builder.narration.is_empty() && !studio.c_builder.project_package.as_ref().is_some_and(|p|p.root.is_some()))
         .then(||std::path::PathBuf::from(&studio.c_builder.narration));
     let cache=studio.host.dirs.data.clone();
@@ -4402,7 +4413,8 @@ fn c_builder_load_input_with_mode(studio:&mut Studio,path:std::path::PathBuf,fol
                 let kind=if package.sections.len()>1{"Section project"}else{"Single narration project"};
                 let summary=format!("{kind} — {}: {} audio(s), {:.2}s narration, {} supporting clips. {}",
                     package.name,package.sections.len(),package.duration(),package.placements.len(),
-                    if package.analysis.is_some(){"Narration text ready; available transcripts validated."}else{"No transcript; manual media selection available."});
+                    if package.analysis.is_some(){"Narration text ready; available transcripts validated."}else{"No transcript; duration-based coverage ready; manual media selection available."});
+                let clips_folder=package.clips_folder.clone();
                 studio.c_builder.project_package=Some(package);
                 if let Some(alignment)=alignment{
                     if let Err(error)=studio.c_builder.apply_narration_alignment(alignment){studio.notify(&error,true);}
@@ -4411,10 +4423,9 @@ fn c_builder_load_input_with_mode(studio:&mut Studio,path:std::path::PathBuf,fol
                 if studio.c_builder.project_package.as_ref().is_some_and(|p|p.root.is_none())&&changed_audio&&!studio.c_builder.intro_folder.is_empty(){
                     c_builder_intro_scan(studio,std::path::PathBuf::from(&studio.c_builder.intro_folder));
                 }
-                let shared=studio.c_builder.project_package.as_ref().and_then(|p|p.root.as_ref()).and_then(|p|p.parent())
-                    .and_then(|parent|c_builder::direct_child_dir_case_insensitive(parent,"clips").ok().flatten());
-                if let Some(shared)=shared.filter(|path|refresh||studio.c_builder.assets.is_empty()||std::path::Path::new(&studio.c_builder.folder)!=path.as_path()){
-                    c_builder_scan(studio,shared);
+                if let Some(clips_folder)=clips_folder.filter(|path|refresh||studio.c_builder.assets.is_empty()
+                    ||std::path::Path::new(&studio.c_builder.folder)!=path.as_path()){
+                    c_builder_scan(studio,clips_folder);
                 }
             },
             Err(error)=>{
