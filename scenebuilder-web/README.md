@@ -102,6 +102,8 @@ See [Salad idle auto-shutdown](deploy/SALAD_IDLE_AUTOSTOP.md) for the opt-in
 
 ## Main-only guarded VPS staging
 
+Before staging, manually run **Concat Web essential checks** and **Concat Web Admin security checks** from GitHub Actions on branch `main`. Both must complete successfully for the exact reviewed commit; the release guard verifies their `workflow_dispatch` runs and SHA. Do not rely on the reusable parent workflow alone.
+
 After both Web GitHub checks pass on a reviewed `main` commit, use its exact
 40-hex SHA (even if unrelated GPU/EXE commits have advanced `main`) in the VPS terminal. This stages only Scene Builder Web's isolated loopback
 service with a private database/config backup and rollback-aware smoke tests.
