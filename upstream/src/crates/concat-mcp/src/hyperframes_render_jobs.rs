@@ -1558,12 +1558,20 @@ pub(super) fn project_closed(path: &str) -> Result<(), ApiError> {
     let mut errors=Vec::new();
     let mut cancellable = Vec::new();
     for control in controls {
-        match control.state.lock() {
-            Ok(state) if state.phase == "importing" => {
-                errors.push("A HyperFrames render import is still active; deletion is blocked until it finishes".to_owned());
+        // Copy the state decision out of the lock scope before moving the control.
+        // Keeping the MutexGuard temporary alive through the match caused E0505 on
+        // Windows when the non-importing control was queued for cancellation.
+        let is_importing = match control.state.lock() {
+            Ok(state) => state.phase == "importing",
+            Err(_) => {
+                errors.push("HyperFrames render state unavailable during project close".to_owned());
+                continue;
             }
-            Ok(_) => cancellable.push(control),
-            Err(_) => errors.push("HyperFrames render state unavailable during project close".to_owned()),
+        };
+        if is_importing {
+            errors.push("A HyperFrames render import is still active; deletion is blocked until it finishes".to_owned());
+        } else {
+            cancellable.push(control);
         }
     }
     if let Err(e)=cancel_and_join_unimported(cancellable){errors.push(e.message);}
