@@ -963,7 +963,7 @@ fn ensure_capture_session(
         registry.get(&key).cloned()
     };
     if let Some(existing) = existing {
-        let capture = existing.lock().map_err(|_| failed("HyperFrames capture session unavailable"))?;
+        let mut capture = existing.lock().map_err(|_| failed("HyperFrames capture session unavailable"))?;
         let same_server = capture.server_url == server_url;
         let browser_alive = capture.child.try_wait()
             .map_err(|error| failed(error.to_string()))?.is_none();
