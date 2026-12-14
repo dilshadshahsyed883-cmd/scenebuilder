@@ -82,11 +82,29 @@ pub fn hyperframes_preview_invalidate(project_root: &str) {
     hyperframes::preview_invalidate(project_root);
 }
 
-/// Called by the GUI after a project has been saved and released.
-pub fn project_closed(path: &str) {
-    powershell::project_closed(path);
-    hyperframes::project_closed(path);
+/// Run all cleanup owners for one project without touching another project's processes.
+pub fn project_closed(path:&str)->Result<(),String>{
+    let mut errors=Vec::new();
+    if let Err(error)=hyperframes::project_closed(path){errors.push(error.message);}
+    if let Err(error)=powershell::project_closed(path){errors.push(error.message);}
+    if errors.is_empty(){Ok(())}else{Err(format!("Project process cleanup incomplete: {}",errors.join("; ")))}
 }
+
+/// Check for active work that must not be silently interrupted by project deletion.
+pub fn prepare_project_delete(path:&str)->Result<(),String>{
+    hyperframes::prepare_project_delete(path).map_err(|e|e.message)?;
+    powershell::prepare_project_delete(path).map_err(|e|e.message)?;
+    Ok(())
+}
+
+/// Stop every process tree owned by this MCP process.
+pub fn shutdown()->Result<(),String>{
+    let mut errors=Vec::new();
+    if let Err(error)=hyperframes::shutdown(){errors.push(error.message);}
+    if let Err(error)=powershell::shutdown(){errors.push(error.message);}
+    if errors.is_empty(){Ok(())}else{Err(format!("MCP-owned process cleanup incomplete: {}",errors.join("; ")))}
+}
+
 
 /// Serves MCP on standard input and output until the client closes its
 /// end, through the backend `mode` picks. Logs to standard error, which
@@ -102,7 +120,6 @@ pub fn run(mode: Mode) -> Result<(), String> {
     );
     // EOF is the MCP process-lifetime boundary. Reap every job-owned browser,
     // renderer and PowerShell child before returning from the executable.
-    hyperframes::shutdown();
-    powershell::shutdown();
+    shutdown()?;
     Ok(())
 }

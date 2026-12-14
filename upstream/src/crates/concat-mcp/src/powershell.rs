@@ -236,7 +236,10 @@ fn refresh(job: &Job) -> Result<(), ApiError> {
             join_readers(job);
         }
         Ok(None) if Instant::now() >= job.deadline => {
-            stop_tree(process);
+            if let Err(cleanup) = stop_tree(process) {
+                if let Ok(mut state) = job.state.lock() { state.error = Some(cleanup.message.clone()); }
+                return Err(cleanup);
+            }
             *child = None;
             let mut state = job.state.lock().map_err(|_| failed("PowerShell job state unavailable"))?;
             state.phase = "timed_out".into();
@@ -247,7 +250,10 @@ fn refresh(job: &Job) -> Result<(), ApiError> {
         }
         Ok(None) => {}
         Err(error) => {
-            stop_tree(process);
+            if let Err(cleanup) = stop_tree(process) {
+                if let Ok(mut state) = job.state.lock() { state.error = Some(cleanup.message.clone()); }
+                return Err(cleanup);
+            }
             *child = None;
             let mut state = job.state.lock().map_err(|_| failed("PowerShell job state unavailable"))?;
             state.phase = "failed".into();
@@ -300,18 +306,44 @@ fn find_job(args: &Value) -> Result<Arc<Job>, ApiError> {
     Ok(job)
 }
 
-fn stop_tree(child: &mut Child) {
+fn stop_tree(child: &mut Child) -> Result<(), ApiError> {
+    let pid=child.id();
+    if child.try_wait().map_err(|e|failed(format!("Could not inspect owned PowerShell process {pid}: {e}")))?.is_some(){return Ok(());}
     #[cfg(windows)]
     {
-        let mut taskkill = Command::new("taskkill");
-        taskkill.args(["/PID", &child.id().to_string(), "/T", "/F"])
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         use std::os::windows::process::CommandExt;
-        let _ = taskkill.creation_flags(CREATE_NO_WINDOW).status();
+        let output=Command::new("taskkill").args(["/PID",&pid.to_string(),"/T","/F"])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW).output()
+            .map_err(|e|failed(format!("Could not terminate owned PowerShell process tree (PID {pid}): {e}")))?;
+        if !output.status.success()&&child.try_wait().map_err(|e|failed(e.to_string()))?.is_none(){
+            return Err(failed(format!("Could not terminate owned PowerShell process tree (PID {pid}): {}",String::from_utf8_lossy(&output.stderr))));
+        }
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    #[cfg(unix)]
+    {
+        let group=format!("-{pid}");
+        let _=Command::new("kill").args(["-TERM","--",&group]).status();
+        let grace=Instant::now()+Duration::from_secs(2);
+        while Instant::now()<grace{
+            if child.try_wait().map_err(|e|failed(e.to_string()))?.is_some(){return Ok(());}
+            thread::sleep(Duration::from_millis(25));
+        }
+        if child.try_wait().map_err(|e|failed(e.to_string()))?.is_none(){
+            let output=Command::new("kill").args(["-KILL","--",&group]).output().map_err(|e|failed(e.to_string()))?;
+            if !output.status.success()&&child.try_wait().map_err(|e|failed(e.to_string()))?.is_none(){
+                return Err(failed(format!("Could not force-stop owned PowerShell process tree (PID {pid})")));
+            }
+        }
+    }
+    let deadline=Instant::now()+Duration::from_secs(5);
+    loop{
+        if child.try_wait().map_err(|e|failed(format!("Could not verify owned PowerShell process {pid}: {e}")))?.is_some(){return Ok(());}
+        if Instant::now()>=deadline{return Err(failed(format!("Owned PowerShell process tree (PID {pid}) did not exit after bounded termination")));}
+        thread::sleep(Duration::from_millis(25));
+    }
 }
+
 
 fn stop_job(job: &Job, timed_out: bool) -> Result<(), ApiError> {
     refresh(job)?;
@@ -320,8 +352,12 @@ fn stop_job(job: &Job, timed_out: bool) -> Result<(), ApiError> {
         if state.phase != "running" { return Ok(()); }
     }
     let mut child = job.child.lock().map_err(|_| failed("PowerShell child process state unavailable"))?;
-    if let Some(mut process) = child.take() {
-        stop_tree(&mut process);
+    if let Some(process) = child.as_mut() {
+        if let Err(error) = stop_tree(process) {
+            if let Ok(mut state) = job.state.lock() { state.error = Some(error.message.clone()); }
+            return Err(error);
+        }
+        *child = None;
     }
     let mut state = job.state.lock().map_err(|_| failed("PowerShell job state unavailable"))?;
     state.phase = if timed_out { "timed_out" } else { "cancelled" }.into();
@@ -403,6 +439,8 @@ fn execute(args: Value) -> Result<Value, ApiError> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    #[cfg(unix)]
+    { use std::os::unix::process::CommandExt; command.process_group(0); }
     let mut child = command.spawn()
         .map_err(|error| refused(format!("Could not start PowerShell executable {}: {error}", executable.display())))?;
     let stdout_pipe = child.stdout.take().ok_or_else(|| failed("PowerShell stdout pipe unavailable"))?;
@@ -451,25 +489,61 @@ fn execute(args: Value) -> Result<Value, ApiError> {
     })
 }
 
-/// Stop and forget jobs owned by a project when the GUI closes that project.
-/// This prevents a background script from continuing against a project after
-/// the user has left it. Other project sessions in the same MCP process remain
-/// untouched.
-pub fn project_closed(path: &str) {
-    let canonical = Path::new(path).canonicalize().unwrap_or_else(|_| PathBuf::from(path));
-    let selected = {
-        let Ok(mut registry) = jobs().lock() else { return; };
-        let ids: Vec<String> = registry.iter()
-            .filter(|(_, job)| job.project == canonical)
-            .map(|(id, _)| id.clone())
-            .collect();
-        ids.into_iter().filter_map(|id| registry.remove(&id)).collect::<Vec<_>>()
-    };
-    for job in selected {
-        let running = job.state.lock().map(|state| state.phase == "running").unwrap_or(false);
-        if running { let _ = stop_job(&job, false); }
-        join_readers(&job);
+/// Refuse deletion while a project-owned PowerShell script is still active.
+pub fn prepare_project_delete(path:&str)->Result<(),ApiError>{
+    let canonical=Path::new(path).canonicalize().unwrap_or_else(|_|PathBuf::from(path));
+    let selected=jobs().lock().map_err(|_|failed("PowerShell job registry unavailable"))?.values()
+        .filter(|job|job.project==canonical).cloned().collect::<Vec<_>>();
+    for job in selected{
+        refresh(&job)?;
+        let phase=job.state.lock().map_err(|_|failed("PowerShell job state unavailable"))?.phase.clone();
+        let child_alive=job.child.lock().map_err(|_|failed("PowerShell child process state unavailable"))?.is_some();
+        if phase=="running"||child_alive{
+            return Err(refused(format!("Project has an active PowerShell job {} (phase {phase}); stop it before deleting the project",job.id)));
+        }
     }
+    Ok(())
+}
+
+/// Stop and forget PowerShell jobs owned by a project after it is saved and released.
+pub fn project_closed(path:&str)->Result<(),ApiError>{
+    let canonical=Path::new(path).canonicalize().unwrap_or_else(|_|PathBuf::from(path));
+    let selected=jobs().lock().map_err(|_|failed("PowerShell job registry unavailable"))?.iter()
+        .filter(|(_,job)|job.project==canonical).map(|(id,job)|(id.clone(),job.clone())).collect::<Vec<_>>();
+    let mut errors=Vec::new();
+    for (id,job) in selected{
+        if let Err(error)=refresh(&job){errors.push(error.message);continue;}
+        let running=job.state.lock().map(|state|state.phase=="running").unwrap_or(false);
+        if running{
+            if let Err(error)=stop_job(&job,false){errors.push(error.message);continue;}
+        }
+        join_readers(&job);
+        let child_alive=job.child.lock().map(|child|child.is_some()).unwrap_or(true);
+        if child_alive{
+            errors.push(format!("Owned PowerShell process for job {id} is still running"));
+        }else if let Ok(mut registry)=jobs().lock(){
+            registry.remove(&id);
+        }
+    }
+    if errors.is_empty(){Ok(())}else{Err(failed(format!("PowerShell project cleanup incomplete: {}",errors.join("; "))))}
+}
+
+/// Reap all processes owned by this MCP session when its transport closes.
+pub fn shutdown()->Result<(),ApiError>{
+    let active=jobs().lock().map_err(|_|failed("PowerShell job registry unavailable"))?.values().cloned().collect::<Vec<_>>();
+    let mut errors=Vec::new();
+    for job in active{
+        if let Err(error)=refresh(&job){errors.push(error.message);continue;}
+        let running=job.state.lock().map(|state|state.phase=="running").unwrap_or(false);
+        if running{if let Err(error)=stop_job(&job,false){errors.push(error.message);continue;}}
+        join_readers(&job);
+        if job.child.lock().map(|child|child.is_some()).unwrap_or(true){
+            errors.push(format!("Owned PowerShell process for job {} is still running",job.id));
+        }
+    }
+    if errors.is_empty(){Ok(())}else{Err(failed(format!("PowerShell shutdown cleanup incomplete: {}",errors.join("; "))))}
+}
+
 }
 
 /// Reap all processes owned by this MCP session when its transport closes.
