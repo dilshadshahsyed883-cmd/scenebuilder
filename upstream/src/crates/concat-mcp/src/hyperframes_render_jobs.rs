@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Background capture/encoding only. Import remains on the calling MCP backend.
 use super::*;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin};
@@ -1351,9 +1351,6 @@ fn preview_session(args: &Value) -> Result<PreviewSession, ApiError> {
 
 fn preview_is_running(cli: &Value) -> bool {
     let result = cli.get("result").unwrap_or(cli);
-    if result.get("ok").and_then(Value::as_bool) == Some(false) {
-        return false;
-    }
     let state = result.get("state").and_then(Value::as_str).unwrap_or("");
     !matches!(state.to_ascii_lowercase().as_str(), "stopped" | "not-running" | "missing")
 }
@@ -1422,7 +1419,6 @@ pub(super) fn preview_start(args: Value, backend: &mut dyn Backend) -> Result<Va
         "ok":true,
         "sessionId":session.id,
         "phase":session.phase,
-        "alreadyManaged":true,
         "project":root.to_string_lossy(),
         "workspace":workspace.to_string_lossy(),
         "port":session.port,
@@ -1692,6 +1688,56 @@ fn cancel_and_join_unimported(controls: Vec<Arc<Control>>) -> Result<(), ApiErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn preview_session(id: &str, port: u16, phase: &str) -> PreviewSession {
+        PreviewSession {
+            id: id.to_owned(),
+            path: PathBuf::from(format!("project-{id}")),
+            workspace: PathBuf::from(format!("project-{id}/HyperFrames")),
+            port,
+            started: Instant::now(),
+            phase: phase.to_owned(),
+            owned_by_mcp: true,
+            studio_url: None,
+            server_url: None,
+            cli_result: None,
+        }
+    }
+
+    #[test]
+    fn preview_port_allocator_skips_busy_and_other_project_ports() {
+        let mut registry = HashMap::new();
+        registry.insert("other".to_owned(), preview_session("other", 3003, "running"));
+        let selected = select_available_preview_port(3002, &registry, &HashSet::new(), |port| port != 3002);
+        assert_eq!(selected, Some(3004));
+    }
+
+    #[test]
+    fn stopped_preview_sessions_do_not_reserve_their_ports() {
+        let mut registry = HashMap::new();
+        registry.insert("stopped".to_owned(), preview_session("stopped", 3002, "stopped"));
+        let selected = select_available_preview_port(3002, &registry, &HashSet::new(), |_| true);
+        assert_eq!(selected, Some(3002));
+    }
+
+    #[test]
+    fn preview_url_port_is_read_from_the_actual_server_url() {
+        assert_eq!(preview_url_port("http://127.0.0.1:3004/index.html"), Some(3004));
+        assert_eq!(preview_url_port("http://localhost:3100"), Some(3100));
+        assert_eq!(preview_url_port("http://localhost"), None);
+    }
+
+    #[test]
+    fn preview_details_reject_a_port_url_mismatch() {
+        let cli = json!({
+            "result": {
+                "port": 3002,
+                "serverUrl": "http://127.0.0.1:3004"
+            }
+        });
+        assert!(preview_server_details(&cli, None).is_err());
+    }
+
     #[test]
     fn workspace_lock_excludes_parallel_renders_and_releases_on_drop() {
         let dir = tempfile::tempdir().unwrap();
