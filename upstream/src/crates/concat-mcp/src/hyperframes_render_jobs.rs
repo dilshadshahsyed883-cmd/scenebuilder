@@ -874,7 +874,6 @@ fn reload_capture_if_changed(root: &Path, workspace: &Path) -> Result<(), ApiErr
         }
         capture.frame_cache.clear();
         capture.frame_cache_bytes = 0;
-        capture.has_captured_frame = false;
         capture.last_workspace_revision = current_revision;
         return Ok(());
     }
