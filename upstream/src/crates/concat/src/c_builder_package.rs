@@ -891,12 +891,12 @@ mod video_speed_tests {
         fs::create_dir(&root).unwrap();root
     }
     fn video_asset(path:&Path)->cb::Asset{
-        serde_json::from_value(json!({"path":path,"keyword":"footwork","kind":"video","size":1,"modified_ns":1,
+        serde_json::from_value(json!({"path":path.to_string_lossy().into_owned(),"keyword":"footwork","kind":"video","size":1,"modified_ns":1,
             "duration":10.0,"width":1920,"height":1080,"frame_rate":30.0,"frame_rate_fraction":"30/1",
             "video_codec":"h264","audio_codec":"aac","has_audio":true,"used_count":0})).unwrap()
     }
     #[test]
-    fn speed_rules_resolve_inside_clips_and_apply_to_every_use_of_the_source(){
+    fn speed_rules_resolve_inside_clips_and_apply_per_occurrence(){
         let root=scratch().canonicalize().unwrap();
         let clips=root.join("Clips");fs::create_dir(&clips).unwrap();
         let path=clips.join("footwork.mp4");fs::write(&path,b"video").unwrap();
@@ -925,6 +925,7 @@ mod video_speed_tests {
         let mut package=ProjectPackage::empty(Some(root.clone()),"story".into());
         package.clips_folder=Some(clips);
         assert!(package.resolve_video_speeds(&json!({"videoSpeeds":[{"mediaFilename":"footwork.mp4","speed":0.01}]})).is_err());
+        assert!(package.resolve_video_speeds(&json!({"videoSpeeds":[{"mediaFilename":"footwork.mp4","occurrence":0,"speed":1.0}]})).is_err());
         assert!(package.resolve_video_speeds(&json!({"videoSpeeds":[
             {"mediaFilename":"footwork.mp4","speed":1.0},{"mediaFilename":"footwork.mp4","speed":1.5}
         ]})).is_err());
@@ -973,5 +974,20 @@ mod timeline_instruction_tests {
         assert_eq!(intervals[0].timeline_start_us,1_000_000);
         assert_eq!(intervals[1].timeline_start_us,4_000_000);
         assert_eq!(intervals.iter().map(|p|p.duration_us).sum::<u64>(),2_000_000);
+    }
+}
+
+#[cfg(test)]
+mod manifest_fallback_tests {
+    use super::*;
+    #[test]
+    fn valid_project_manifest_survives_a_malformed_secondary_candidate(){
+        let root=std::env::temp_dir().join(format!("cb-manifest-fallback-{}-{}",std::process::id(),cb::random_seed()));
+        fs::create_dir(&root).unwrap();fs::create_dir(root.join("Narration")).unwrap();
+        fs::write(root.join("main_story.json"),b"{ malformed").unwrap();
+        let project=root.join("story.json");
+        fs::write(&project,json!({"schema":SCHEMA,"version":1,"sections":[{"id":"S1","audio":"voice.mp3"}]}).to_string()).unwrap();
+        assert_eq!(discover_manifest(&root).unwrap(),Some(project));
+        fs::remove_dir_all(root).unwrap();
     }
 }
