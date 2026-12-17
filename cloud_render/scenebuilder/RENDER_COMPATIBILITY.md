@@ -1,6 +1,7 @@
 # Scene Builder EXE ↔ Salad GPU render compatibility contract
 
 **Owner:** `dilshadshahsyed883-cmd/scenebuilder` (desktop packaging and Salad worker).
+**HyperFame:** HyperFame's native GPU Worker adapter consumes this same CUDA/NVENC image and Concat ZIP contract; it does not require a separate renderer image.
 **VPS_1 role:** authenticated, bounded ZIP relay and persistent queue only; no video-feature gatekeeping.
 
 ## Explicit versioned handshake
