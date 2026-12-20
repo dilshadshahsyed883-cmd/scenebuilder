@@ -139,6 +139,35 @@ mod tests {
     }
 
     #[test]
+    fn fingerprint_tracks_the_complete_family_not_a_filtered_page() {
+        let complete = vec![
+            json!({"id":"one","name":"One"}),
+            json!({"id":"two","name":"Two"}),
+        ];
+        let visible = vec![complete[0].clone()];
+        let first = page_with_fingerprint(
+            visible.clone(), complete.clone(),
+            &json!({"family":"effect","collection":"featured"}),
+        ).unwrap();
+        let second = page_with_fingerprint(
+            visible, complete.clone(),
+            &json!({"family":"effect","collection":"recent"}),
+        ).unwrap();
+        assert_eq!(first["catalogueFingerprint"], second["catalogueFingerprint"]);
+
+        let changed_complete = vec![
+            complete[0].clone(),
+            json!({"id":"two","name":"Renamed"}),
+        ];
+        let changed = page_with_fingerprint(
+            vec![changed_complete[0].clone()],
+            changed_complete,
+            &json!({"family":"effect","collection":"featured"}),
+        ).unwrap();
+        assert_ne!(first["catalogueFingerprint"], changed["catalogueFingerprint"]);
+    }
+
+    #[test]
     fn invalid_pagination_is_rejected() {
         let entries = vec![json!({"id":"fade","name":"Fade"})];
         assert!(page(entries.clone(), &json!({"family":"animation","limit":101})).is_err());
