@@ -907,6 +907,9 @@ impl Studio {
                 );
             }
         }
+        // Keep the fingerprint tied to the complete native family, not
+        // the currently selected collection or availability subset.
+        let fingerprint_entries = entries.clone();
         if args.get("availability").is_some()
             && family != concat_mcp::capabilities::CatalogueFamily::OverlayAsset
         {
@@ -971,7 +974,9 @@ impl Studio {
                 row["favorite"] = json!(starred);
             }
         }
-        let mut page = catalogue_page(entries, args)?;
+        let mut page = concat_mcp::catalogue::page_with_fingerprint(
+            entries, fingerprint_entries, args,
+        ).map_err(|error| invalid(&error))?;
         page["collections"] = json!(collections);
         page["capability"] =
             concat_mcp::capabilities::catalogue_family_report("live", family.as_str());
