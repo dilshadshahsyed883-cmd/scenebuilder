@@ -897,20 +897,13 @@ impl Studio {
                 }
             }
             concat_mcp::capabilities::CatalogueFamily::Caption => {
-                for preset in self
-                    .text_presets
-                    .iter()
-                    .filter(|p| p.id.starts_with("cuda-caption."))
-                {
-                    entries.push(
-                        json!({"id":&preset.id,"name":&preset.name,"tool":"caption_configure",
-                        "mode":"apply","customSettingsSupported":false}),
-                    );
-                }
+                // Use the same shipped + user-managed caption catalogue as
+                // Headless so SB Controller sees identical IDs and settings.
+                entries = concat_api::caption_presets::builtin_caption_catalogue(settings)?;
                 entries.extend(
                     concat_api::caption_presets::list(&self.host.dirs.config)?
                         .iter()
-                        .map(|p| p.catalogue(settings)),
+                        .map(|preset| preset.catalogue(settings)),
                 );
             }
         }
