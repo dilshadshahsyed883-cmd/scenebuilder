@@ -119,6 +119,7 @@ impl State{
         }
         if args["selectedOnly"]==true{return Err(refused("Headless has no GUI selection; specify clip IDs or track/time scope"));}
         let mut out=production::inspect(action,&view,args)?;
+        out["revision"]=json!(production::revision(&view["project"]));
         if action=="editing_capabilities"{
             crate::capabilities::decorate_editing_capabilities(&mut out,"headless");
             out["guiSelection"]=json!(false);
