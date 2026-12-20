@@ -110,7 +110,7 @@ impl State{
                 }
             }
             let rows=entries.as_array().cloned().ok_or_else(||invalid("Missing preset catalogue entries"))?;
-            let mut page=crate::catalogue::page(rows,args).map_err(invalid)?;
+            let mut page=crate::catalogue::page(rows,args).map_err(|error| invalid(&error))?;
             page["collections"]=json!(collections);
             page["revision"]=json!(production::revision(&view["project"]));
             page["capability"]=crate::capabilities::catalogue_family_report("headless",family.as_str());
