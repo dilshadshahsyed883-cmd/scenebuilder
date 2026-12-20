@@ -82,6 +82,7 @@ impl State{
                 }
             }
             if let Some(rows)=entries.as_array_mut().filter(|_|!matches!(family,crate::capabilities::CatalogueFamily::Sfx|crate::capabilities::CatalogueFamily::EditingTemplate|crate::capabilities::CatalogueFamily::ProjectStyle|crate::capabilities::CatalogueFamily::OverlayAsset)){for row in rows{let key=match family{crate::capabilities::CatalogueFamily::Animation=>"physicsMotionFavourites",crate::capabilities::CatalogueFamily::Canvas=>"canvasPresetFavourites",crate::capabilities::CatalogueFamily::Overlay=>"overlayFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
+            let fingerprint_entries=entries.as_array().cloned().ok_or_else(||invalid("Missing preset catalogue entries"))?;
             let mut collections=Vec::new();
             if args.get("availability").is_some()&&family!=crate::capabilities::CatalogueFamily::OverlayAsset{return Err(invalid("Availability filtering applies only to overlay-asset catalogues"));}
             if matches!(family,crate::capabilities::CatalogueFamily::Overlay|crate::capabilities::CatalogueFamily::OverlayAsset){
@@ -110,7 +111,7 @@ impl State{
                 }
             }
             let rows=entries.as_array().cloned().ok_or_else(||invalid("Missing preset catalogue entries"))?;
-            let mut page=crate::catalogue::page(rows,args).map_err(|error| invalid(&error))?;
+            let mut page=crate::catalogue::page_with_fingerprint(rows,fingerprint_entries,args).map_err(|error| invalid(&error))?;
             page["collections"]=json!(collections);
             page["revision"]=json!(production::revision(&view["project"]));
             page["capability"]=crate::capabilities::catalogue_family_report("headless",family.as_str());
