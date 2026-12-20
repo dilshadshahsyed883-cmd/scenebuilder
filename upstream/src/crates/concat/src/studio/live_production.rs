@@ -992,6 +992,11 @@ impl Studio {
     }
 
     pub(super) fn live_inspect(&self, action: &str, args: &Value) -> Result<Reply, ApiError> {
+        if action == "hyperfame_sync_snapshot" {
+            let project = serde_json::to_value(self.project()).map_err(|e| ApiError::failed(e.to_string()))?;
+            return Ok(Reply::Document(json!({"version":1,
+                "revision":concat_mcp::production::revision(&project),"timelineId":self.timeline().id})));
+        }
         if action == "narration_status" {
             if !args
                 .as_object()
@@ -1945,6 +1950,29 @@ impl Studio {
     }
 
     pub(super) fn live_production(&mut self, spec: Value) -> Result<Reply, ApiError> {
+        if spec["action"].as_str() == Some("hyperfame_sync") {
+            if spec["version"].as_u64() != Some(1) || self.compound_edit_scope.is_some() {
+                return Err(refused("HyperFame sync requires the main timeline and protocol v1"));
+            }
+            let project = serde_json::to_value(self.project()).map_err(|e| ApiError::failed(e.to_string()))?;
+            if required_expected_revision(&spec)? != concat_mcp::production::revision(&project) {
+                return Err(refused("Project revision changed; retry HyperFame sync"));
+            }
+            let path = std::path::PathBuf::from(self.session.as_ref().ok_or_else(|| refused("Project closed"))?.path());
+            if path.file_name().and_then(|n| n.to_str()) != Some("Scene_Builder_Export") {
+                return Err(refused("HyperFame sync only edits its exported Scene Builder project"));
+            }
+            let root = path.parent().ok_or_else(|| refused("Missing HyperFame source folder"))?
+                .canonicalize().map_err(|e| ApiError::failed(e.to_string()))?;
+            let locked: Vec<String> = self.timeline().tracks.iter().filter(|t| self.locked(&t.id))
+                .map(|t| t.id.clone()).collect();
+            let changed = self.session.as_mut().ok_or_else(|| refused("Project closed"))?
+                .apply_hyperfame_sync(&spec, &locked, &root).map_err(|e| refused(&e))?;
+            if changed { self.last_commit = None; self.caption_preview.clear(); self.after_change(); }
+            let project = serde_json::to_value(self.project()).map_err(|e| ApiError::failed(e.to_string()))?;
+            return Ok(Reply::Document(json!({"version":1,"committed":true,"changed":changed,
+                "revision":concat_mcp::production::revision(&project)})));
+        }
         if spec["action"].as_str() == Some("batch_edit") {
             return self.live_batch(&spec);
         }

@@ -527,6 +527,11 @@ impl Session {
         Ok(self.view_with(outcome.created_id))
     }
 
+    pub fn apply_hyperfame_sync(&mut self, spec: &serde_json::Value, locked: &[String],
+        source_root: &std::path::Path) -> Result<bool, String> {
+        self.editor.apply_hyperfame_sync(spec, locked, source_root)
+    }
+
     /// Snapshot the editor and its history for an exclusive GUI transaction.
     pub fn transaction_checkpoint(&self) -> Editor { self.editor.clone() }
 

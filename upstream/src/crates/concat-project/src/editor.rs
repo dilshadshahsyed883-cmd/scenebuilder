@@ -504,6 +504,16 @@ impl Editor {
         }
     }
 
+    /// Commit an already validated scoped external timeline edit as one undo.
+    pub fn apply_hyperfame_sync(&mut self, spec: &Value, locked: &[String],
+        source_root: &std::path::Path) -> Result<bool, String> {
+        let candidate = crate::external_sync::candidate(&self.project, spec, locked, source_root)?;
+        let checkpoint = self.clone();
+        self.project = candidate;
+        self.mint.adopt_project(&self.project);
+        Ok(self.finish_transaction(checkpoint, true))
+    }
+
     /// Collapse successful staged edits into one undo step, or restore the
     /// entire pre-transaction editor (including redo and ID mint) on rollback.
     /// The caller must exclusively own this editor throughout staging.

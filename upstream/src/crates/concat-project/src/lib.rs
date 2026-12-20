@@ -24,6 +24,7 @@
 pub mod commands;
 pub mod doc;
 pub mod editor;
+pub mod external_sync;
 pub mod model;
 pub mod motion_preset;
 mod motion_math;
