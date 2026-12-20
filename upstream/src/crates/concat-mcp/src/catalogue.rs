@@ -40,6 +40,19 @@ pub fn fingerprint(entries: &[Value]) -> Result<String, String> {
 /// The fingerprint is computed before filtering/pagination so clients can
 /// detect additions, removals and edits even when the current page is unchanged.
 pub fn page(entries: Vec<Value>, args: &Value) -> Result<Value, String> {
+    page_with_fingerprint(entries.clone(), entries, args)
+}
+
+/// Apply paging to a filtered view while fingerprinting the complete family.
+///
+/// Collection/availability filters are presentation filters. They must not
+/// make the family fingerprint change merely because a client is viewing a
+/// different subset, nor hide edits to presets outside that subset.
+pub fn page_with_fingerprint(
+    entries: Vec<Value>,
+    fingerprint_entries: Vec<Value>,
+    args: &Value,
+) -> Result<Value, String> {
     let family = args
         .get("family")
         .and_then(Value::as_str)
@@ -67,7 +80,7 @@ pub fn page(entries: Vec<Value>, args: &Value) -> Result<Value, String> {
             .ok_or_else(|| "Invalid catalogue limit".to_owned())? as usize,
     };
 
-    let catalogue_fingerprint = fingerprint(&entries)?;
+    let catalogue_fingerprint = fingerprint(&fingerprint_entries)?;
     let mut filtered = entries;
     if !query.is_empty() {
         filtered.retain(|entry| {
