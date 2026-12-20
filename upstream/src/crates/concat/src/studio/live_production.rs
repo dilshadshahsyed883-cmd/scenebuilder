@@ -458,50 +458,8 @@ fn readable_preset_name(id: &str) -> String {
         .join(" ")
 }
 
-fn catalogue_page(mut entries: Vec<Value>, args: &Value) -> Result<Value, ApiError> {
-    use serde_json::json;
-    let query = match args.get("query") {
-        None => String::new(),
-        Some(q) => q
-            .as_str()
-            .filter(|s| s.chars().count() <= 128)
-            .ok_or_else(|| invalid("Invalid catalogue query"))?
-            .to_lowercase(),
-    };
-    let offset = match args.get("offset") {
-        None => 0,
-        Some(v) => v
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .ok_or_else(|| invalid("Invalid catalogue offset"))?,
-    };
-    let limit = match args.get("limit") {
-        None => 50,
-        Some(v) => v
-            .as_u64()
-            .filter(|n| (1..=100).contains(n))
-            .ok_or_else(|| invalid("Invalid catalogue limit"))? as usize,
-    };
-    if !query.is_empty() {
-        entries.retain(|entry| {
-            ["id", "name", "family", "category"].iter().any(|key| {
-                entry[*key]
-                    .as_str()
-                    .is_some_and(|v| v.to_lowercase().contains(&query))
-            }) || entry["tags"].as_array().is_some_and(|tags| {
-                tags.iter()
-                    .filter_map(Value::as_str)
-                    .any(|tag| tag.to_lowercase().contains(&query))
-            })
-        });
-    }
-    let total = entries.len();
-    let entries: Vec<_> = entries.into_iter().skip(offset).take(limit).collect();
-    let next = offset.saturating_add(entries.len());
-    Ok(
-        json!({"family":args["family"],"total":total,"offset":offset,"entries":entries,
-        "nextOffset":(next<total).then_some(next)}),
-    )
+fn catalogue_page(entries: Vec<Value>, args: &Value) -> Result<Value, ApiError> {
+    concat_mcp::catalogue::page(entries, args).map_err(|error| invalid(&error))
 }
 
 impl Studio {
@@ -939,23 +897,19 @@ impl Studio {
                 }
             }
             concat_mcp::capabilities::CatalogueFamily::Caption => {
-                for preset in self
-                    .text_presets
-                    .iter()
-                    .filter(|p| p.id.starts_with("cuda-caption."))
-                {
-                    entries.push(
-                        json!({"id":&preset.id,"name":&preset.name,"tool":"caption_configure",
-                        "mode":"apply","customSettingsSupported":false}),
-                    );
-                }
+                // Use the same shipped + user-managed caption catalogue as
+                // Headless so SB Controller sees identical IDs and settings.
+                entries = concat_api::caption_presets::builtin_caption_catalogue(settings)?;
                 entries.extend(
                     concat_api::caption_presets::list(&self.host.dirs.config)?
                         .iter()
-                        .map(|p| p.catalogue(settings)),
+                        .map(|preset| preset.catalogue(settings)),
                 );
             }
         }
+        // Keep the fingerprint tied to the complete native family, not
+        // the currently selected collection or availability subset.
+        let fingerprint_entries = entries.clone();
         if args.get("availability").is_some()
             && family != concat_mcp::capabilities::CatalogueFamily::OverlayAsset
         {
@@ -1020,10 +974,15 @@ impl Studio {
                 row["favorite"] = json!(starred);
             }
         }
-        let mut page = catalogue_page(entries, args)?;
+        let mut page = concat_mcp::catalogue::page_with_fingerprint(
+            entries, fingerprint_entries, args,
+        ).map_err(|error| invalid(&error))?;
         page["collections"] = json!(collections);
         page["capability"] =
             concat_mcp::capabilities::catalogue_family_report("live", family.as_str());
+        page["revision"] = json!(concat_mcp::production::revision(
+            &serde_json::to_value(self.project()).map_err(|error| ApiError::failed(error.to_string()))?
+        ));
         page["gpuBulkFormatReady"] =
             json!(self.timeline().video == model::VideoSettings::default());
         page["note"] = json!(
@@ -1181,6 +1140,9 @@ impl Studio {
             .collect();
         view["editableTrackIds"] = serde_json::json!(editable);
         let mut result = concat_mcp::production::inspect(action, &view, args)?;
+        result["revision"] = json!(concat_mcp::production::revision(
+            &serde_json::to_value(self.project()).map_err(|error| ApiError::failed(error.to_string()))?
+        ));
         if action == "editing_capabilities" {
             concat_mcp::capabilities::decorate_editing_capabilities(&mut result, "live");
         }

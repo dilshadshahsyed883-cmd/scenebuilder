@@ -22,6 +22,7 @@
 
 pub mod backend;
 pub mod capabilities;
+pub mod catalogue;
 mod headless_production;
 mod filesystem;
 pub mod protocol;

@@ -82,6 +82,7 @@ impl State{
                 }
             }
             if let Some(rows)=entries.as_array_mut().filter(|_|!matches!(family,crate::capabilities::CatalogueFamily::Sfx|crate::capabilities::CatalogueFamily::EditingTemplate|crate::capabilities::CatalogueFamily::ProjectStyle|crate::capabilities::CatalogueFamily::OverlayAsset)){for row in rows{let key=match family{crate::capabilities::CatalogueFamily::Animation=>"physicsMotionFavourites",crate::capabilities::CatalogueFamily::Canvas=>"canvasPresetFavourites",crate::capabilities::CatalogueFamily::Overlay=>"overlayFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
+            let fingerprint_entries=entries.as_array().cloned().ok_or_else(||invalid("Missing preset catalogue entries"))?;
             let mut collections=Vec::new();
             if args.get("availability").is_some()&&family!=crate::capabilities::CatalogueFamily::OverlayAsset{return Err(invalid("Availability filtering applies only to overlay-asset catalogues"));}
             if matches!(family,crate::capabilities::CatalogueFamily::Overlay|crate::capabilities::CatalogueFamily::OverlayAsset){
@@ -109,14 +110,16 @@ impl State{
                     }
                 }
             }
-            let query=args["query"].as_str().unwrap_or("").to_lowercase();
-            let rows:Vec<_>=entries.as_array().into_iter().flatten().filter(|e|e.to_string().to_lowercase().contains(&query)).cloned().collect();
-            let offset=args["offset"].as_u64().unwrap_or(0) as usize;let limit=args["limit"].as_u64().unwrap_or(50) as usize;
-            let page:Vec<_>=rows.iter().skip(offset).take(limit).cloned().collect();let next=offset.saturating_add(page.len());
-            return Ok(json!({"family":args["family"],"entries":page,"total":rows.len(),"offset":offset,"nextOffset":(next<rows.len()).then_some(next),"collections":collections,"revision":production::revision(&view["project"]),"capability":crate::capabilities::catalogue_family_report("headless",family.as_str())}));
+            let rows=entries.as_array().cloned().ok_or_else(||invalid("Missing preset catalogue entries"))?;
+            let mut page=crate::catalogue::page_with_fingerprint(rows,fingerprint_entries,args).map_err(|error| invalid(&error))?;
+            page["collections"]=json!(collections);
+            page["revision"]=json!(production::revision(&view["project"]));
+            page["capability"]=crate::capabilities::catalogue_family_report("headless",family.as_str());
+            return Ok(page);
         }
         if args["selectedOnly"]==true{return Err(refused("Headless has no GUI selection; specify clip IDs or track/time scope"));}
         let mut out=production::inspect(action,&view,args)?;
+        out["revision"]=json!(production::revision(&view["project"]));
         if action=="editing_capabilities"{
             crate::capabilities::decorate_editing_capabilities(&mut out,"headless");
             out["guiSelection"]=json!(false);

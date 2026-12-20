@@ -1280,6 +1280,7 @@ dependencies = [
  "concat-project",
  "concat-server",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 
