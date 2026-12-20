@@ -459,7 +459,7 @@ fn readable_preset_name(id: &str) -> String {
 }
 
 fn catalogue_page(entries: Vec<Value>, args: &Value) -> Result<Value, ApiError> {
-    concat_mcp::catalogue::page(entries, args).map_err(invalid)
+    concat_mcp::catalogue::page(entries, args).map_err(|error| invalid(&error))
 }
 
 impl Studio {
