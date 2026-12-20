@@ -980,6 +980,9 @@ impl Studio {
         page["collections"] = json!(collections);
         page["capability"] =
             concat_mcp::capabilities::catalogue_family_report("live", family.as_str());
+        page["revision"] = json!(concat_mcp::production::revision(
+            &serde_json::to_value(self.project()).map_err(|error| ApiError::failed(error.to_string()))?
+        ));
         page["gpuBulkFormatReady"] =
             json!(self.timeline().video == model::VideoSettings::default());
         page["note"] = json!(
@@ -1137,6 +1140,9 @@ impl Studio {
             .collect();
         view["editableTrackIds"] = serde_json::json!(editable);
         let mut result = concat_mcp::production::inspect(action, &view, args)?;
+        result["revision"] = json!(concat_mcp::production::revision(
+            &serde_json::to_value(self.project()).map_err(|error| ApiError::failed(error.to_string()))?
+        ));
         if action == "editing_capabilities" {
             concat_mcp::capabilities::decorate_editing_capabilities(&mut result, "live");
         }
