@@ -109,11 +109,12 @@ impl State{
                     }
                 }
             }
-            let query=args["query"].as_str().unwrap_or("").to_lowercase();
-            let rows:Vec<_>=entries.as_array().into_iter().flatten().filter(|e|e.to_string().to_lowercase().contains(&query)).cloned().collect();
-            let offset=args["offset"].as_u64().unwrap_or(0) as usize;let limit=args["limit"].as_u64().unwrap_or(50) as usize;
-            let page:Vec<_>=rows.iter().skip(offset).take(limit).cloned().collect();let next=offset.saturating_add(page.len());
-            return Ok(json!({"family":args["family"],"entries":page,"total":rows.len(),"offset":offset,"nextOffset":(next<rows.len()).then_some(next),"collections":collections,"revision":production::revision(&view["project"]),"capability":crate::capabilities::catalogue_family_report("headless",family.as_str())}));
+            let rows=entries.as_array().cloned().ok_or_else(||invalid("Missing preset catalogue entries"))?;
+            let mut page=crate::catalogue::page(rows,args).map_err(invalid)?;
+            page["collections"]=json!(collections);
+            page["revision"]=json!(production::revision(&view["project"]));
+            page["capability"]=crate::capabilities::catalogue_family_report("headless",family.as_str());
+            return Ok(page);
         }
         if args["selectedOnly"]==true{return Err(refused("Headless has no GUI selection; specify clip IDs or track/time scope"));}
         let mut out=production::inspect(action,&view,args)?;
