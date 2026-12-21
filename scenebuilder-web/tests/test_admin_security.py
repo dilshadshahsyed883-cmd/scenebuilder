@@ -134,7 +134,6 @@ class LocalAdminSecurityTests(unittest.TestCase):
 
     def test_managed_accounts_only_two_tabs_and_shared_queue(self):
         from app.modules.concat.tenant import get_registry, owner_key
-        from unittest.mock import Mock
         csrf = self._signed_in()
         for name in ("alice", "bob"):
             result = self._post("/api/v1/admin/users", csrf, {"username": name, "password": "Managed-test-password!"})
@@ -182,6 +181,47 @@ class LocalAdminSecurityTests(unittest.TestCase):
             self.assertEqual(self.client.patch("/api/v1/admin/users/alice", json={"active":False},
                              headers={"X-CSRF-Token":csrf,"Origin":ORIGIN}).status_code, 200)
             self.assertEqual(user.get("/api/v1/session").status_code, 401)
+
+    def test_single_admin_queue_migration_preserves_jobs_media_and_sequence(self):
+        from app.modules.concat.engine.cloud_render import CloudRender
+        from app.modules.concat.tenant import owner_key
+        home = self.root / "migration"
+        home.mkdir()
+        path = home / "cloud_render.sqlite3"
+        with sqlite3.connect(path) as db:
+            db.execute("""CREATE TABLE production_jobs(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT NOT NULL UNIQUE,
+                drive_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, resource_keys TEXT NOT NULL,
+                drive_size INTEGER NOT NULL, drive_md5 TEXT NOT NULL,
+                folder_id TEXT NOT NULL, drive_path TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'Queued', error TEXT NOT NULL DEFAULT '',
+                digest TEXT NOT NULL DEFAULT '', endpoint TEXT NOT NULL DEFAULT '',
+                submitted_at INTEGER NOT NULL DEFAULT 0, cancel_requested INTEGER NOT NULL DEFAULT 0,
+                rerender INTEGER NOT NULL DEFAULT 0, output_sha TEXT NOT NULL DEFAULT '',
+                output_size INTEGER NOT NULL DEFAULT 0)""")
+            for remote in ("old-job", "deleted-job"):
+                db.execute("""INSERT INTO production_jobs(remote_id,drive_id,name,resource_keys,drive_size,drive_md5,folder_id,drive_path,state)
+                    VALUES(?,?,?,'',0,'','','','Completed')""", (remote,remote,remote+".zip"))
+            db.execute("DELETE FROM production_jobs WHERE remote_id='deleted-job'")
+            db.execute("""CREATE TABLE files(id TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL,
+                received INTEGER NOT NULL DEFAULT 0, chunks INTEGER NOT NULL DEFAULT 0,
+                sha256 TEXT NOT NULL, md5 TEXT NOT NULL DEFAULT '', state TEXT NOT NULL,
+                drive_path TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+            db.execute("INSERT INTO files(id,name,size,sha256,state) VALUES('old-job','old-job.mp4',1,'test','ready')")
+        key = owner_key("owner")
+        manager = CloudRender(home, tenant_key=key)
+        try:
+            self.assertEqual(manager.production.snapshot()["items"][0]["id"], 1)
+            self.assertEqual(manager.listing()["items"][0]["owner_key"], key)
+            self.assertEqual(manager.listing(owner_key("alice"))["items"], [])
+            with manager.connection() as db:
+                db.execute("""INSERT INTO production_jobs(remote_id,drive_id,owner_key,name,resource_keys,drive_size,drive_md5,folder_id,drive_path,state)
+                    VALUES('next-job','old-job',?,'next.zip','',0,'','','','Completed')""", (owner_key("alice"),))
+                self.assertEqual(db.execute("SELECT id FROM production_jobs WHERE remote_id='next-job'").fetchone()[0], 3)
+            self.assertEqual([i["name"] for i in manager.production.snapshot(owner_key("alice"))["items"]], ["next.zip"])
+        finally:
+            manager.pool.shutdown(wait=True, cancel_futures=True)
 
     def test_unlimited_session_and_removed_duration_setting(self):
         csrf = self._signed_in()

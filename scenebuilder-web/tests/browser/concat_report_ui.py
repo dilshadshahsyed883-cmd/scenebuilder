@@ -18,7 +18,7 @@ from app.modules.concat.tenant import get_registry
 with tempfile.TemporaryDirectory() as tmp:
     app = create_app()
     app.state.concat_data_root = tmp
-    principal = Principal('report-test', is_active=True, concat_granted=True)
+    principal = Principal('report-test', is_active=True, concat_granted=True, is_admin=True)
     app.state.identity_resolver = lambda request: principal
     client = TestClient(app, base_url='https://concat.test')
     registry = get_registry(app)

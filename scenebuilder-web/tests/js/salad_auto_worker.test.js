@@ -23,7 +23,7 @@ for(const match of html.matchAll(/<input\s+([^>]+)>/g)){
  for(const attr of ['min','max','value'])dom[id][attr]=new RegExp(attr+'="([^"]+)"').exec(attrs)?.[1]||'';
  dom[id].previousElementSibling={textContent:id};
 }
-dom['cloud-render'].dataset={csrf:'offline-test',initialTab:'production'};
+dom['cloud-render'].dataset={csrf:'offline-test',initialTab:'production',admin:'1'};
 dom['cr-sync-drive'].textContent='Sync Drive';
 const tabs=['production','media','gpu'].map(tab=>{const element=new Element(tab);element.dataset.tab=tab;return element;});
 let config={auto_start:false,auto_shutdown:false,idle_timeout_minutes:5,concurrency:1,image_pull_threshold:8,image_pull_seconds:20,salad_max_reallocations:3,salad_reallocate_cooldown:30};

@@ -54,7 +54,7 @@ class GatewayTests(unittest.TestCase):
         self.importer.start()
         self.app = create_app()
         self.app.state.identity_resolver = lambda _: Principal(
-            "alice", is_active=True, concat_granted=True)
+            "alice", is_active=True, concat_granted=True, is_admin=True)
         self.client = TestClient(self.app)
 
     def tearDown(self):
@@ -112,7 +112,10 @@ class GatewayTests(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["principal"], "alice")
-        self.assertEqual(response.json()["admin"], "0")
+        self.assertEqual(response.json()["admin"], "1")
+        self.app.state.identity_resolver = lambda _: Principal("alice", is_active=True, concat_granted=True)
+        self.assertEqual(self.client.get("/concat-uploader/app?tab=queue", headers={"X-Is-Admin":"1"}).status_code, 403)
+        self.app.state.identity_resolver = lambda _: Principal("alice", is_active=True, concat_granted=True, is_admin=True)
         self.assertEqual(self.client.post("/concat-uploader/actions/add-video",
                                            data="trusted-body",
                                            headers={"X-Auth-User": "bob"}).json(),

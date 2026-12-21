@@ -35,7 +35,7 @@ class SystemDashboardTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/v1/dashboard/system").status_code, 403)
 
     def test_endpoint_uses_real_producer_and_no_cache(self):
-        self.app.state.identity_resolver = lambda _: Principal("alice", is_active=True, concat_granted=True)
+        self.app.state.identity_resolver = lambda _: Principal("alice", is_active=True, concat_granted=True, is_admin=True)
         with patch("app.modules.dashboard.routes.system_dashboard_snapshot", return_value=SNAPSHOT) as source:
             r = self.client.get("/api/v1/dashboard/system")
         self.assertEqual(r.status_code, 200, r.text)
@@ -47,7 +47,7 @@ class SystemDashboardTests(unittest.TestCase):
         self.assertEqual(source.call_count, 1)
 
     def test_unavailable_snapshot_is_not_reported_as_zero(self):
-        self.app.state.identity_resolver = lambda _: Principal("alice", is_active=True, concat_granted=True)
+        self.app.state.identity_resolver = lambda _: Principal("alice", is_active=True, concat_granted=True, is_admin=True)
         with patch("app.modules.dashboard.routes.system_dashboard_snapshot", side_effect=OSError("monitor failed")):
             r = self.client.get("/api/v1/dashboard/system")
         self.assertEqual(r.status_code, 503)
@@ -55,7 +55,7 @@ class SystemDashboardTests(unittest.TestCase):
         self.assertNotIn("monitor failed", r.text)
 
     def test_dashboard_contains_only_vps1_status_resources(self):
-        self.app.state.identity_resolver = lambda _: Principal("alice", is_active=True, concat_granted=True)
+        self.app.state.identity_resolver = lambda _: Principal("alice", is_active=True, concat_granted=True, is_admin=True)
         page = self.client.get("/dashboard")
         self.assertEqual(page.status_code, 200)
         html = page.text
