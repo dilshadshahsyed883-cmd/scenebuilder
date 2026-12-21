@@ -1,5 +1,11 @@
 name: Concat Web Admin security checks
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'scenebuilder-web/**'
+      - '.github/workflows/concat-web-*.yml'
+      - 'tools/run_verified_tests.py'
   workflow_call:
   workflow_dispatch:
 
