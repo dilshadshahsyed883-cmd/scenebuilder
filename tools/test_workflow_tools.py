@@ -144,6 +144,10 @@ class StageTests(unittest.TestCase):
         groups = []
         for path in ("concat-web-foundation-ci.yml", "concat-web-admin-security-ci.yml"):
             workflow = yaml.safe_load((ROOT / ".github/workflows" / path).read_text())
+            triggers = workflow.get("on", workflow.get(True))
+            self.assertEqual(triggers["push"]["branches"], ["main"])
+            self.assertEqual(set(triggers["push"]["paths"]), {
+                "scenebuilder-web/**", ".github/workflows/concat-web-*.yml", "tools/run_verified_tests.py"})
             groups.append(workflow["concurrency"]["group"])
             self.assertIn("github.workflow", workflow["concurrency"]["group"])
             for job in workflow["jobs"].values():
