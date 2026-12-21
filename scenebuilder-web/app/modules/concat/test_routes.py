@@ -23,7 +23,7 @@ class StudioTests(unittest.TestCase):
         self.owner = "alice"
         self.granted = True
         self.app.state.identity_resolver = lambda request: (
-            Principal(self.owner, is_active=True, concat_granted=self.granted)
+            Principal(self.owner, is_active=True, is_admin=True, concat_granted=self.granted)
             if self.owner is not None else None
         )
         self.client = TestClient(self.app, base_url="https://concat.scenebuilder.online")

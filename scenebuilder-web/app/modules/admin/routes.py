@@ -1,6 +1,6 @@
-"""Standalone Concat Web login, revocable sessions and one-admin controls.
+"""Standalone Concat Web login, revocable sessions and administrator controls.
 
-No route to Scene authentication, issuer tickets, or user provisioning exists.
+No dependency on Scene authentication or issuer tickets.
 """
 from pathlib import Path
 import hmac
@@ -25,8 +25,9 @@ PRIVATE = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosn
 @router.get("/auth/login", response_class=HTMLResponse)
 async def login_page(request: Request):
     security = get_security(request)  # fail closed until configured
-    if security.authenticate(request):
-        return RedirectResponse("/dashboard", status_code=303, headers=PRIVATE)
+    principal = security.authenticate(request)
+    if principal:
+        return RedirectResponse("/dashboard" if principal.is_admin else "/concat/production", status_code=303, headers=PRIVATE)
     nonce = secrets.token_urlsafe(32)
     response = templates.TemplateResponse(
         request=request, name="login.html", context={"csrf": nonce}, headers=PRIVATE
@@ -58,7 +59,8 @@ async def sign_in(request: Request):
     security.revoke_cookie(request)  # rotate on every new login
     token, max_age = security.login(str(form.get("username", "")),
                                     str(form.get("password", "")), request)
-    response = RedirectResponse("/dashboard", status_code=303, headers=PRIVATE)
+    target = "/dashboard" if str(form.get("username", "")).casefold() == security.username.casefold() else "/concat/production"
+    response = RedirectResponse(target, status_code=303, headers=PRIVATE)
     response.delete_cookie(LOGIN_CSRF_COOKIE, path="/", secure=True, httponly=True)
     response.set_cookie(COOKIE, token, max_age=max_age, secure=True, httponly=True,
                         samesite="lax", path="/")
@@ -92,6 +94,31 @@ async def admin(request: Request, principal: Principal = Depends(admin_principal
 @router.get("/api/v1/admin/users")
 async def users(request: Request, _: Principal = Depends(admin_principal)):
     return JSONResponse({"users": get_security(request).users()}, headers=PRIVATE)
+
+
+class CreateUserBody(BaseModel):
+    username: str
+    password: str
+    model_config = {"extra": "forbid"}
+
+
+class UpdateUserBody(BaseModel):
+    active: StrictBool | None = None
+    password: str | None = None
+    model_config = {"extra": "forbid"}
+
+
+@router.post("/api/v1/admin/users", dependencies=[Depends(require_csrf)])
+async def create_user(body: CreateUserBody, request: Request, _: Principal = Depends(admin_principal)):
+    get_security(request).create_user(body.username, body.password)
+    return JSONResponse({"ok": True}, status_code=201, headers=PRIVATE)
+
+
+@router.patch("/api/v1/admin/users/{username}", dependencies=[Depends(require_csrf)])
+async def update_user(username: str, body: UpdateUserBody, request: Request,
+                      _: Principal = Depends(admin_principal)):
+    get_security(request).update_user(username, active=body.active, password=body.password)
+    return JSONResponse({"ok": True}, headers=PRIVATE)
 
 
 @router.post("/api/v1/admin/sessions/revoke-all", dependencies=[Depends(require_csrf)])

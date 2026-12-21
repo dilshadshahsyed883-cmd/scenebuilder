@@ -19,7 +19,7 @@ small{display:block;margin-top:20px;color:#64748b;font-size:12px;line-height:1.5
 @media(max-width:480px){form{padding:25px 22px}}
 </style></head><body>
 <form action="/auth/login" method="post" autocomplete="on">
-<h1>SceneBuilder Web</h1><p>Secure, independent administrator sign-in</p>
+<h1>SceneBuilder Web</h1><p>Secure, independent sign-in</p>
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <label for="username">Username</label>
 <input id="username" name="username" required autocomplete="username" maxlength="64" autofocus>
@@ -27,7 +27,7 @@ small{display:block;margin-top:20px;color:#64748b;font-size:12px;line-height:1.5
 <input id="password" name="password" type="password" required autocomplete="current-password" maxlength="1024">
 <button type="submit">Sign in</button>
 <p id="login-status" role="status" aria-live="polite" style="margin:14px 0 0;color:#fda4af" hidden></p>
-<small>Private admin access. Your credentials stay on this server.</small>
+<small>Authorized account access. Your credentials stay on this server.</small>
 </form>
 <script>
 (() => {
@@ -44,7 +44,7 @@ small{display:block;margin-top:20px;color:#64748b;font-size:12px;line-height:1.5
         headers: {"Origin": location.origin}, redirect: "manual", cache: "no-store"
       });
       if (response.status === 303 || response.type === "opaqueredirect") {
-        location.assign("/dashboard");
+        location.assign("/");
         return;
       }
       status.textContent = response.status === 429

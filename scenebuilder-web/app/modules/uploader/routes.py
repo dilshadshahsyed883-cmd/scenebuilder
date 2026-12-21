@@ -8,7 +8,7 @@ import os
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import RedirectResponse
 
-from app.auth import Principal, current_principal
+from app.auth import Principal, admin_principal
 from app.contracts.navigation import CONCAT, UPLOADER
 from app.ui import render_page
 from .gateway import backend_for, backend_for_app, resource_response, shutdown_backend
@@ -33,7 +33,7 @@ templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
 @router.get("")
 @router.get("/")
-async def index(_: Principal = Depends(current_principal)):
+async def index(_: Principal = Depends(admin_principal)):
     return RedirectResponse("/concat-uploader/upload-engine", status_code=303)
 
 
@@ -55,27 +55,27 @@ async def _page(request: Request, principal: Principal, slug: str, idx: int):
 
 
 @router.get("/sheets-sync")
-async def sheets(request: Request, principal: Principal = Depends(current_principal)):
+async def sheets(request: Request, principal: Principal = Depends(admin_principal)):
     return await _page(request, principal, "sheets-sync", 0)
 
 
 @router.get("/channels")
-async def channels(request: Request, principal: Principal = Depends(current_principal)):
+async def channels(request: Request, principal: Principal = Depends(admin_principal)):
     return await _page(request, principal, "channels", 1)
 
 
 @router.get("/upload-engine")
-async def upload_engine(request: Request, principal: Principal = Depends(current_principal)):
+async def upload_engine(request: Request, principal: Principal = Depends(admin_principal)):
     return await _page(request, principal, "upload-engine", 2)
 
 
 @router.get("/queue")
-async def queue(request: Request, principal: Principal = Depends(current_principal)):
+async def queue(request: Request, principal: Principal = Depends(admin_principal)):
     return await _page(request, principal, "queue", 3)
 
 
 @router.api_route("/{path:path}", methods=["GET", "HEAD", "POST"],
                   include_in_schema=False)
 async def reused_uploader(request: Request, path: str,
-                          principal: Principal = Depends(current_principal)):
+                          principal: Principal = Depends(admin_principal)):
     return await resource_response(request, principal, path)

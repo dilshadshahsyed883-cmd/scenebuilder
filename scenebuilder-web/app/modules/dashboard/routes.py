@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
-from app.auth import Principal, current_principal
+from app.auth import Principal, admin_principal
 from app.contracts.navigation import DASHBOARD, CONCAT, UPLOADER
 from .services import InvalidSnapshot, SourceUnavailable, get_overview
 from .system_metrics import system_dashboard_snapshot
@@ -20,7 +20,7 @@ _NO_STORE = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "no
 
 
 @router.get("/dashboard")
-async def dashboard(request: Request, principal: Principal = Depends(current_principal)):
+async def dashboard(request: Request, principal: Principal = Depends(admin_principal)):
     return _templates.TemplateResponse(
         request=request, name="dashboard.html",
         context={"principal": principal, "page": DASHBOARD[0],
@@ -31,7 +31,7 @@ async def dashboard(request: Request, principal: Principal = Depends(current_pri
 
 
 @router.get("/api/v1/dashboard/system")
-async def system_dashboard(_principal: Principal = Depends(current_principal)):
+async def system_dashboard(_principal: Principal = Depends(admin_principal)):
     """Protected host resource snapshot. Never writes or calls upstream Scene APIs."""
     try:
         payload = await run_in_threadpool(system_dashboard_snapshot)
@@ -44,7 +44,7 @@ async def system_dashboard(_principal: Principal = Depends(current_principal)):
 @router.get("/api/v1/dashboard/overview")
 async def overview(request: Request,
                    limit: int = Query(default=8, ge=1, le=25),
-                   principal: Principal = Depends(current_principal)):
+                   principal: Principal = Depends(admin_principal)):
     try:
         data = await get_overview(request.app, principal.username, limit=limit)
     except SourceUnavailable:

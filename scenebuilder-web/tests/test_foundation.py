@@ -20,15 +20,18 @@ class FoundationTests(unittest.TestCase):
             with self.subTest(path=path):
                 reply = self.client.get(path, headers={"X-Auth-User": "admin", "X-Is-Admin": "1"},
                                         follow_redirects=False)
-                self.assertEqual(reply.status_code, 401)
+                self.assertEqual(reply.status_code, 303 if path == "/" else 401)
+                if path == "/":
+                    self.assertEqual(reply.headers["location"], "/auth/login")
 
     def test_injected_resolver_wires_authenticated_routes(self):
         self.app.state.identity_resolver = lambda _: Principal("alice", is_active=True, concat_granted=True)
         for page in PAGES:
             with self.subTest(page=page.key):
                 res = self.client.get(page.path)
-                self.assertEqual(res.status_code, 403 if page.key == "admin" else 200)
-                if page.key != "admin":
+                allowed = page.key in ("production", "media")
+                self.assertEqual(res.status_code, 200 if allowed else 403)
+                if allowed:
                     self.assertIn(page.title, res.text)
         data = self.client.get("/api/v1/session").json()
         self.assertEqual(data["username"], "alice")
@@ -50,7 +53,7 @@ class FoundationTests(unittest.TestCase):
             self.assertEqual(self.client.get("/dashboard").status_code, expected)
 
     def test_exact_top_level_navigation_and_mobile_shell(self):
-        self.app.state.identity_resolver = lambda _: Principal("alice", is_active=True, concat_granted=True)
+        self.app.state.identity_resolver = lambda _: Principal("alice", is_active=True, is_admin=True, concat_granted=True)
         page = self.client.get("/dashboard").text
         self.assertEqual(page.count('class="nav-group"'), 3)
         for name in ("Dashboard", "SceneBuilder Studio", "Admin"):

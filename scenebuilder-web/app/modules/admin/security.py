@@ -1,4 +1,4 @@
-"""Independent, single-owner Concat admin authentication. No Scene SSO or Scene DB.
+"""Independent Concat account authentication with a protected bootstrap administrator. No Scene SSO or Scene DB.
 
 Never trust forwarded identity headers. Local password verification uses stdlib
 scrypt, and bearer sessions are random, hashed, revocable SQLite records.
@@ -135,6 +135,10 @@ class SecurityService:
                              "created_at", "expires_at", "revoked_at"}.issubset(cols):
                 raise SecurityUnavailable("Legacy SSO database cannot be adopted")
             con.executescript("""
+                CREATE TABLE IF NOT EXISTS users (
+                    username_key TEXT PRIMARY KEY, username TEXT NOT NULL,
+                    password_hash TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1
+                );
                 CREATE TABLE IF NOT EXISTS sessions (
                     token_hash TEXT PRIMARY KEY,
                     username_key TEXT NOT NULL,
@@ -179,23 +183,40 @@ class SecurityService:
         if not re.fullmatch(r"[A-Za-z0-9_-]{40,200}", token):
             return None
         with self._db() as con:
-            return con.execute(
-                "SELECT * FROM sessions WHERE token_hash=? AND username_key=? "
-                "AND credential_tag=? AND revoked_at IS NULL AND (expires_at=0 OR expires_at>?)",
-                (_hash(token), self.username.casefold(), self.credential_tag, int(time.time()))
+            row = con.execute(
+                "SELECT * FROM sessions WHERE token_hash=? AND revoked_at IS NULL AND (expires_at=0 OR expires_at>?)",
+                (_hash(token), int(time.time()))
             ).fetchone()
+            if row is None:
+                return None
+            account = self._account(row["username_key"], con)
+            if not account or not account["active"] or not hmac.compare_digest(account["tag"], row["credential_tag"]):
+                return None
+            return dict(row) | {"username": account["username"], "admin": account["admin"]}
 
     def authenticate(self, request: Request):
         from app.auth import Principal
-        if self._session_row(request) is None:
+        row = self._session_row(request)
+        if row is None:
             return None
         request.state.concat_authenticated_token = request.cookies[COOKIE]
-        return Principal(self.username, is_admin=True, is_active=True, concat_granted=True)
+        return Principal(row["username"], is_admin=row["admin"], is_active=True, concat_granted=True)
 
-    def _audit(self, action: str, target: str):
+    def _account(self, key, con):
+        if key == self.username.casefold():
+            return {"username": self.username, "active": True, "admin": True,
+                    "tag": self.credential_tag, "salt": self.salt, "digest": self.password_digest}
+        row = con.execute("SELECT * FROM users WHERE username_key=?", (key,)).fetchone()
+        if row is None:
+            return None
+        salt, digest = _parse_password_hash(row["password_hash"])
+        return {"username": row["username"], "active": bool(row["is_active"]), "admin": False,
+                "tag": _hash(row["password_hash"]), "salt": salt, "digest": digest}
+
+    def _audit(self, action: str, target: str, actor=None):
         with self._db() as con:
             con.execute("INSERT INTO audit(actor_key,action,target_key,created_at) VALUES (?,?,?,?)",
-                        (self.username.casefold(), action, target, int(time.time())))
+                        (actor or self.username.casefold(), action, target, int(time.time())))
 
     def login(self, username: str, password: str, request: Request) -> tuple[str, int]:
         # Persisted, bounded throttling even if the process restarts.
@@ -210,15 +231,16 @@ class SecurityService:
         if attempts >= 8:
             raise HTTPException(429, "Too many login attempts; retry later",
                                 headers={"Retry-After": "900"})
-        # Equal-time comparison for the only configured administrator.
+        key = username.casefold() if _valid_username(username) else ""
+        with self._db() as con:
+            account = self._account(key, con)
+        # Equal-cost verification even for nonexistent or disabled accounts.
         expected = hashlib.scrypt(
             (password if isinstance(password, str) and len(password) <= 1024 else "").encode("utf-8"),
-            salt=self.salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32
+            salt=account["salt"] if account else self.salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32
         )
-        correct_user = isinstance(username, str) and hmac.compare_digest(
-            username.casefold(), self.username.casefold()
-        )
-        if not (correct_user and hmac.compare_digest(expected, self.password_digest)):
+        correct = hmac.compare_digest(expected, account["digest"] if account else self.password_digest)
+        if not (account and account["active"] and correct):
             with self._db() as con:
                 con.execute("INSERT INTO login_attempts(bucket,happened_at) VALUES (?,?)",
                             (bucket, now))
@@ -231,10 +253,9 @@ class SecurityService:
             con.execute("DELETE FROM sessions WHERE expires_at>0 AND expires_at<?", (now - 86400,))
             con.execute(
                 "INSERT INTO sessions VALUES (?,?,?,?,?,?,NULL)",
-                (_hash(token), self.username.casefold(), _hash(csrf), self.credential_tag,
-                 now, 0)
+                (_hash(token), key, _hash(csrf), account["tag"], now, 0)
             )
-        self._audit("login", self.username.casefold())
+        self._audit("login", key, actor=key)
         return token, max_age
 
     def _csrf_for(self, token: str) -> str:
@@ -264,11 +285,13 @@ class SecurityService:
 
     def revoke_cookie(self, request: Request):
         token = request.cookies.get(COOKIE, "")
+        row = self._session_row(request)
         if token:
             with self._db() as con:
                 con.execute("UPDATE sessions SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL",
                             (int(time.time()), _hash(token)))
-            self._audit("logout", self.username.casefold())
+            if row:
+                self._audit("logout", row["username_key"], actor=row["username_key"])
 
     def revoke_all(self):
         with self._db() as con:
@@ -281,8 +304,51 @@ class SecurityService:
         return count
 
     def users(self):
-        return [{"username": self.username, "is_active": True, "is_admin": True,
-                 "concat_granted": True}]
+        with self._db() as con:
+            rows = con.execute("SELECT username,is_active FROM users ORDER BY username_key").fetchall()
+        return [{"username": self.username, "is_active": True, "is_admin": True, "concat_granted": True}] + [
+            {"username": row["username"], "is_active": bool(row["is_active"]),
+             "is_admin": False, "concat_granted": bool(row["is_active"])} for row in rows]
+
+    def _managed_key(self, username):
+        if not _valid_username(username) or username.casefold() == self.username.casefold():
+            raise HTTPException(422, "Invalid or protected username")
+        return username.casefold()
+
+    def _new_password(self, password):
+        if not isinstance(password, str) or len(password) < 12:
+            raise HTTPException(422, "User password must contain at least 12 characters")
+        try:
+            return password_hash(password)
+        except ValueError:
+            raise HTTPException(422, "Invalid password") from None
+
+    def create_user(self, username, password):
+        key = self._managed_key(username)
+        encoded = self._new_password(password)
+        with self._db() as con:
+            try:
+                con.execute("INSERT INTO users VALUES (?,?,?,1)", (key, key, encoded))
+            except sqlite3.IntegrityError:
+                raise HTTPException(409, "Username already exists") from None
+        self._audit("create_user", key)
+
+    def update_user(self, username, *, active=None, password=None):
+        key = self._managed_key(username)
+        if active is None and password is None:
+            raise HTTPException(422, "No changes supplied")
+        encoded = self._new_password(password) if password is not None else None
+        with self._db() as con:
+            con.execute("BEGIN IMMEDIATE")
+            if not con.execute("SELECT 1 FROM users WHERE username_key=?", (key,)).fetchone():
+                raise HTTPException(404, "User not found")
+            if active is not None:
+                con.execute("UPDATE users SET is_active=? WHERE username_key=?", (int(active), key))
+            if encoded is not None:
+                con.execute("UPDATE users SET password_hash=? WHERE username_key=?", (encoded, key))
+            con.execute("UPDATE sessions SET revoked_at=? WHERE username_key=? AND revoked_at IS NULL",
+                        (int(time.time()), key))
+        self._audit("update_user", key)
 
     def update_config(self, actor: str, config: Mapping[str, Any]):
         if (actor.casefold() != self.username.casefold() or not config or
