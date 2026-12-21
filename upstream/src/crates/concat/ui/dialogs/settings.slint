@@ -1335,26 +1335,26 @@ export component SettingsDialog inherits Modal {
                     }
                 }
 
-                // On Windows, Live/Headless owns both permissions. Keep the
-                // standalone local MCP controls on platforms without the tunnel.
-                if !root.data.tunnel-supported && root.data.server-state == 1 && root.data.server-local: DialogSection {
+                // Explicit local permission is available without connecting a
+                // ChatGPT tunnel. The host still requires a loopback endpoint.
+                if root.data.server-state == 1 && root.data.server-local: DialogSection {
                     ruled: false;
-                    title: I18n.t("settings.liveAiEditing");
+                    title: "Local live timeline access";
                     switchable: true;
                     on: root.data.server-live;
                     switched(on) => { root.server-live-changed(on); }
                     Text {
-                        text: I18n.t("settings.liveAiEditingHint");
+                        text: "Connect SB Controller or other authenticated local apps to the open timeline. ChatGPT tunnel connection is optional.";
                         color: Theme.fg-muted;
                         font-size: Theme.fs-sm;
                         wrap: word-wrap;
                     }
                 }
 
-                if !root.data.tunnel-supported && root.data.server-live: DialogSection {
+                if root.data.server-state == 1 && root.data.server-local && root.data.server-live: DialogSection {
                     ruled: false;
-                    title: "Allow AI editing";
-                    hint: "Off: read-only access. On: allow timeline changes, media import, undo, redo and save. Remembered until you disable access or change the local endpoint.";
+                    title: "Allow live timeline edits";
+                    hint: "Off: read-only. On: authenticated live clients can edit the open timeline. This permission is shared with Live ChatGPT if connected.";
                     switchable: true;
                     on: root.data.server-live-edit;
                     switched(on) => { root.server-live-edit-changed(on); }

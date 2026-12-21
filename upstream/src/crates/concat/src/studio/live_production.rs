@@ -994,8 +994,18 @@ impl Studio {
     pub(super) fn live_inspect(&self, action: &str, args: &Value) -> Result<Reply, ApiError> {
         if action == "hyperfame_sync_snapshot" {
             let project = serde_json::to_value(self.project()).map_err(|e| ApiError::failed(e.to_string()))?;
-            return Ok(Reply::Document(json!({"version":1,
-                "revision":concat_mcp::production::revision(&project),"timelineId":self.timeline().id})));
+            let revision = concat_mcp::production::revision(&project);
+            let mut snapshot = json!({"version":1, "snapshotVersion":2,
+                "appVersion":env!("CARGO_PKG_VERSION"), "build":env!("BUILD_SOURCE_SHA"),
+                "revision":revision, "timelineId":self.timeline().id});
+            // Capture the document on the same GUI turn as its revision.
+            // Polls for an unchanged revision stay small.
+            if args["includeDocument"].as_bool() == Some(true)
+                && args["knownRevision"].as_str() != snapshot["revision"].as_str() {
+                let session = self.session.as_ref().ok_or_else(|| refused("Project closed"))?;
+                snapshot["document"] = session.document();
+            }
+            return Ok(Reply::Document(snapshot));
         }
         if action == "narration_status" {
             if !args

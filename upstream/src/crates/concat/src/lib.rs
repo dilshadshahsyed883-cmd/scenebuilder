@@ -361,7 +361,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     app.set_phone(phone);
     // The launch screen's version line, and whether its drop zone is
     // offered: a drag in from the system is a desk's (see platform.rs).
-    app.set_app_version(env!("CARGO_PKG_VERSION").into());
+    let source: String = env!("BUILD_SOURCE_SHA").chars().take(12).collect();
+    app.set_app_version(format!("{} ({})", env!("CARGO_PKG_VERSION"), source).into());
     app.set_can_drop(cfg!(not(any(target_os = "android", target_os = "ios"))));
 
     // The user's own packages - imported looks, and any effect folder they
