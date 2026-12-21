@@ -231,6 +231,8 @@ for item in sorted(set(data["project"]["dependencies"] + data["build-system"]["r
 PY
 RUNTIME_KEY="$(
   {
+    # New permission contract: do not reuse an incomplete or unreadable v1 cache.
+    printf '%s\n' 'concat-runtime-readable-v2'
     sha256sum "$STAGE/runtime-requirements.txt" | awk '{print $1}'
     python3 -VV
     sha256sum "$(readlink -f "$(command -v python3)")" | awk '{print $1}'
@@ -243,14 +245,18 @@ if [[ -e "$RUNTIME" || -L "$RUNTIME" ]]; then
   [[ -d "$RUNTIME" && ! -L "$RUNTIME" && "$(stat -c '%U:%a' "$RUNTIME")" == root:755 ]] || fail 'Unsafe cached runtime'
   [[ -f "$RUNTIME/.verified" && ! -L "$RUNTIME/.verified" && "$(stat -c '%U:%a' "$RUNTIME/.verified")" == root:644 && "$(cat "$RUNTIME/.verified")" == "$RUNTIME_KEY" ]] || fail 'Incomplete cached runtime'
   [[ -z "$(find "$RUNTIME" -xdev ! -type l \( ! -user root -o -perm /022 \) -print -quit)" ]] || fail 'Cached runtime writable or untrusted'
+  runuser -u concatweb -- env -i PATH=/usr/bin:/bin HOME=/var/lib/concat-web "$RUNTIME/bin/python" -m pip check
   echo 'DEPENDENCIES=REUSED'
 else
   install -d -o concatweb -g concatweb -m 0755 "$RUNTIME"
   # Root-private staging is intentionally not traversable by the service user.
   install -o root -g root -m 0644 "$STAGE/runtime-requirements.txt" "$RUNTIME/requirements.txt"
   runuser -u concatweb -- env -i PATH=/usr/bin:/bin HOME=/var/lib/concat-web bash -c 'umask 022; exec python3 -m venv "$1"' _ "$RUNTIME"
-  runuser -u concatweb -- env -i PATH=/usr/bin:/bin HOME=/var/lib/concat-web "$RUNTIME/bin/python" -m pip install --no-input --disable-pip-version-check -r "$RUNTIME/requirements.txt"
+  # The enclosing deployment umask is deliberately private. Dependencies are
+  # public package code, not credentials, and must remain readable after sealing.
+  runuser -u concatweb -- env -i PATH=/usr/bin:/bin HOME=/var/lib/concat-web bash -c 'umask 022; exec "$1" -m pip install --no-input --disable-pip-version-check -r "$2"' _ "$RUNTIME/bin/python" "$RUNTIME/requirements.txt"
   chown -hR root:root "$RUNTIME"
+  chmod -R a+rX "$RUNTIME"
   chmod -R go-w "$RUNTIME"
   runuser -u concatweb -- "$RUNTIME/bin/python" -m pip check
   printf '%s\n' "$RUNTIME_KEY" > "$RUNTIME/.verified"
@@ -259,13 +265,13 @@ else
 fi
 # Per-release venv and installed application are isolated from shared dependencies.
 chown -R concatweb:concatweb "$RELEASE"
-runuser -u concatweb -- python3 -m venv --without-pip "$RELEASE/.venv"
+runuser -u concatweb -- env -i PATH=/usr/bin:/bin HOME=/var/lib/concat-web bash -c 'umask 022; exec python3 -m venv --without-pip "$1"' _ "$RELEASE/.venv"
 BASE_SITE="$(runuser -u concatweb -- "$RUNTIME/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
 RELEASE_SITE="$(runuser -u concatweb -- "$RELEASE/.venv/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
 [[ "$BASE_SITE" == "$RUNTIME/"* && "$RELEASE_SITE" == "$RELEASE/.venv/"* && -d "$BASE_SITE" && -d "$RELEASE_SITE" ]] || fail 'Unexpected runtime site-packages'
 printf '%s\n' "$BASE_SITE" > "$RELEASE_SITE/shared-dependencies.pth"
 chmod 0644 "$RELEASE_SITE/shared-dependencies.pth"
-runuser -u concatweb -- env -i PATH=/usr/bin:/bin HOME=/var/lib/concat-web "$RELEASE/.venv/bin/python" -m pip install --no-input --disable-pip-version-check --no-deps --no-build-isolation "$RELEASE"
+runuser -u concatweb -- env -i PATH=/usr/bin:/bin HOME=/var/lib/concat-web bash -c 'umask 022; exec "$1" -m pip install --no-input --disable-pip-version-check --no-deps --no-build-isolation "$2"' _ "$RELEASE/.venv/bin/python" "$RELEASE"
 chown -hR root:root "$RELEASE"
 chmod -R a+rX "$RELEASE"
 chmod -R go-w "$RELEASE"
