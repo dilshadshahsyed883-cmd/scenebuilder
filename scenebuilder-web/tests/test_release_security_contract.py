@@ -21,6 +21,22 @@ class LocalAdminManualReleaseTests(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_shared_runtime_remains_readable_after_sealing(self):
+        helper = self.helper
+        self.assertIn("umask 077", helper)  # Private staging stays private.
+        self.assertIn("concat-runtime-readable-v2", helper)
+        install = helper.index('umask 022; exec "$1" -m pip install')
+        seal = helper.index('chown -hR root:root "$RUNTIME"')
+        readable = helper.index('chmod -R a+rX "$RUNTIME"')
+        immutable = helper.index('chmod -R go-w "$RUNTIME"')
+        self.assertLess(install, seal)
+        self.assertLess(seal, readable)
+        self.assertLess(readable, immutable)
+        verified = helper.index('> "$RUNTIME/.verified"')
+        self.assertLess(immutable, verified)
+        self.assertIn('runuser -u concatweb -- "$RUNTIME/bin/python" -m pip check',
+                      helper[immutable:verified])
+
     def test_local_admin_has_no_scene_dependency(self):
         for item in (self.helper, self.admin, self.auth, self.bootstrap):
             for forbidden in ("CONCAT_SCENE_USERS_DB", "CONCAT_SCENE_SSO_SECRET",
