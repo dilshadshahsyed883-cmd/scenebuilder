@@ -5,11 +5,13 @@ Scene Builder Studio, GPU render receiver, verified MP4 library, Scene Builder U
 Google Drive integrations, and dashboard live in `scenebuilder-web/` of the private Scene Builder monorepo. The
 existing VPS_1 Scene website remains unchanged.
 
-**Authentication decision (2026-11-19): standalone single administrator.**
+**Authentication: standalone bootstrap administrator and managed user accounts.**
 Scene SSO is no longer a dependency. No Scene account DB, Scene session,
-SSO issuer or VPS1 PR #774 is needed for Scene Builder Web. Every request uses a
-revocable server-side local session; owner-scoped media and queue isolation
-remain mandatory even for the administrator.
+SSO issuer or VPS1 PR #774 is needed. The bootstrap administrator manages user
+accounts, GPU configuration, the central production queue, Dashboard and Uploader.
+Regular users can open only Production and Media. Their jobs, Drive source links
+and media are owner-scoped within the same shared backend scheduler. Unauthenticated
+browser navigation redirects to the local login page.
 
 ## Product
 
@@ -25,8 +27,11 @@ global or ownerless data is quarantined; no admin override or silent migration.
 
 **Login link:** [https://concat.scenebuilder.online/auth/login](https://concat.scenebuilder.online/auth/login)
 
-Use the standalone Scene Builder administrator username and password configured on the VPS.
-Successful login opens [Dashboard](https://concat.scenebuilder.online/dashboard).
+Sign in at the website root or the login link. The administrator uses the existing
+VPS credentials, creates and disables users and resets passwords in Admin.
+Admin login opens Dashboard; managed user login opens Production. Disabled and
+password-reset accounts have their sessions revoked. The protected bootstrap admin
+cannot be modified through managed-user endpoints.
 An already signed-in browser also redirects from the login link to Dashboard;
 use a private/incognito window to see the login form without changing that session.
 

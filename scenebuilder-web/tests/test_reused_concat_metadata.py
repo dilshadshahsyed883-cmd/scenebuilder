@@ -65,7 +65,7 @@ else:
             self.env.start()
             self.app = create_app()
             self.owner = "alice"
-            self.app.state.identity_resolver = lambda _: Principal(self.owner, is_active=True, concat_granted=True)
+            self.app.state.identity_resolver = lambda _: Principal(self.owner, is_active=True, concat_granted=True, is_admin=True)
             self.patches = [patch.object(web, "store", self.store), patch.object(gateway, "_import_reused_app", return_value=web.app)]
             for p in self.patches:
                 p.start()

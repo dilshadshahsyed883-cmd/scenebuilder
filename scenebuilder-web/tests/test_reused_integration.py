@@ -59,7 +59,7 @@ class FinalIntegration(unittest.TestCase):
         self.app.state.concat_data_root = str(self.cloud)
         self.owner = "alice"
         self.granted = True
-        self.admin = False
+        self.admin = True
         self.app.state.identity_resolver = lambda request: (
             Principal(self.owner, is_admin=self.admin, is_active=True,
                       concat_granted=self.granted) if self.owner else None
@@ -161,13 +161,16 @@ print(json.dumps(dict(job=job, duplicate_blocked=duplicate_blocked,
         for other, is_admin in (("bob", False), ("admin", True)):
             self.owner, self.admin = other, is_admin
             reply = self.client.get("/api/v1/dashboard/overview")
-            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(reply.status_code, 200 if is_admin else 403, reply.text)
+            if not is_admin:
+                self.assertEqual(self.client.get("/api/cloud-render/media/" + VIDEO_ID + "/file").status_code, 404)
+                continue
             self.assertEqual(reply.json()["renders"]["total"], 0)
             self.assertEqual(reply.json()["videos"]["total"], 0)
             self.assertEqual(reply.json()["uploads"]["total"], 0)
             self.assertEqual(self.client.get(
                 "/api/cloud-render/media/" + VIDEO_ID + "/file").status_code, 404)
-        self.owner, self.admin = "alice", False
+        self.owner, self.admin = "alice", True
 
     def test_local_admin_login_to_verified_mp4_and_uploader_queue(self):
         """Use actual standalone login rather than a test identity injection.

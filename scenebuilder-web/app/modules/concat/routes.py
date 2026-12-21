@@ -17,10 +17,10 @@ from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
-from app.auth import Principal, current_principal
+from app.auth import Principal, current_principal, admin_principal
 from app.contracts.navigation import CONCAT, UPLOADER
 from .engine.cloud_render import CHUNK_MAX
-from .tenant import get_registry
+from .tenant import get_registry, owner_key
 
 _BASE = Path(__file__).resolve().parent
 _TEMPLATES = Jinja2Templates(directory=str(_BASE / "templates"))
@@ -42,7 +42,24 @@ router = APIRouter(lifespan=_lifespan)
 
 def _manager(request: Request, principal: Principal):
     # Verified current_principal is the *only* ownership source.
-    return get_registry(request.app).for_principal(principal)
+    registry = get_registry(request.app)
+    from app.modules.admin.security import get_security
+    if getattr(request.app.state, "identity_resolver", None) is not None:
+        # Existing isolated offline fixtures do not configure production authentication.
+        import os
+        if not os.getenv("CONCAT_ADMIN_USERNAME"):
+            return registry.for_principal(principal)
+    return registry.for_key(owner_key(get_security(request).username))
+
+
+def _owner(principal):
+    return None if principal.is_admin else owner_key(principal.username)
+
+
+def _media_manager(request, principal, job):
+    manager = _manager(request, principal)
+    manager.require_media_owner(job, _owner(principal))
+    return manager
 
 
 def _csrf(request: Request):
@@ -93,7 +110,7 @@ async def media_page(request: Request, principal: Principal = Depends(current_pr
 
 
 @router.get("/concat/gpu-config")
-async def gpu_page(request: Request, principal: Principal = Depends(current_principal)):
+async def gpu_page(request: Request, principal: Principal = Depends(admin_principal)):
     return _page(request, principal, 2)
 
 
@@ -111,48 +128,48 @@ async def styles(_: Principal = Depends(current_principal)):
 
 @router.get("/api/v1/concat/gpu-config")
 @router.get("/api/cloud-render/config")
-async def read_config(request: Request, principal: Principal = Depends(current_principal)):
+async def read_config(request: Request, principal: Principal = Depends(admin_principal)):
     return _manager(request, principal).config()
 
 
 @router.post("/api/cloud-render/config")
-async def save_config(request: Request, principal: Principal = Depends(current_principal)):
+async def save_config(request: Request, principal: Principal = Depends(admin_principal)):
     _csrf(request)
     return _manager(request, principal).save(await request.json())
 
 
 @router.post("/api/cloud-render/token/rotate")
-async def rotate_token(request: Request, principal: Principal = Depends(current_principal)):
+async def rotate_token(request: Request, principal: Principal = Depends(admin_principal)):
     _csrf(request)
     return _manager(request, principal).rotate_token()
 
 
 @router.post("/api/cloud-render/gpu/test")
-async def test_worker(request: Request, principal: Principal = Depends(current_principal)):
+async def test_worker(request: Request, principal: Principal = Depends(admin_principal)):
     _csrf(request)
     return await run_in_threadpool(_manager(request, principal).probe)
 
 
 @router.post("/api/cloud-render/gpu/connect")
-async def connect_worker(request: Request, principal: Principal = Depends(current_principal)):
+async def connect_worker(request: Request, principal: Principal = Depends(admin_principal)):
     _csrf(request)
     return await run_in_threadpool(_manager(request, principal).probe, True)
 
 
 @router.post("/api/cloud-render/gpu/worker/{action}")
-async def manual_worker(action: str, request: Request, principal: Principal = Depends(current_principal)):
+async def manual_worker(action: str, request: Request, principal: Principal = Depends(admin_principal)):
     _csrf(request)
     return await run_in_threadpool(_manager(request, principal).salad_worker.manual, action)
 
 
 @router.post("/api/cloud-render/gpu/auto-retry")
-async def retry_auto_worker(request: Request, principal: Principal = Depends(current_principal)):
+async def retry_auto_worker(request: Request, principal: Principal = Depends(admin_principal)):
     _csrf(request)
     return _manager(request, principal).salad_worker.retry()
 
 
 @router.post("/api/cloud-render/gpu/disconnect")
-async def disconnect_worker(request: Request, principal: Principal = Depends(current_principal)):
+async def disconnect_worker(request: Request, principal: Principal = Depends(admin_principal)):
     _csrf(request)
     return _manager(request, principal).disconnect()
 
@@ -160,12 +177,22 @@ async def disconnect_worker(request: Request, principal: Principal = Depends(cur
 @router.get("/api/v1/concat/production")
 @router.get("/api/cloud-render/production")
 async def read_production(request: Request, principal: Principal = Depends(current_principal)):
-    return _manager(request, principal).production.snapshot()
+    result = _manager(request, principal).production.snapshot(_owner(principal))
+    if principal.is_admin:
+        from app.modules.admin.security import get_security
+        # Test-only injected identities may not have a real account database.
+        if getattr(request.app.state, "identity_resolver", None) is None:
+            names = {owner_key(u["username"]): u["username"] for u in get_security(request).users()}
+            for item in result["items"]:
+                item["owner"] = names.get(item["owner_key"], "Administrator")
+    for item in result["items"]:
+        item.pop("owner_key", None)
+    return result
 
 
 @router.get('/api/cloud-render/metrics/report')
 async def metrics_report(request: Request, hours: int = 24,
-                         principal: Principal = Depends(current_principal)):
+                         principal: Principal = Depends(admin_principal)):
     if hours not in (1, 24, 168):
         raise HTTPException(400, 'Choose 1, 24 or 168 hours')
     report = await run_in_threadpool(_manager(request, principal).metrics.report, hours)
@@ -181,13 +208,13 @@ async def scan_production(request: Request, principal: Principal = Depends(curre
     body = await request.json()
     if not isinstance(body, dict):
         raise HTTPException(400, "Drive link body must be an object")
-    return await run_in_threadpool(_manager(request, principal).production.scan, body.get("link"))
+    return await run_in_threadpool(_manager(request, principal).production.scan, body.get("link"), _owner(principal))
 
 
 @router.get('/api/cloud-render/production/drive-source')
 async def read_drive_source(request: Request, principal: Principal = Depends(current_principal)):
     from fastapi.responses import JSONResponse
-    result = await run_in_threadpool(_manager(request, principal).production.drive_source)
+    result = await run_in_threadpool(_manager(request, principal).production.drive_source, _owner(principal))
     return JSONResponse(result, headers={'Cache-Control': 'private,no-store'})
 
 
@@ -199,17 +226,17 @@ async def save_drive_source(request: Request, principal: Principal = Depends(cur
     except ValueError:
         raise HTTPException(400, 'Provide a JSON Drive link object') from None
     return await run_in_threadpool(_manager(request, principal).production.save_drive_source,
-                                  body)
+                                  body, _owner(principal))
 
 
 @router.post('/api/cloud-render/production/sync-drive')
 async def sync_drive_source(request: Request, principal: Principal = Depends(current_principal)):
     _csrf(request)
-    return await run_in_threadpool(_manager(request, principal).production.sync_drive_source)
+    return await run_in_threadpool(_manager(request, principal).production.sync_drive_source, _owner(principal))
 
 
 @router.post("/api/cloud-render/production/queue/{action}")
-async def control_queue(action: str, request: Request, principal: Principal = Depends(current_principal)):
+async def control_queue(action: str, request: Request, principal: Principal = Depends(admin_principal)):
     _csrf(request)
     return _manager(request, principal).production.control(action)
 
@@ -217,13 +244,21 @@ async def control_queue(action: str, request: Request, principal: Principal = De
 @router.post("/api/cloud-render/production/jobs/{job}/{action}")
 async def update_job(job: int, action: str, request: Request, principal: Principal = Depends(current_principal)):
     _csrf(request)
-    return _manager(request, principal).production.action(job, action)
+    return _manager(request, principal).production.action(job, action, _owner(principal))
 
 
 @router.get("/api/v1/concat/media")
 @router.get("/api/cloud-render/media")
 async def read_media(request: Request, principal: Principal = Depends(current_principal)):
-    return _manager(request, principal).listing()
+    result = _manager(request, principal).listing(_owner(principal))
+    if principal.is_admin and getattr(request.app.state, "identity_resolver", None) is None:
+        from app.modules.admin.security import get_security
+        names = {owner_key(u["username"]): u["username"] for u in get_security(request).users()}
+        for item in result["items"]:
+            item["owner"] = names.get(item["owner_key"], "Administrator")
+    for item in result["items"]:
+        item.pop("owner_key", None)
+    return result
 
 
 @router.post("/api/cloud-render/media/{job}/rename")
@@ -232,24 +267,24 @@ async def rename(job: str, request: Request, principal: Principal = Depends(curr
     body = await request.json()
     if not isinstance(body, dict):
         raise HTTPException(400, "Rename body must be an object")
-    return _manager(request, principal).rename(job, body.get("name", ""))
+    return _media_manager(request, principal, job).rename(job, body.get("name", ""))
 
 
 @router.post("/api/cloud-render/media/{job}/drive")
 async def upload_to_drive(job: str, request: Request, principal: Principal = Depends(current_principal)):
     _csrf(request)
-    return _manager(request, principal).queue(job)
+    return _media_manager(request, principal, job).queue(job)
 
 
 @router.delete("/api/cloud-render/media/{job}")
 async def delete_media(job: str, request: Request, principal: Principal = Depends(current_principal)):
     _csrf(request)
-    return _manager(request, principal).delete(job)
+    return _media_manager(request, principal, job).delete(job)
 
 
 @router.get("/api/cloud-render/media/{job}/file")
 async def media_file(job: str, request: Request, principal: Principal = Depends(current_principal)):
-    owner = _manager(request, principal)
+    owner = _media_manager(request, principal, job)
     local = owner.local(job)
     with owner.connection() as con:
         row = con.execute("SELECT name,state FROM files WHERE id=?", (job,)).fetchone()

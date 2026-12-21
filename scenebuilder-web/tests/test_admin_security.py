@@ -109,7 +109,7 @@ class LocalAdminSecurityTests(unittest.TestCase):
                     "X-Auth-User": "owner", "X-Is-Admin": "1",
                     "X-Forwarded-User": "owner", "X-App-Access": "all",
                 })
-                self.assertEqual(res.status_code, 401)
+                self.assertEqual(res.status_code, 303 if path == "/" else 401)
         self.client.cookies.set("session", "legacy-scene-session")
         self.assertEqual(self.client.get("/dashboard").status_code, 401)
 
@@ -131,6 +131,97 @@ class LocalAdminSecurityTests(unittest.TestCase):
                          "standalone-local-admin")
         self.assertEqual(self._post("/api/v1/admin/config", csrf,
                                     {"maintenance_mode": False}).status_code, 200)
+
+    def test_managed_accounts_only_two_tabs_and_shared_queue(self):
+        from app.modules.concat.tenant import get_registry, owner_key
+        csrf = self._signed_in()
+        for name in ("alice", "bob"):
+            result = self._post("/api/v1/admin/users", csrf, {"username": name, "password": "Managed-test-password!"})
+            self.assertEqual(result.status_code, 201, result.text)
+        central = get_registry(self.app).for_key(owner_key("owner"))
+        with central.connection() as con:
+            for name in ("alice", "bob"):
+                con.execute("""INSERT INTO production_jobs
+                    (remote_id,drive_id,owner_key,name,resource_keys,drive_size,drive_md5,folder_id,drive_path,state)
+                    VALUES(?,?,?,?,?,0,'','','','Completed')""",
+                    ("test-"+name, "shared-drive-id", owner_key(name), name+".zip", ""))
+                con.execute("""INSERT INTO files(id,name,size,sha256,state,owner_key)
+                    VALUES(?,?,1,'test','ready',?)""", ("test-"+name, name+".mp4", owner_key(name)))
+        self.assertEqual(len(self.client.get("/api/cloud-render/production").json()["items"]), 2)
+        self.assertEqual(len(self.client.get("/api/cloud-render/media").json()["items"]), 2)
+        with TestClient(self.app, base_url=ORIGIN, follow_redirects=False) as user:
+            self.assertEqual(user.get("/").headers["location"], "/auth/login")
+            login = user.get("/auth/login")
+            nonce = re.search(r'name="csrf" value="([^"]+)"', login.text).group(1)
+            response = user.post("/auth/login", data={"username":"ALICE","password":"Managed-test-password!","csrf":nonce},
+                                 headers={"Origin":ORIGIN})
+            self.assertEqual(response.status_code, 303)
+            self.assertEqual(response.headers["location"], "/concat/production")
+            self.assertEqual(user.get("/").headers["location"], "/concat/production")
+            self.assertFalse(user.get("/api/v1/session").json()["is_admin"])
+            page = user.get("/concat/production")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn('data-tab="production"', page.text)
+            self.assertIn('data-tab="media"', page.text)
+            self.assertNotIn('data-tab="gpu"', page.text)
+            self.assertNotIn('href="/admin"', page.text)
+            self.assertNotIn('href="/dashboard"', page.text)
+            self.assertNotIn('/concat-uploader/', page.text)
+            for path in ("/dashboard","/admin","/concat/gpu-config","/concat-uploader/queue",
+                         "/api/v1/dashboard/system","/api/cloud-render/config","/api/v1/admin/users"):
+                self.assertEqual(user.get(path).status_code, 403, path)
+            jobs = user.get("/api/cloud-render/production").json()["items"]
+            self.assertEqual([j["name"] for j in jobs], ["alice.zip"])
+            media = user.get("/api/cloud-render/media").json()["items"]
+            self.assertEqual([m["name"] for m in media], ["alice.mp4"])
+            cloud_csrf = re.search(r'data-csrf="([^"]+)"', page.text).group(1)
+            headers = {"X-Cloud-Render-CSRF": cloud_csrf, "Origin": ORIGIN}
+            self.assertEqual(user.delete("/api/cloud-render/media/test-bob", headers=headers).status_code, 404)
+            self.assertEqual(user.post("/api/cloud-render/production/queue/pause", headers=headers).status_code, 403)
+            self.assertEqual(self.client.patch("/api/v1/admin/users/alice", json={"active":False},
+                             headers={"X-CSRF-Token":csrf,"Origin":ORIGIN}).status_code, 200)
+            self.assertEqual(user.get("/api/v1/session").status_code, 401)
+
+    def test_single_admin_queue_migration_preserves_jobs_media_and_sequence(self):
+        from app.modules.concat.engine.cloud_render import CloudRender
+        from app.modules.concat.tenant import owner_key
+        home = self.root / "migration"
+        home.mkdir()
+        path = home / "cloud_render.sqlite3"
+        with sqlite3.connect(path) as db:
+            db.execute("""CREATE TABLE production_jobs(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT NOT NULL UNIQUE,
+                drive_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, resource_keys TEXT NOT NULL,
+                drive_size INTEGER NOT NULL, drive_md5 TEXT NOT NULL,
+                folder_id TEXT NOT NULL, drive_path TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'Queued', error TEXT NOT NULL DEFAULT '',
+                digest TEXT NOT NULL DEFAULT '', endpoint TEXT NOT NULL DEFAULT '',
+                submitted_at INTEGER NOT NULL DEFAULT 0, cancel_requested INTEGER NOT NULL DEFAULT 0,
+                rerender INTEGER NOT NULL DEFAULT 0, output_sha TEXT NOT NULL DEFAULT '',
+                output_size INTEGER NOT NULL DEFAULT 0)""")
+            for remote in ("old-job", "deleted-job"):
+                db.execute("""INSERT INTO production_jobs(remote_id,drive_id,name,resource_keys,drive_size,drive_md5,folder_id,drive_path,state)
+                    VALUES(?,?,?,'',0,'','','','Completed')""", (remote,remote,remote+".zip"))
+            db.execute("DELETE FROM production_jobs WHERE remote_id='deleted-job'")
+            db.execute("""CREATE TABLE files(id TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL,
+                received INTEGER NOT NULL DEFAULT 0, chunks INTEGER NOT NULL DEFAULT 0,
+                sha256 TEXT NOT NULL, md5 TEXT NOT NULL DEFAULT '', state TEXT NOT NULL,
+                drive_path TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+            db.execute("INSERT INTO files(id,name,size,sha256,state) VALUES('old-job','old-job.mp4',1,'test','ready')")
+        key = owner_key("owner")
+        manager = CloudRender(home, tenant_key=key)
+        try:
+            self.assertEqual(manager.production.snapshot()["items"][0]["id"], 1)
+            self.assertEqual(manager.listing()["items"][0]["owner_key"], key)
+            self.assertEqual(manager.listing(owner_key("alice"))["items"], [])
+            with manager.connection() as db:
+                db.execute("""INSERT INTO production_jobs(remote_id,drive_id,owner_key,name,resource_keys,drive_size,drive_md5,folder_id,drive_path,state)
+                    VALUES('next-job','old-job',?,'next.zip','',0,'','','','Completed')""", (owner_key("alice"),))
+                self.assertEqual(db.execute("SELECT id FROM production_jobs WHERE remote_id='next-job'").fetchone()[0], 3)
+            self.assertEqual([i["name"] for i in manager.production.snapshot(owner_key("alice"))["items"]], ["next.zip"])
+        finally:
+            manager.pool.shutdown(wait=True, cancel_futures=True)
 
     def test_unlimited_session_and_removed_duration_setting(self):
         csrf = self._signed_in()

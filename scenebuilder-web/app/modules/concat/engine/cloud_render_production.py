@@ -348,21 +348,45 @@ class ProductionQueue:
         self.transfers = {}
         self.source_sync_lock = threading.Lock()
         with manager.connection() as con:
+            con.execute("BEGIN IMMEDIATE")
+            # Existing single-admin jobs remain in the administrator workspace.
+            existing = {r[1] for r in con.execute("PRAGMA table_info(production_jobs)")}
+            legacy = bool(existing and "owner_key" not in existing)
+            previous_sequence = 0
+            if legacy:
+                row = con.execute("SELECT seq FROM sqlite_sequence WHERE name='production_jobs'").fetchone()
+                previous_sequence = row[0] if row else 0
+                con.execute("ALTER TABLE production_jobs RENAME TO production_jobs_legacy")
             con.execute("""CREATE TABLE IF NOT EXISTS production_jobs(
                 id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT NOT NULL UNIQUE,
-                drive_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, resource_keys TEXT NOT NULL,
+                drive_id TEXT NOT NULL, owner_key TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, resource_keys TEXT NOT NULL,
                 drive_size INTEGER NOT NULL, drive_md5 TEXT NOT NULL,
                 folder_id TEXT NOT NULL, drive_path TEXT NOT NULL,
                 state TEXT NOT NULL DEFAULT 'Queued', error TEXT NOT NULL DEFAULT '',
                 digest TEXT NOT NULL DEFAULT '', endpoint TEXT NOT NULL DEFAULT '',
                 submitted_at INTEGER NOT NULL DEFAULT 0, cancel_requested INTEGER NOT NULL DEFAULT 0,
                 rerender INTEGER NOT NULL DEFAULT 0, output_sha TEXT NOT NULL DEFAULT '',
-                output_size INTEGER NOT NULL DEFAULT 0
+                output_size INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(owner_key, drive_id)
             )""")
             columns = {row[1] for row in con.execute("PRAGMA table_info(production_jobs)")}
             for column in ("intake_retries", "intake_retry_at", "fps_expected_frames"):
                 if column not in columns:
                     con.execute(f"ALTER TABLE production_jobs ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+            if legacy:
+                columns = [r[1] for r in con.execute("PRAGMA table_info(production_jobs_legacy)")]
+                allowed = {r[1] for r in con.execute("PRAGMA table_info(production_jobs)")}
+                if not set(columns).issubset(allowed):
+                    raise RuntimeError("Unknown production schema; migration refused")
+                projection = ",".join('"' + column + '"' for column in columns)
+                con.execute(f"INSERT INTO production_jobs({projection},owner_key) SELECT {projection},? FROM production_jobs_legacy",
+                            (manager.tenant_key,))
+                con.execute("DROP TABLE production_jobs_legacy")
+                if not con.execute("SELECT 1 FROM sqlite_sequence WHERE name='production_jobs'").fetchone():
+                    con.execute("INSERT INTO sqlite_sequence(name,seq) VALUES('production_jobs',?)", (previous_sequence,))
+                else:
+                    con.execute("UPDATE sqlite_sequence SET seq=MAX(seq,?) WHERE name='production_jobs'", (previous_sequence,))
+            con.execute("UPDATE production_jobs SET owner_key=? WHERE owner_key=''", (manager.tenant_key,))
             con.execute("INSERT OR IGNORE INTO config VALUES('production_queue', 'stopped')")
             # Pre-split releases could wait for a worker BEFORE Drive download.
             # Revalidate their local ZIP (if present), otherwise fetch it.
@@ -447,11 +471,20 @@ class ProductionQueue:
                 self.intake_wake.wait(delay)
                 self.intake_wake.clear()
 
-    def drive_source(self):
-        with self.media.connection() as con:
-            return {'link': self.media.get(con, 'production_drive_source')}
+    def _drive(self, owner):
+        if not owner or owner == self.media.tenant_key:
+            return self.drive
+        from .drive_socket import DriveSocket
+        return DriveSocket(owner)
 
-    def save_drive_source(self, obj):
+    def _source_key(self, owner):
+        return 'production_drive_source' if not owner or owner == self.media.tenant_key else 'production_drive_source:' + owner
+
+    def drive_source(self, owner=None):
+        with self.media.connection() as con:
+            return {'link': self.media.get(con, self._source_key(owner))}
+
+    def save_drive_source(self, obj, owner=None):
         if not isinstance(obj, dict) or set(obj) != {'link'} or not isinstance(obj['link'], str):
             raise HTTPException(400, 'Provide a Google Drive folder or ZIP link')
         link = obj['link'].strip()
@@ -460,41 +493,42 @@ class ProductionQueue:
         except JobError as exc:
             raise HTTPException(400, str(exc)) from None
         with self.media.lock, self.media.connection() as con:
-            self.media.put(con, 'production_drive_source', link)
+            self.media.put(con, self._source_key(owner), link)
         return {'link': link}
 
-    def sync_drive_source(self):
+    def sync_drive_source(self, owner=None):
         if not self.source_sync_lock.acquire(blocking=False):
             raise HTTPException(409, 'Drive sync is already running')
         try:
-            link = self.drive_source()['link']
+            link = self.drive_source(owner)['link']
             if not link:
                 raise HTTPException(400, 'Save a Drive link before syncing')
-            return {**self.scan(link), 'failed': 0}
+            return {**self.scan(link, owner), 'failed': 0}
         finally:
             self.source_sync_lock.release()
 
-    def scan(self, link):
+    def scan(self, link, owner=None):
+        owner = owner or self.media.tenant_key
         try:
-            candidates = self.drive.discover(link)
+            candidates = self._drive(owner).discover(link)
         except RuntimeError as exc:
             raise HTTPException(422, str(exc)) from None
         added = 0
         with self.media.lock, self.media.connection() as con:
             for drive_id, name, keys, size, md5, folder, path in candidates:
-                row = con.execute("SELECT resource_keys FROM production_jobs WHERE drive_id=?", (drive_id,)).fetchone()
+                row = con.execute("SELECT resource_keys FROM production_jobs WHERE drive_id=? AND owner_key=?", (drive_id, owner)).fetchone()
                 if row:
                     # A rescanned direct link can supply a resource key that a
                     # folder listing did not expose, without creating a new job.
                     if keys and keys != row["resource_keys"]:
                         pairs = filter(None, (row["resource_keys"] + "," + keys).split(","))
                         merged = {pair.split("/", 1)[0]: pair for pair in pairs}
-                        con.execute("UPDATE production_jobs SET resource_keys=? WHERE drive_id=?",
-                                    (",".join(merged.values()), drive_id))
+                        con.execute("UPDATE production_jobs SET resource_keys=? WHERE drive_id=? AND owner_key=?",
+                                    (",".join(merged.values()), drive_id, owner))
                     continue
                 con.execute("""INSERT INTO production_jobs(
-                    remote_id,drive_id,name,resource_keys,drive_size,drive_md5,folder_id,drive_path)
-                    VALUES(?,?,?,?,?,?,?,?)""", (self.new_remote_id(), drive_id, name, keys, size, md5, folder, path))
+                    remote_id,drive_id,name,resource_keys,drive_size,drive_md5,folder_id,drive_path,owner_key)
+                    VALUES(?,?,?,?,?,?,?,?,?)""", (self.new_remote_id(), drive_id, name, keys, size, md5, folder, path, owner))
                 job_id = con.execute('SELECT last_insert_rowid()').fetchone()[0]
                 self.media.metrics.state(con, job_id, 'Queued')
                 added += 1
@@ -510,13 +544,14 @@ class ProductionQueue:
     def new_remote_id():
         return "production-" + uuid.uuid4().hex
 
-    def snapshot(self):
+    def snapshot(self, owner=None):
         with self.media.connection() as con:
             items = [dict(row) for row in con.execute(
                 """SELECT p.id,p.name,p.state,p.error,p.cancel_requested,p.intake_retries,p.intake_retry_at,
-                          p.remote_id,p.output_sha,p.output_size,
+                          p.remote_id,p.output_sha,p.output_size,p.owner_key,
                           f.state AS media_state,f.size AS media_size,f.received AS media_received
-                   FROM production_jobs p LEFT JOIN files f ON f.id=p.remote_id ORDER BY p.id""")]
+                   FROM production_jobs p LEFT JOIN files f ON f.id=p.remote_id
+                   WHERE (? IS NULL OR p.owner_key=?) ORDER BY p.id""", (owner, owner))]
             # Deferred legacy retries are queued, not active countdowns.
             for item in items:
                 if item["state"] == "Delivering":
@@ -533,7 +568,7 @@ class ProductionQueue:
             ready = sum(item["state"] == "Ready for GPU" for item in items)
             return {"state": self.media.get(con, "production_queue"),
                     "concurrency": concurrency, "active": active,
-                    "worker": self.media.salad_worker.snapshot(con),
+                    "worker": self.media.salad_worker.snapshot(con) if owner is None else {},
                     "intake_active": intake, "ready_for_gpu": ready,
                     "rendering": counts["Rendering"], "gpu_ready": counts["GPU Ready"],
                     "uploading": counts["Uploading to GPU"] + counts["Waiting for Worker"],
@@ -550,10 +585,10 @@ class ProductionQueue:
         self.wake.set()
         return {"state": state}
 
-    def action(self, job, action):
+    def action(self, job, action, owner=None):
         with self.media.lock, self.media.connection() as con:
             row = con.execute("SELECT * FROM production_jobs WHERE id=?", (job,)).fetchone()
-            if row is None:
+            if row is None or (owner is not None and row["owner_key"] != owner):
                 raise HTTPException(404, "Project not found.")
             if action == "cancel" and row["state"] not in TERMINAL:
                 if row["state"] in ("Queued", "Retrying Drive"):
@@ -891,7 +926,7 @@ class ProductionQueue:
             if part.is_symlink():
                 raise JobError("Unsafe partial Concat ZIP path.")
             part.unlink(missing_ok=True)
-            name = self.drive.download(row, part)
+            name = self._drive(row["owner_key"]).download(row, part)
             self.intake_checkpoint(job)
             if not part.is_file() or not 0 < part.stat().st_size <= MAX_ZIP:
                 raise JobError("Drive download is empty or exceeds the Concat ZIP size limit.")
@@ -923,8 +958,8 @@ class ProductionQueue:
             current = con.execute("SELECT cancel_requested FROM production_jobs WHERE id=?", (job,)).fetchone()
             if current is None or current["cancel_requested"]:
                 raise Checkpoint()
-            same = con.execute("""SELECT 1 FROM production_jobs WHERE digest=? AND id<>?
-                AND state NOT IN ('Failed','Cancelled')""", (digest, job)).fetchone()
+            same = con.execute("""SELECT 1 FROM production_jobs WHERE digest=? AND id<>? AND owner_key=?
+                AND state NOT IN ('Failed','Cancelled')""", (digest, job, row["owner_key"])).fetchone()
             if same:
                 raise JobError("An identical Concat ZIP is already in Production.")
             con.execute("UPDATE production_jobs SET state='Ready for GPU',digest=?,error='',intake_retry_at=0,fps_expected_frames=? WHERE id=?",

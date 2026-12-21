@@ -1,7 +1,7 @@
 """Independent ASGI entrypoint. No source imports from the VPS_1 repository."""
 from contextlib import asynccontextmanager
-from fastapi import Depends, FastAPI, Request
-from fastapi.responses import RedirectResponse
+from fastapi import Depends, FastAPI, Request, HTTPException
+from fastapi.responses import RedirectResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from app.auth import Principal, current_principal
@@ -44,9 +44,21 @@ def create_app():
     async def health():
         return {"ok": True, "service": "concat-web"}
 
+    @app.exception_handler(HTTPException)
+    async def auth_redirect(request: Request, exc: HTTPException):
+        # Browser navigation redirects; APIs and service probes remain fail closed.
+        path = request.url.path
+        page = path in {"/", "/dashboard", "/admin", "/concat", "/concat/", "/cloud-render/",
+                        "/concat/production", "/concat/media", "/concat/gpu-config",
+                        "/concat-uploader", "/concat-uploader/", "/concat-uploader/sheets-sync",
+                        "/concat-uploader/channels", "/concat-uploader/upload-engine", "/concat-uploader/queue"}
+        if exc.status_code == 401 and request.method == "GET" and page and (path == "/" or "text/html" in request.headers.get("accept", "")):
+            return RedirectResponse("/auth/login", status_code=303, headers={"Cache-Control": "no-store"})
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
+
     @app.get("/", include_in_schema=False)
-    async def home(_: Principal = Depends(current_principal)):
-        return RedirectResponse("/dashboard", status_code=303)
+    async def home(principal: Principal = Depends(current_principal)):
+        return RedirectResponse("/dashboard" if principal.is_admin else "/concat/production", status_code=303)
 
     @app.get("/api/v1/session")
     async def session(principal: Principal = Depends(current_principal)):

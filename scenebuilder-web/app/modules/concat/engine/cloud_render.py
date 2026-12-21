@@ -188,6 +188,9 @@ class CloudRender:
                 state TEXT NOT NULL, drive_path TEXT NOT NULL DEFAULT '',
                 error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )""")
+            if "owner_key" not in {r[1] for r in con.execute("PRAGMA table_info(files)")}:
+                con.execute("ALTER TABLE files ADD COLUMN owner_key TEXT NOT NULL DEFAULT ''")
+            con.execute("UPDATE files SET owner_key=? WHERE owner_key=''", (self.tenant_key,))
             con.execute("CREATE TABLE IF NOT EXISTS config(key TEXT PRIMARY KEY, val TEXT NOT NULL)")
             con.execute("INSERT OR IGNORE INTO config(key,val) VALUES('auto_upload','0')")
             con.execute("INSERT OR IGNORE INTO config(key,val) VALUES('priority','high')")
@@ -429,7 +432,7 @@ class CloudRender:
             row = con.execute("SELECT state,size,sha256 FROM files WHERE id=?", (job,)).fetchone()
             if row and (row["size"] != size or row["sha256"] != sha):
                 raise HTTPException(409, "Production MP4 disagrees with the existing Media record.")
-            verified = con.execute("SELECT output_sha FROM production_jobs WHERE remote_id=?", (job,)).fetchone()
+            verified = con.execute("SELECT output_sha,owner_key FROM production_jobs WHERE remote_id=?", (job,)).fetchone()
             if verified and verified["output_sha"] == sha:
                 return
             if row and row["state"] != "receiving":
@@ -444,10 +447,11 @@ class CloudRender:
                         raise HTTPException(409, "Production MP4 path is occupied.")
             else:
                 os.replace(source, final)
-            con.execute("""INSERT INTO files(id,name,size,received,sha256,md5,state)
-                           VALUES(?,?,?,?,?,?,'ready')
+            con.execute("""INSERT INTO files(id,name,size,received,sha256,md5,state,owner_key)
+                           VALUES(?,?,?,?,?,?,'ready',?)
                            ON CONFLICT(id) DO UPDATE SET name=excluded.name,received=excluded.received,
-                               md5=excluded.md5,state='ready',error=''""", (job,name,size,size,sha,md5))
+                               md5=excluded.md5,state='ready',error='',owner_key=excluded.owner_key""",
+                        (job,name,size,size,sha,md5,(verified["owner_key"] or self.tenant_key) if verified else self.tenant_key))
             con.execute("UPDATE production_jobs SET output_sha=?,output_size=? WHERE remote_id=?", (sha, size, job))
             (self.staging / (job + ".part")).unlink(missing_ok=True)
             auto = self.get(con, "auto_upload") == "1"
@@ -467,10 +471,17 @@ class CloudRender:
             raise HTTPException(400, "Invalid job ID")
         return self.media / (job + ".mp4")
 
-    def listing(self):
+    def listing(self, owner=None):
         with self.connection() as con:
-            rows = con.execute("SELECT id,name,size,received,state,drive_path,error,created_at FROM files ORDER BY created_at DESC,id DESC LIMIT 500").fetchall()
-        return {"items": [dict(r) for r in rows], "auto_upload": self.config()["auto_upload"]}
+            rows = con.execute("SELECT id,name,size,received,state,drive_path,error,created_at,owner_key FROM files WHERE (? IS NULL OR owner_key=?) ORDER BY created_at DESC,id DESC LIMIT 500", (owner, owner)).fetchall()
+            auto = self.get(con, "auto_upload") == "1"
+        return {"items": [dict(r) for r in rows], "auto_upload": auto if owner is None else False}
+
+    def require_media_owner(self, job, owner):
+        if owner is not None:
+            with self.connection() as con:
+                if not con.execute("SELECT 1 FROM files WHERE id=? AND owner_key=?", (job, owner)).fetchone():
+                    raise HTTPException(404, "File not found")
 
     def receive(self, job, index, data, *, name, size, sha):
         final = self.local(job)
@@ -484,7 +495,7 @@ class CloudRender:
         part = self.staging / (job + ".part")
         auto = False
         with self.lock, self.connection() as con:
-            production = con.execute("SELECT name,output_sha,output_size FROM production_jobs WHERE remote_id=?",
+            production = con.execute("SELECT name,output_sha,output_size,owner_key FROM production_jobs WHERE remote_id=?",
                                      (job,)).fetchone()
             if production and production["output_sha"]:
                 if production["output_sha"] != sha or production["output_size"] != size:
@@ -496,8 +507,8 @@ class CloudRender:
             if row is None:
                 if index != 0:
                     raise HTTPException(409, "Start with chunk zero")
-                con.execute("INSERT INTO files(id,name,size,sha256,state) VALUES(?,?,?,?,?)",
-                            (job,name,size,sha,"receiving"))
+                con.execute("INSERT INTO files(id,name,size,sha256,state,owner_key) VALUES(?,?,?,?,?,?)",
+                            (job,name,size,sha,"receiving",(production["owner_key"] or self.tenant_key) if production else self.tenant_key))
                 row = con.execute("SELECT * FROM files WHERE id=?", (job,)).fetchone()
             if row["name"] != name or row["size"] != size or row["sha256"] != sha:
                 raise HTTPException(409, "Job upload metadata mismatch")
@@ -634,7 +645,7 @@ class CloudRender:
             # the peer-authenticated Unix Bridge; never read or copy Scene
             # rclone credentials into this isolated Concat process.
             from .drive_socket import DriveSocket
-            remote = DriveSocket(self.tenant_key).upload_mp4(
+            remote = DriveSocket(row["owner_key"] or self.tenant_key).upload_mp4(
                 local, job=job, name=filename(row["name"]),
                 size=row["size"], sha=row["sha256"], md5=row["md5"],
             )

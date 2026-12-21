@@ -26,14 +26,20 @@
 </nav><main id="content" class="content" tabindex="-1">
 <div class="eyebrow">SceneBuilder Web / Admin</div>
 <h1>Admin &amp; Security</h1>
-<p class="lead">Standalone administrator login. Scene accounts and SSO are not used. Media, GPU and upload queues remain bound to your SceneBuilder owner identity.</p>
+<p class="lead">Standalone account management. Scene accounts and SSO are not used. Media, GPU and upload queues remain bound to your SceneBuilder owner identity.</p>
 <div class="panel">
 <p role="status" class="status" id="status">Loading local settings…</p>
 <section class="panel-card"><h2>Administrator</h2>
 <p>Current account: <strong>{{ principal.username }}</strong></p>
-<p class="muted">Only one configured administrator can sign in. Existing foreign or ownerless records are never imported.</p>
+<p class="muted">The bootstrap administrator is protected. Managed users have Production and Media access only.</p>
 <button id="revoke-all" type="button">Sign out all sessions</button>
 <button id="logout" type="button">Sign out</button></section>
+<section class="panel-card"><h2>Users</h2>
+<form id="create-user" autocomplete="off">
+<label>Username <input id="new-username" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_.-]*"></label>
+<label>Password <input id="new-password" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label>
+<button type="submit">Create user</button></form>
+<div id="user-list" aria-live="polite"></div></section>
 <section class="panel-card"><h2>Recent security activity</h2><div id="audit" class="muted">Loading…</div></section>
 </div></main></div>
 <script defer src="/static/app.js?v=20261119-three-tab-1"></script>
@@ -53,9 +59,37 @@
     if(!res.ok) throw new Error("Request failed ("+res.status+")");
     return res.json();
   }
+  async function loadUsers(){
+    const result=await api("/api/v1/admin/users");
+    $("user-list").replaceChildren();
+    for(const user of result.users){
+      const row=document.createElement("p"), label=document.createElement("strong");
+      label.textContent=user.username+" · "+(user.is_admin?"Administrator":user.is_active?"Active":"Disabled");
+      row.append(label);
+      if(!user.is_admin){
+        const toggle=document.createElement("button");
+        toggle.type="button";toggle.textContent=user.is_active?"Disable":"Enable";
+        toggle.onclick=async()=>{try{await api("/api/v1/admin/users/"+encodeURIComponent(user.username),"PATCH",{active:!user.is_active});await loadUsers();status("Account updated");}catch(error){status(error.message,true);}};
+        const password=document.createElement("input");password.type="password";password.minLength=12;
+        password.placeholder="New password";password.autocomplete="new-password";password.setAttribute("aria-label","New password for "+user.username);
+        const reset=document.createElement("button");reset.type="button";reset.textContent="Reset password";
+        reset.onclick=async()=>{if(password.value.length<12){status("Use at least 12 characters",true);return;}
+          try{await api("/api/v1/admin/users/"+encodeURIComponent(user.username),"PATCH",{password:password.value});password.value="";status("Password reset; sessions revoked");}catch(error){status(error.message,true);}};
+        row.append(" ",toggle," ",password," ",reset);
+      }
+      $("user-list").append(row);
+    }
+  }
+  $("create-user").addEventListener("submit",async event=>{
+    event.preventDefault();
+    try{await api("/api/v1/admin/users","POST",{username:$("new-username").value,password:$("new-password").value});
+      event.target.reset();await loadUsers();status("User created");}
+    catch(error){status(error.message,true);}
+  });
   async function initialize() {
     try {
       csrf=(await api("/api/v1/auth/csrf")).csrf_token;
+      await loadUsers();
       const events=(await api("/api/v1/admin/audit")).events;
       $("audit").replaceChildren();
       for(const event of events.slice(0,30)) {

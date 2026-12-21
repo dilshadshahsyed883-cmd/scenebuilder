@@ -54,7 +54,10 @@ class SceneShellUXTests(unittest.TestCase):
             with self.subTest(path=path):
                 content = (ROOT / path).read_text()
                 self.assertEqual(content.count('class="nav-group"'), 3)
-                self.assertIn('class="brand" href="/dashboard"', content)
+                if path == "app/modules/concat/templates/base.html":
+                    self.assertIn("'/dashboard' if principal.is_admin else '/concat/production'", content)
+                else:
+                    self.assertIn('class="brand" href="/dashboard"', content)
                 self.assertIn('id="nav-toggle"', content)
                 self.assertIn('id="nav-backdrop"', content)
                 self.assertIn('id="sidebar"', content)

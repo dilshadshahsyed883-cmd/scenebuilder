@@ -62,9 +62,14 @@ class TenantRegistry:
                 and not (p / "cloud_render.sqlite3").is_symlink()]
 
     def start_existing(self):
-        # Recover owner-specific persistent queues after a restart.
-        for key in self._known_keys():
-            self.for_key(key)
+        # Only the configured administrator's central scheduler runs in production.
+        admin = os.getenv("CONCAT_ADMIN_USERNAME")
+        if admin:
+            self.for_key(owner_key(admin))
+        else:
+            # Controlled offline fixture registries have no configured bootstrap identity.
+            for key in self._known_keys():
+                self.for_key(key)
 
     def by_receiver_token(self, token: str) -> CloudRender:
         # Callbacks are not browser sessions. The owner's rotating, 288-bit
@@ -72,7 +77,9 @@ class TenantRegistry:
         if not isinstance(token, str) or len(token) > 256 or not token:
             raise HTTPException(401, "Invalid receiver token")
         matches = []
-        for key in self._known_keys():
+        admin = os.getenv("CONCAT_ADMIN_USERNAME")
+        keys = [owner_key(admin)] if admin else self._known_keys()
+        for key in keys:
             db = self.owners / key / "cloud_render.sqlite3"
             try:
                 con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)

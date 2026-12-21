@@ -4,6 +4,7 @@
   const root = document.getElementById("cloud-render");
   if (!root) return;
   const csrf = root.dataset.csrf;
+  const admin = root.dataset.admin === "1";
   const $ = id => document.getElementById(id);
   const msg = (text, error=false) => { $('cr-message').textContent = text; $('cr-message').dataset.error = error ? "1" : "0"; };
   const api = async (path, options={}) => {
@@ -34,7 +35,7 @@
         throw new Error("Clipboard unavailable. Open this page over HTTPS and allow clipboard access.");
       }
       await navigator.clipboard.writeText(url);
-      msg("Video link copied. Paste it into Concat Uploader (sign-in required).");
+      msg(admin ? "Video link copied. Paste it into Concat Uploader (sign-in required)." : "Video link copied (sign-in required).");
     } catch (error) {
       msg("Could not copy video link: " + (error.message || "clipboard permission denied"), true);
     }
@@ -103,7 +104,7 @@
       const head=document.createElement("div");head.className="cr-media-head";
       const name=document.createElement("strong");name.textContent=file.name;
       const sub=document.createElement("small");
-      sub.textContent=fmt(file.size)+" · "+file.state+" · "+(file.drive_path?"Google Drive verified":"VPS");
+      sub.textContent=(file.owner ? file.owner+" · " : "")+fmt(file.size)+" · "+file.state+" · "+(file.drive_path?"Google Drive verified":"VPS");
       head.append(name,sub);card.appendChild(head);
       if(file.error){const warn=document.createElement("p");warn.className="cr-error";warn.textContent=file.error;card.appendChild(warn);}
       const actions=document.createElement("div");actions.className="cr-actions";
@@ -162,7 +163,7 @@
     }
     return {percent, label:fmt(p.received_bytes) + " / " + fmt(p.total_bytes) + " · " + percent + "%", detail};
   }
-  $('cr-report-hours').addEventListener('change', () => {
+  if (admin) $('cr-report-hours').addEventListener('change', () => {
     const hours = $('cr-report-hours').value;
     if (['1','24','168'].includes(hours)) $('cr-download-report').href = '/api/cloud-render/metrics/report?hours=' + hours;
   });
@@ -186,10 +187,12 @@
     const suffix=actual==="ready"
       ?(processing?" · Processing":worker.auto_start&&idle==="countdown"?" · Shutdown countdown":"")
       :"";
-    $("cr-auto-worker-status").textContent=(worker.auto_start?"Automatic · ":"Manual · ")+workerLabel(worker)+suffix;
-    $("cr-automation-status").textContent=workerLabel(worker);
-    for (const [action, state] of [["start","stopped"],["pause","running"],["resume","paused"]]) {
-      $("cr-"+action+"-queue").disabled = data.state !== state;
+    if (admin) {
+      $("cr-auto-worker-status").textContent=(worker.auto_start?"Automatic · ":"Manual · ")+workerLabel(worker)+suffix;
+      $("cr-automation-status").textContent=workerLabel(worker);
+      for (const [action, state] of [["start","stopped"],["pause","running"],["resume","paused"]]) {
+        $("cr-"+action+"-queue").disabled = data.state !== state;
+      }
     }
     const now = performance.now();
     const delivering = new Set(data.items.filter(item => item.state === "Delivering").map(item => item.id));
@@ -212,7 +215,7 @@
       const head = document.createElement("div");
       head.className = "cr-media-head";
       const name = document.createElement("strong");
-      name.textContent = item.name;
+      name.textContent = (item.owner ? item.owner+" · " : "")+item.name;
       const status = document.createElement("small");
       status.textContent = item.state + (item.cancel_requested && item.state !== "Cancelled" ? " · Cancel requested" : "");
       if (item.state === "Retrying Drive") {
@@ -271,7 +274,7 @@
       msg(e.message, true);
     }
   }
-  for (const [action, label] of [["start","Queue started"],["pause","Queue paused"],["resume","Queue resumed"]]) {
+  if (admin) for (const [action, label] of [["start","Queue started"],["pause","Queue paused"],["resume","Queue resumed"]]) {
     $("cr-"+action+"-queue").onclick = () => productionAction("/queue/"+action, label);
   }
   let savedDriveLink = '', driveBusy = false, sourceLoading = false, sourceSaving = false;
@@ -373,11 +376,12 @@
     document.querySelectorAll(".cr-tabs button").forEach(x=>{
       const active=x===b;x.classList.toggle("active",active);x.setAttribute("aria-selected",String(active));
     });
-    for (const tab of ["production","media","gpu"]) $("cr-"+tab).hidden = b.dataset.tab !== tab;
+    for (const tab of ["production","media","gpu"]) if ($("cr-"+tab)) $("cr-"+tab).hidden = b.dataset.tab !== tab;
     if (b.dataset.tab === "production") loadProduction().catch(e=>msg(e.message,true));
     if (b.dataset.tab === "media") refresh().catch(e=>msg(e.message,true));
   }));
   $("cr-refresh").onclick=()=>refresh().catch(e=>msg(e.message,true));
+  if (admin) {
   $("cr-save-auto").onclick=()=>operations("Preference saved",async()=>{
     await send("/config",{auto_upload:$("cr-auto").checked});await loadConfig();
   });
@@ -489,15 +493,16 @@
       $("cr-token").textContent=result.receiver_token;msg("New receiver token shown once. Copy securely to Salad worker.");
     }catch(e){msg(e.message,true);}
   };
+  }
   const initial = root.dataset.initialTab || "production";
   if (initial !== "production") {
     const chosen = Array.from(document.querySelectorAll(".cr-tabs button")).find(x => x.dataset.tab === initial);
     if (chosen) chosen.click();
   }
-  Promise.all([loadConfig(),loadProduction()]).catch(e=>msg(e.message,true));
+  Promise.all(admin ? [loadConfig(),loadProduction()] : [loadProduction()]).catch(e=>msg(e.message,true));
   loadDriveSource().catch(() => { $('cr-drive-source-state').textContent = 'Could not load the saved Drive link. Use Save / Edit Drive Link to retry.'; });
   // Refresh state labels while Production is visible.
-  window.setInterval(()=>{if(!document.hidden&&(!$("cr-production").hidden||!$("cr-gpu").hidden))loadProduction().catch(()=>{});},5000);
+  window.setInterval(()=>{if(!document.hidden&&(!$("cr-production").hidden||(admin&&!$("cr-gpu").hidden)))loadProduction().catch(()=>{});},5000);
   // Refresh the visible list to surface queued/verified delivery states.
-  window.setInterval(()=>{if(configured&&!document.hidden&&!$("cr-media").hidden)refresh().catch(()=>{});},12000);
+  window.setInterval(()=>{if((!admin||configured)&&!document.hidden&&!$("cr-media").hidden)refresh().catch(()=>{});},12000);
 })();

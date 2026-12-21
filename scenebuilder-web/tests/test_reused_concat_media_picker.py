@@ -298,7 +298,7 @@ else:
             cid2 = web.studio_tenants.create_channel("alice", "UC" + "b" * 22, "Alice second")
             web.studio_tenants.create_group("alice", "Group A", [cid, cid2])
             application = create_app()
-            application.state.identity_resolver = lambda _: Principal("alice", is_active=True, concat_granted=True)
+            application.state.identity_resolver = lambda _: Principal("alice", is_active=True, concat_granted=True, is_admin=True)
             with patch.dict(os.environ, {"CONCAT_PUBLIC_ORIGIN": ORIGIN, "CONCAT_UPLOADER_ENABLED": "1"}), \
                     patch.object(web, "store", self.store), \
                     patch.object(gateway, "_import_reused_app", return_value=web.app):
@@ -325,7 +325,7 @@ else:
                 duplicate = client.post("/concat-uploader/actions/add-video", data=form, follow_redirects=False)
                 self.assertIn("already", duplicate.headers["location"])
                 self.assertEqual(list(STAGING_ROOT.glob("concat_*.mp4")), staged)
-                application.state.identity_resolver = lambda _: Principal("bob", is_active=True, concat_granted=True)
+                application.state.identity_resolver = lambda _: Principal("bob", is_active=True, concat_granted=True, is_admin=True)
                 # Storage is deliberately missing for Bob; never return Alice's list.
                 self.assertEqual(client.get(endpoint).status_code, 503)
                 application.state.identity_resolver = None

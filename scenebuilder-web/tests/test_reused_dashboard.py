@@ -57,7 +57,7 @@ class Producer:
 class DashboardTests(unittest.TestCase):
     def setUp(self):
         self.app = create_app()
-        self.principal = Principal("alice", is_active=True, concat_granted=True)
+        self.principal = Principal("alice", is_active=True, concat_granted=True, is_admin=True)
         self.app.state.identity_resolver = lambda request: self.principal
         self.render_source = Producer(scene_data)
         self.upload_source = Producer(upload_data)
