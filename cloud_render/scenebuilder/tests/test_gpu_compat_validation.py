@@ -433,6 +433,53 @@ class GpuManifestValidationTests(unittest.TestCase):
         self.assertNotEqual(renderer.active(2, rate)[0][1],
                             renderer.active(5, rate)[0][1])
 
+    def test_gpu_repairs_invalid_caption_word_boundaries(self):
+        for source in ("karaokeWords", "captionWords"):
+            with self.subTest(source=source):
+                document = minimal_project()
+                caption = native_caption(document, content="Hello world again", karaoke=True)
+                caption["start"], caption["duration"] = .1, .2
+                words = [
+                    {"text": "Hello", "startMs": -2.4, "endMs": 40.3},
+                    {"text": "world", "startMs": 30.2, "endMs": 30.2},
+                    {"text": "again", "startMs": 80.4, "endMs": 250.0},
+                ]
+                target = caption["text"] if source == "karaokeWords" else caption
+                target[source] = words
+                original = json.dumps(document, sort_keys=True)
+                validate_gpu_manifest(document)
+                cue, _ = load_fixture(document).captions[0]
+                self.assertEqual((cue.start_ms, cue.end_ms), (100, 300))
+                self.assertEqual(
+                    [(w.text, w.start_ms, w.end_ms) for w in cue.words],
+                    [("Hello", 100, 130), ("world", 130, 131), ("again", 180, 300)])
+                self.assertEqual(json.dumps(document, sort_keys=True), original)
+
+    def test_gpu_preserves_valid_exact_caption_timings_and_gaps(self):
+        document = minimal_project()
+        native_caption(document, karaoke=True, karaokeWords=[
+            {"text": "Hello", "startMs": 10, "endMs": 30},
+            {"text": "world", "startMs": 70, "endMs": 100},
+        ])
+        validate_gpu_manifest(document)
+        cue, _ = load_fixture(document).captions[0]
+        self.assertEqual([(w.start_ms, w.end_ms) for w in cue.words],
+                         [(77, 97), (137, 167)])
+        self.assertIsNone(cue.active_word(100))
+
+    def test_gpu_still_rejects_malformed_caption_words(self):
+        for words in (
+            [{"text": "Hello", "startMs": "0", "endMs": 30},
+             {"text": "world", "startMs": 40, "endMs": 80}],
+            [{"text": "Wrong", "startMs": 0, "endMs": 30},
+             {"text": "world", "startMs": 40, "endMs": 80}],
+        ):
+            with self.subTest(words=words):
+                document = minimal_project()
+                native_caption(document, karaoke=True, karaokeWords=words)
+                with self.assertRaises(ValueError):
+                    validate_gpu_manifest(document)
+
     def test_karaoke_rejects_more_words_than_visible_frames(self):
         document = minimal_project()
         native_caption(document, content="one two three four five")
