@@ -255,6 +255,19 @@ pub struct SettingsPane {
     install_cancel: Arc<AtomicBool>,
 }
 
+/// Normalize saved Automation choices without coupling local permissions to
+/// a ChatGPT connection. A disabled or non-loopback server cannot have a live
+/// grant; reconnect must never create permission that was not saved.
+fn restore_automation_preferences(prefs: &mut prefs::Preferences, saved_headless: bool) -> bool {
+    let previous = (prefs.remember_live_access, prefs.remember_live_edit, prefs.reconnect_chatgpt_live);
+    let local = prefs.server.enabled && prefs.server.listen.trim()
+        .parse::<std::net::SocketAddr>().is_ok_and(|address| address.ip().is_loopback());
+    prefs.remember_live_access &= local;
+    prefs.remember_live_edit &= prefs.remember_live_access;
+    prefs.reconnect_chatgpt_live &= prefs.remember_live_access && !saved_headless;
+    previous != (prefs.remember_live_access, prefs.remember_live_edit, prefs.reconnect_chatgpt_live)
+}
+
 impl SettingsPane {
     /// Applies one message. The studio is the rest of the window; while
     /// this runs the studio's copy of the pane is a blank it must not read.
@@ -277,19 +290,15 @@ impl SettingsPane {
                 self.download_source = Self::download_source(studio).0;
                 self.download_base = studio.prefs.download_base.clone().unwrap_or_default();
                 Self::apply_download_source(studio);
-                // On Windows the built-in mode/connection owns the live grant.
-                // Never restore a stale grant while Headless is selected or after Disconnect.
-                if cfg!(windows) && (studio.host.chatgpt_tunnel.saved_headless()
-                    || !studio.prefs.reconnect_chatgpt_live || !studio.prefs.server.enabled) {
-                    self.revoke_remembered_live(studio);
+                // Local automation is independent of the optional ChatGPT tunnel.
+                // Restore the user's saved permissions, never infer edit access
+                // from the tunnel profile or reconnect flag.
+                if restore_automation_preferences(&mut studio.prefs, studio.host.chatgpt_tunnel.saved_headless()) {
                     studio.prefs.save(&studio.host.dirs);
-                } else if cfg!(windows) && studio.prefs.reconnect_chatgpt_live {
-                    studio.prefs.remember_live_access = true;
-                    studio.prefs.remember_live_edit = true;
                 }
                 self.live_enabled = studio.prefs.remember_live_access;
                 self.apply_server(studio);
-                if studio.prefs.reconnect_chatgpt_live && !studio.host.chatgpt_tunnel.saved_headless() {
+                if studio.prefs.reconnect_chatgpt_live && self.live_grant.is_some() {
                     let binary = studio.host.chatgpt_tunnel.saved_binary();
                     let id = studio.host.chatgpt_tunnel.saved_id().to_owned();
                     if !id.is_empty() {
@@ -813,12 +822,14 @@ impl SettingsPane {
             let grant = self.live_grant.clone().ok_or("Live AI permission is unavailable")?;
             let dir = studio.host.dirs.config.clone();
             studio.host.chatgpt_tunnel.start(&binary, &id, key, address, &token, &dir, grant.clone())?;
-            // A successful explicit Live connection or authorized reconnect
-            // enables both hidden permissions together.
-            crate::host::set_live_access(&grant, crate::host::LIVE_EDIT);
-            self.live_edit = true;
-            studio.prefs.remember_live_access = true;
-            studio.prefs.remember_live_edit = true;
+            // An explicit Live connection grants editing. A restarted
+            // connection must retain the previously selected read/edit level.
+            if explicit {
+                crate::host::set_live_access(&grant, crate::host::LIVE_EDIT);
+                self.live_edit = true;
+                studio.prefs.remember_live_access = true;
+                studio.prefs.remember_live_edit = true;
+            }
             studio.prefs.reconnect_chatgpt_live = true;
             studio.prefs.save(&studio.host.dirs);
             Ok::<(), String>(())
@@ -1340,6 +1351,52 @@ pub fn join_listen(host: &str, port: u16) -> String {
 #[cfg(test)]
 mod listen_tests {
     use super::*;
+
+    #[test]
+    fn standalone_automation_restores_each_saved_permission_level() {
+        for (access, edit) in [(false, false), (true, false), (true, true)] {
+            for headless in [false, true] {
+                let mut prefs = prefs::Preferences::default();
+                prefs.server.enabled = true;
+                prefs.remember_live_access = access;
+                prefs.remember_live_edit = edit;
+                // No ChatGPT connection is needed for local Automation.
+                assert!(!restore_automation_preferences(&mut prefs, headless));
+                assert!(prefs.server.enabled);
+                assert_eq!((prefs.remember_live_access, prefs.remember_live_edit), (access, edit));
+                assert!(!prefs.reconnect_chatgpt_live);
+            }
+        }
+    }
+
+    #[test]
+    fn restored_reconnect_cannot_elevate_read_only_access() {
+        let mut prefs = prefs::Preferences::default();
+        prefs.server.enabled = true;
+        prefs.remember_live_access = true;
+        prefs.reconnect_chatgpt_live = true;
+        assert!(!restore_automation_preferences(&mut prefs, false));
+        assert!(prefs.reconnect_chatgpt_live);
+        assert!(!prefs.remember_live_edit);
+        assert!(restore_automation_preferences(&mut prefs, true));
+        assert!(!prefs.reconnect_chatgpt_live);
+        assert!(prefs.remember_live_access);
+    }
+
+    #[test]
+    fn restored_live_permissions_require_enabled_loopback_automation() {
+        for (enabled, listen) in [(false, "127.0.0.1:7420"), (true, "0.0.0.0:7420")] {
+            let mut prefs = prefs::Preferences::default();
+            prefs.server.enabled = enabled;
+            prefs.server.listen = listen.into();
+            prefs.remember_live_access = true;
+            prefs.remember_live_edit = true;
+            prefs.reconnect_chatgpt_live = true;
+            assert!(restore_automation_preferences(&mut prefs, false));
+            assert!(!prefs.remember_live_access && !prefs.remember_live_edit && !prefs.reconnect_chatgpt_live);
+            assert_eq!(prefs.server.enabled, enabled);
+        }
+    }
 
     #[test]
     fn a_listen_address_splits_into_host_and_port_and_joins_back() {
