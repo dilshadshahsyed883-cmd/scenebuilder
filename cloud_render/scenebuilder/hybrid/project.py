@@ -1235,6 +1235,37 @@ def _mask_tracks(clip, ident):
     return {prop: tuple(sorted(points.values())) for prop, points in tracks.items()}
 
 
+def _normalize_caption_words(exact, cue_start, cue_end):
+    """Repair numeric word boundaries within the existing caption window.
+
+    Keep valid speech timings and gaps unchanged. Only malformed numeric
+    boundaries are rounded/clamped; reserve one millisecond per remaining
+    word so corrections never erase words or extend the caption.
+    """
+    duration = cue_end - cue_start
+    if duration < len(exact):
+        raise ValueError("Caption duration cannot accommodate all word timings")
+    relative = [
+        (w["text"], round(number(w["startMs"], "caption word startMs")),
+         round(number(w["endMs"], "caption word endMs")))
+        for w in exact
+    ]
+    words = []
+    previous = 0
+    for index, (token, raw_start, raw_end) in enumerate(relative):
+        latest_end = duration - (len(relative) - index - 1)
+        start = min(max(previous, raw_start), latest_end - 1)
+        # Protect the next word's usable start when the current end overlaps it.
+        if index + 1 < len(relative):
+            next_start = relative[index + 1][1]
+            if start < next_start:
+                latest_end = min(latest_end, next_start)
+        end = min(max(start + 1, raw_end), latest_end)
+        words.append(WordTiming(token, cue_start + start, cue_start + end))
+        previous = end
+    return tuple(words)
+
+
 def _caption(clip, first, end, index, track_rank):
     ident = clip["id"]
     style = clip.get("text")
@@ -1350,9 +1381,8 @@ def _caption(clip, first, end, index, track_rank):
         cue_start = round(number(clip.get("start"), "caption start")*1000)
         cue_end = round((number(clip.get("start"), "caption start")+number(clip.get("duration"), "caption duration"))*1000)
         try:
-            words = tuple(WordTiming(w["text"], cue_start+w["startMs"], cue_start+w["endMs"])
-                          for w in exact)
-        except (KeyError, TypeError, ValueError) as exc:
+            words = _normalize_caption_words(exact, cue_start, cue_end)
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f"Invalid exact caption word timings on {ident}: {exc}") from exc
     elif word_background[3]:
         raise ValueError(f"Caption {ident} needs real word timestamps for active-word backing; generate or import timed captions")
