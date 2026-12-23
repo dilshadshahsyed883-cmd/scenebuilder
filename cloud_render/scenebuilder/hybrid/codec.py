@@ -1,6 +1,7 @@
 """NVDEC, CUDA surfaces and NVENC for the hybrid renderer."""
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 import json
 import logging
@@ -289,6 +290,10 @@ class Nvenc:
         )
         self._next_index = 0
         self._finished = False
+        # Packed surfaces whose encoder-stream copy may still be in flight.
+        # Bounded ring: compositing of later frames overlaps the copy/encode
+        # instead of two full stream synchronizations per frame.
+        self._pending = deque()
 
     def sequence_parameters(self) -> bytes:
         return bytes(self._encoder.GetSequenceParams())
@@ -307,13 +312,21 @@ class Nvenc:
         if (packed.shape != (self.height * 3 // 2, self.width)
                 or packed.dtype != expected_dtype or not packed.flags.c_contiguous):
             raise ValueError(f"NVENC requires a contiguous packed {self.pixel_format} surface")
-        # Synchronize the producer before the native encoder consumes its pointers.
-        cp.cuda.get_current_stream().synchronize()
+        # Order the encoder stream after the producer with an event instead
+        # of synchronizing both streams: the CPU can composite the next
+        # frame while NVENC consumes this one.
+        ready = cp.cuda.Event()
+        ready.record()
+        self._stream.wait_event(ready)
         params = self._nvc.NV_ENC_PIC_PARAMS()
         params.inputTimeStamp = frame_index
         result = self._encoder.Encode(_Planes(packed, self.width, self.height), params)
-        # Keep the source allocation alive until the encoder stream has copied it.
-        self._stream.synchronize()
+        done = cp.cuda.Event()
+        done.record(self._stream)
+        self._pending.append((packed, done))
+        while len(self._pending) > 4:
+            _, oldest = self._pending.popleft()
+            oldest.synchronize()
         self._next_index += 1
         return _packets(result)
 
@@ -323,4 +336,8 @@ class Nvenc:
         if cuda().cuda.Device().id != self._gpu:
             raise ValueError("NVENC session belongs to a different CUDA device")
         self._finished = True
-        return _packets(self._encoder.EndEncode())
+        packets = _packets(self._encoder.EndEncode())
+        while self._pending:
+            _, done = self._pending.popleft()
+            done.synchronize()
+        return packets
