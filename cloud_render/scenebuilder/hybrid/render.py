@@ -179,10 +179,20 @@ class Sources:
         digest = hashlib.sha256(str(path).encode()).hexdigest()[:16]
         target = Path(self.temporary) / f"normalized-{digest}.mp4"
         LOG.warning("Normalizing source to CFR MP4: %s at %s fps", path.name, rate)
-        invoke(["ffmpeg", "-v", "error", "-y", "-i", str(path),
-                "-vf", f"fps={rate.numerator}/{rate.denominator}",
-                "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
-                "-pix_fmt", "yuv420p", str(target)], timeout=1800)
+        # NVENC normalize: CPU libx264 transcoding whole sources mid-render
+        # collapsed throughput from ~25 fps to ~3 fps on VFR-heavy projects.
+        # Fall back to fast CPU encode only if NVENC is unavailable.
+        fps = f"fps={rate.numerator}/{rate.denominator}"
+        try:
+            invoke(["ffmpeg", "-v", "error", "-y", "-hwaccel", "cuda",
+                    "-i", str(path), "-vf", fps, "-an",
+                    "-c:v", "h264_nvenc", "-preset", "p1", "-cq", "16",
+                    "-pix_fmt", "yuv420p", str(target)], timeout=1800)
+        except Exception:
+            invoke(["ffmpeg", "-v", "error", "-y", "-i", str(path),
+                    "-vf", fps, "-an", "-c:v", "libx264",
+                    "-preset", "ultrafast", "-crf", "16",
+                    "-pix_fmt", "yuv420p", str(target)], timeout=1800)
         self.normalized[path] = target
         return target
 
