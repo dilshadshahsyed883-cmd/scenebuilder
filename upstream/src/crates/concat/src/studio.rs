@@ -1006,6 +1006,13 @@ pub struct Studio {
     hover_hush: slint::Timer,
     /// One clip, held for Paste.
     pub clipboard: Vec<Held>,
+    /// A text style held by Copy Style, for Paste Style. Words and
+    /// karaoke timing are stripped when it is taken.
+    copied_text_style: Option<TextStyle>,
+    /// The Windows CUDA authoring profile is on (mirrors the
+    /// GpuCompatibility global): font search then offers only the
+    /// bundled faces the worker reproduces.
+    gpu_compatibility: bool,
     /// The monitor: its frame, and the requests for the next.
     pub monitor: crate::panes::monitor::MonitorPane,
 
@@ -2587,6 +2594,8 @@ impl Studio {
             hover: None,
             hover_hush: slint::Timer::default(),
             clipboard: Vec::new(),
+            copied_text_style: None,
+            gpu_compatibility: cfg!(windows),
             monitor: crate::panes::monitor::MonitorPane::default(),
             export: Default::default(),
             settings: crate::panes::settings::SettingsPane::default(),
@@ -8139,7 +8148,18 @@ impl Studio {
                 }
                 ClipField::FadeIn => clip.fade_in = value.clamp(0.0, clip.duration / 2.0),
                 ClipField::FadeOut => clip.fade_out = value.clamp(0.0, clip.duration / 2.0),
-                ClipField::FontSize => text.font_size = value.clamp(0.01, 0.5),
+                ClipField::FontSize => {
+                    // The one size control: the value is the size on
+                    // screen, so a constant clip scale folds into it and
+                    // resets to 100% instead of multiplying it. A keyed
+                    // scale is an animation and stays.
+                    text.font_size = value.clamp(0.005, 1.0);
+                    if clip.kind == model::ClipKind::Text
+                        && !clip.is_keyed(model::KeyProperty::Scale)
+                    {
+                        clip.scale = 1.0;
+                    }
+                }
                 ClipField::FontWeight => text.font_weight = value.clamp(100.0, 900.0),
                 ClipField::Italic => text.italic = value != 0.0,
                 ClipField::TextOpacity => text.opacity = value.clamp(0.0, 1.0),
@@ -8245,7 +8265,11 @@ impl Studio {
                         first
                     };
                 }
-                ClipTextField::FontFamily => text.font_family = value.to_owned(),
+                ClipTextField::FontFamily => {
+                    text.font_family = value.to_owned();
+                    text.font_weight =
+                        Self::snap_font_weight(&text.font_family, text.font_weight);
+                }
                 _ => {}
             }
         }
@@ -8401,6 +8425,170 @@ impl Studio {
                 _ => {}
             }
         }
+    }
+
+    /// The faces a bundled family ships, or None for a family from the
+    /// machine. Same table as the worker's fonts.py and the inspector's
+    /// FontWeightSelect: Anton has one weight, and offering Bold for it
+    /// only ever rendered Regular.
+    pub(crate) fn bundled_font_weights(family: &str) -> Option<&'static [f64]> {
+        Some(match family.trim().trim_matches('"') {
+            "Hanken Grotesk" => &[400.0, 500.0, 600.0, 700.0],
+            "Inter" => &[400.0, 600.0, 700.0, 900.0],
+            "Montserrat" => &[400.0, 700.0, 800.0, 900.0],
+            "Space Grotesk" => &[400.0, 500.0, 700.0],
+            "Londrina Solid" => &[400.0, 900.0],
+            "Anton" | "Archivo Black" | "Abril Fatface" | "Atomic Age" | "Bangers"
+            | "Bebas Neue" | "Black Ops One" | "Bungee Hairline" | "Caveat Brush"
+            | "DM Serif Display" | "Emilys Candy" | "Frijole" | "Germania One"
+            | "Hammersmith One" | "Kosugi Maru" | "Lobster" | "Mystery Quest"
+            | "Pacifico" | "Permanent Marker" | "Rubik Scribble" | "Secular One"
+            | "Shadows Into Light Two" | "Staatliches" | "Zen Tokyo Zoo"
+            | "Google Sans Code" | "Pixelify Sans" | "Noto Sans Arabic UI"
+            | "Noto Sans Bengali" | "Noto Sans CJK SC" | "Noto Sans Devanagari"
+            | "Noto Sans Hebrew" | "Noto Sans Thai" => &[400.0],
+            _ => return None,
+        })
+    }
+
+    /// A weight the family can actually render: the nearest bundled face
+    /// for a bundled family, the weight itself otherwise.
+    pub(crate) fn snap_font_weight(family: &str, weight: f64) -> f64 {
+        match Self::bundled_font_weights(family) {
+            Some(weights) => weights
+                .iter()
+                .copied()
+                .min_by(|a, b| (a - weight).abs().total_cmp(&(b - weight).abs()))
+                .unwrap_or(400.0),
+            None => weight.clamp(100.0, 900.0),
+        }
+    }
+
+    /// The style a text clip is wearing, ready to carry to other clips:
+    /// no words, no karaoke timing, and a constant clip scale folded
+    /// into the font size so the carried size is the size on screen.
+    fn carried_text_style(clip: &Clip) -> Option<TextStyle> {
+        let mut style = clip.text.clone()?;
+        style.content.clear();
+        style.karaoke_words.clear();
+        style.karaoke_word = None;
+        if !clip.is_keyed(model::KeyProperty::Scale) {
+            style.font_size = (style.font_size * clip.scale).clamp(0.005, 1.0);
+        }
+        style.font_weight = Self::snap_font_weight(&style.font_family, style.font_weight);
+        Some(style)
+    }
+
+    /// Put a carried style on clips through the echo, so it lands as one
+    /// undoable batch. Each clip keeps its words, karaoke timing and
+    /// position; a constant scale resets to 100% because the style's
+    /// size already includes it. A keyed scale (a pop animation) is
+    /// left alone.
+    fn apply_text_style_to(&mut self, style: &TextStyle, ids: Vec<String>) -> usize {
+        let ids: Vec<String> = ids
+            .into_iter()
+            .filter(|id| {
+                self.clip(id).is_some_and(|clip| {
+                    clip.kind == model::ClipKind::Text && !self.locked(&clip.track_id)
+                })
+            })
+            .collect();
+        if ids.is_empty() {
+            return 0;
+        }
+        self.ensure_font(&style.font_family);
+        self.commit_targets = ids.clone();
+        self.begin_echo();
+        let mut done = 0;
+        for id in &ids {
+            let Some(clip) = self.echo_clip_mut(id) else {
+                continue;
+            };
+            let held = clip.text.clone().unwrap_or_default();
+            let mut next = style.clone();
+            next.content = held.content;
+            next.karaoke = held.karaoke;
+            next.karaoke_words = held.karaoke_words;
+            next.karaoke_word = held.karaoke_word;
+            if !clip.is_keyed(model::KeyProperty::Scale) {
+                clip.scale = 1.0;
+            }
+            clip.text = Some(next);
+            done += 1;
+        }
+        self.commit_now();
+        done
+    }
+
+    /// Copy Style: hold the selected title's look.
+    pub fn copy_text_style(&mut self) {
+        self.flush_commit();
+        let style = self
+            .edit_targets()
+            .first()
+            .and_then(|id| self.clip(id))
+            .filter(|clip| clip.kind == model::ClipKind::Text)
+            .and_then(Self::carried_text_style);
+        match style {
+            Some(style) => {
+                self.copied_text_style = Some(style);
+                self.notify("Style copied — select a title and Paste Style", false);
+            }
+            None => self.notify("Select a title or caption to copy its style", true),
+        }
+    }
+
+    /// Paste Style: the held look onto the selection.
+    pub fn paste_text_style(&mut self) {
+        self.flush_commit();
+        let Some(style) = self.copied_text_style.clone() else {
+            self.notify("Copy a style first", true);
+            return;
+        };
+        let ids = self.edit_targets();
+        let done = self.apply_text_style_to(&style, ids);
+        if done == 0 {
+            self.notify("Select a title or caption to paste the style onto", true);
+        } else {
+            self.notify(&format!("Style pasted onto {done} clip(s)"), false);
+        }
+    }
+
+    /// Apply to Track: the selected title's look onto every text clip on
+    /// its track. Words, timing and positions stay each clip's own.
+    pub fn apply_text_style_to_track(&mut self) {
+        self.flush_commit();
+        let Some(source) = self
+            .edit_targets()
+            .first()
+            .and_then(|id| self.clip(id))
+            .filter(|clip| clip.kind == model::ClipKind::Text)
+            .cloned()
+        else {
+            self.notify("Select a title or caption first", true);
+            return;
+        };
+        let Some(style) = Self::carried_text_style(&source) else {
+            return;
+        };
+        if self.locked(&source.track_id) {
+            self.notify("That track is locked", true);
+            return;
+        }
+        let ids: Vec<String> = self
+            .timeline()
+            .clips
+            .iter()
+            .filter(|clip| {
+                clip.track_id == source.track_id && clip.kind == model::ClipKind::Text
+            })
+            .map(|clip| clip.id.clone())
+            .collect();
+        let done = self.apply_text_style_to(&style, ids);
+        self.notify(
+            &format!("Style applied to {done} clip(s) on this track"),
+            done == 0,
+        );
     }
 
     /// The selected title's look becomes the one new titles start from,
@@ -12360,7 +12548,15 @@ impl Studio {
                 &models.font_matches,
                 families
                     .iter()
-                    .filter(|family| query.is_empty() || family.to_lowercase().contains(&query))
+                    .filter(|family| {
+                        // In the CUDA profile only bundled faces render
+                        // as chosen on the worker; offering system fonts
+                        // there would silently substitute at render.
+                        (!self.gpu_compatibility
+                            || Self::bundled_font_weights(family).is_some())
+                            && (query.is_empty()
+                                || family.to_lowercase().contains(&query))
+                    })
                     .map(SharedString::from)
                     .collect(),
             );
@@ -13764,7 +13960,15 @@ impl Studio {
             family_row: family_row.unwrap_or(0) as i32,
             font_missing: family_row.is_none()
                 && !text.font_family.trim_matches('"').trim().is_empty(),
-            font_size: text.font_size as f32,
+            // The size on screen: a constant clip scale is part of it,
+            // and editing the size folds the scale back to 100%.
+            font_size: (if clip.kind == model::ClipKind::Text
+                && !clip.is_keyed(model::KeyProperty::Scale)
+            {
+                text.font_size * clip.scale
+            } else {
+                text.font_size
+            }) as f32,
             font_weight: text.font_weight as f32,
             italic: text.italic,
             fill,
@@ -16747,5 +16951,23 @@ mod overlay_thumbnail_cache_tests {
         Studio::write_overlay_thumbnail_cache(&data,"cache-test",&pixels,2,2).unwrap();
         assert_eq!(Studio::read_overlay_thumbnail_cache(&data,"cache-test"),Some((pixels,2,2)));
         let _=std::fs::remove_dir_all(data);
+    }
+}
+
+#[cfg(test)]
+mod text_style_controls_tests {
+    use super::Studio;
+
+    #[test]
+    fn weight_snaps_to_a_face_the_family_ships() {
+        // Anton has one face: Bold was always Regular in disguise.
+        assert_eq!(Studio::snap_font_weight("Anton", 800.0), 400.0);
+        assert_eq!(Studio::snap_font_weight("Inter", 800.0), 700.0);
+        assert_eq!(Studio::snap_font_weight("Inter", 850.0), 900.0);
+        assert_eq!(Studio::snap_font_weight("Hanken Grotesk", 650.0), 600.0);
+        // A family from the machine keeps the weight it was given.
+        assert_eq!(Studio::snap_font_weight("Some System Font", 650.0), 650.0);
+        assert!(Studio::bundled_font_weights("Anton").is_some());
+        assert!(Studio::bundled_font_weights("Some System Font").is_none());
     }
 }

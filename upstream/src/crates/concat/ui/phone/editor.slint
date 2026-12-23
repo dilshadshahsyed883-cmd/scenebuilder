@@ -1466,6 +1466,9 @@ export component PhoneEditor inherits Rectangle {
             commit => { Editor.clip-commit(); }
             import-font => { Editor.import-font(); }
             set-default => { Editor.text-style-default(); }
+            apply-to-track => { Editor.text-apply-to-track(); }
+            copy-style => { Editor.text-copy-style(); }
+            paste-style => { Editor.text-paste-style(); }
         }
 
         if root.sheet == "clip-layer": FilterPanel {

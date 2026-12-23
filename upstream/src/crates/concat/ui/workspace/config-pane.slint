@@ -332,6 +332,9 @@ export component ConfigPane inherits Rectangle {
     in property <[string]> font-families;
     callback import-font();
     callback text-style-default();
+    callback text-apply-to-track();
+    callback text-copy-style();
+    callback text-paste-style();
 
     /// The cutout's brush and controls; see Editor.
     in property <int> brush-tool;
@@ -918,7 +921,7 @@ export component ConfigPane inherits Rectangle {
                     if LibraryFocus.page == 6 && GpuCompatibility.enabled: CaptionPresetPreviewPanel {
                         inspector-only: true;
                     }
-                    if LibraryFocus.page == 6 && CaptionPresetPreview.chosen == "" && root.is-text && root.has-selection: TextPanel {
+                    if LibraryFocus.page == 6 && root.is-text && root.has-selection: TextPanel {
                         selected: root.selected;
                         families: root.font-families;
                         set(field, value) => { root.clip-set(field, value); }
@@ -927,6 +930,9 @@ export component ConfigPane inherits Rectangle {
                         commit => { root.clip-commit(); }
                         import-font => { root.import-font(); }
                         set-default => { root.text-style-default(); }
+                        apply-to-track => { root.text-apply-to-track(); }
+                        copy-style => { root.text-copy-style(); }
+                        paste-style => { root.text-paste-style(); }
                     }
                     if LibraryFocus.page == 7: VerticalLayout {
                         spacing: 6px;
@@ -1468,6 +1474,9 @@ export component ConfigPane inherits Rectangle {
                     commit => { root.clip-commit(); }
                     import-font => { root.import-font(); }
                     set-default => { root.text-style-default(); }
+                    apply-to-track => { root.text-apply-to-track(); }
+                    copy-style => { root.text-copy-style(); }
+                    paste-style => { root.text-paste-style(); }
                 }
 
 

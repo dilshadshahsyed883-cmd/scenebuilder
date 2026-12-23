@@ -8,7 +8,8 @@ import { Glyph } from "../icons.slint";
 import { IconButton, Row, Section, SectionBody, SectionHeader } from "../primitives/panel.slint";
 import { SegmentedControl } from "../primitives/segmented-control.slint";
 import { Select } from "../primitives/select.slint";
-import { FontPicker } from "font-picker.slint";
+import { FontPicker, FontWeightSelect } from "font-picker.slint";
+import { CaptionPresetPreview } from "../workspace/caption-preset-preview.slint";
 import { NumberField } from "../primitives/number-field.slint";
 import { Button } from "../primitives/modal.slint";
 import {
@@ -48,6 +49,12 @@ export component TextPanel inherits VerticalLayout {
     callback import-font();
     /// Keep this title's look for new titles and captions.
     callback set-default();
+    /// This title's style onto every text clip on its track; each clip
+    /// keeps its own words and timing.
+    callback apply-to-track();
+    /// Hold this title's style, and put the held style on the selection.
+    callback copy-style();
+    callback paste-style();
 
     /// Several titles selected together: every knob writes to all of them
     /// and the words, each title's own, are not offered.
@@ -82,11 +89,8 @@ export component TextPanel inherits VerticalLayout {
     property <float> last-h;
     property <float> offset-x;
     property <float> offset-y;
-    property <float> title-scale;
     property <float> title-rotation;
-    property <int> weight-index;
 
-    property <[float]> weights: [400, 500, 600, 700];
     /// The label column of the rows whose label is two words.
     property <length> label-w: 74px;
     property <float> frame-w: Math.max(1, root.selected.frame-width);
@@ -109,11 +113,7 @@ export component TextPanel inherits VerticalLayout {
         root.h-mode = root.box-h > 0 ? 0 : 1;
         root.offset-x = root.selected.offset-x;
         root.offset-y = root.selected.offset-y;
-        root.title-scale = root.selected.scale;
         root.title-rotation = root.selected.rotation;
-        root.weight-index = root.selected.font-weight >= 700 ? 3
-            : root.selected.font-weight >= 600 ? 2
-            : root.selected.font-weight >= 500 ? 1 : 0;
     }
 
     init => { root.seed(); }
@@ -159,6 +159,21 @@ export component TextPanel inherits VerticalLayout {
         return v <= 0 ? I18n.t("common.autoValue") : "\{Math.round(v)}";
     }
 
+    /// One click to a house position: side titles sit at x ±24% so they
+    /// clear the frame edge, top titles at y -38%, bottom-mid at y +36%
+    /// above the caption band. The sliders below still fine-tune.
+    function set-position(x: float, y: float) {
+        root.offset-x = x;
+        root.offset-y = y;
+        root.set(ClipField.offset-x, x);
+        root.set(ClipField.offset-y, y);
+        root.commit();
+    }
+    /// Centre snap for the offset sliders: within 1% of centre is centre.
+    pure function snapped(v: float) -> float {
+        return v > -0.01 && v < 0.01 ? 0 : v;
+    }
+
     // ── a batch ──────────────────────────────────────────────────────────
     if !GpuCompatibility.enabled && root.batch: SectionBody {
         padding-left: Theme.pad;
@@ -170,6 +185,99 @@ export component TextPanel inherits VerticalLayout {
             color: Theme.fg-muted;
             font-size: Theme.fs;
             wrap: word-wrap;
+        }
+    }
+
+    // ── style actions ────────────────────────────────────────────────────
+    // Apply this look to the whole track, or carry it to another title.
+    // Words and timing are never part of a style.
+    SectionBody {
+        padding-left: Theme.pad;
+        padding-right: Theme.pad;
+        padding-top: 8px;
+        padding-bottom: 2px;
+        HorizontalLayout {
+            spacing: 6px;
+            Button {
+                label: "Apply to Track";
+                horizontal-stretch: 1;
+                clicked => { root.apply-to-track(); }
+            }
+            Button {
+                label: "Copy Style";
+                horizontal-stretch: 1;
+                clicked => { root.copy-style(); }
+            }
+            Button {
+                label: "Paste Style";
+                horizontal-stretch: 1;
+                clicked => { root.paste-style(); }
+            }
+        }
+    }
+
+    // ── caption controls, in the inspector ───────────────────────────────
+    // A caption's preset, words-per-group and apply scopes live here with
+    // its style and position below; the dialog is only for generating /
+    // transcribing. Preset cards stay on the Captions library page.
+    if !root.authored-text && GpuCompatibility.enabled: Section {
+        caption-controls := SectionHeader {
+            title: "Caption";
+            collapsible: true;
+            summary: CaptionPresetPreview.chosen != "" ? CaptionPresetPreview.chosen
+                : CaptionPresetPreview.applied != "" ? CaptionPresetPreview.applied
+                : "No preset chosen";
+        }
+        if caption-controls.open: SectionBody {
+            Text {
+                text: CaptionPresetPreview.chosen != ""
+                    ? "Previewing a preset — apply it here or from the Captions page."
+                    : CaptionPresetPreview.applied != ""
+                        ? "Preset applied. Words per group regroups on Apply."
+                        : "Choose a preset card on the Captions page; style, position and words are edited here.";
+                color: Theme.fg-muted;
+                font-size: Theme.fs-sm;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 3px;
+                    Text { text: "Min words"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
+                    NumberField {
+                        value: CaptionPresetPreview.group-min;
+                        minimum: 1; maximum: CaptionPresetPreview.group-max; step: 1;
+                        changed(v) => { CaptionPresetPreview.group-range("min", v); }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 3px;
+                    Text { text: "Max words"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
+                    NumberField {
+                        value: CaptionPresetPreview.group-max;
+                        minimum: CaptionPresetPreview.group-min; maximum: 20; step: 1;
+                        changed(v) => { CaptionPresetPreview.group-range("max", v); }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Button {
+                    label: "Apply to All Captions";
+                    primary: true;
+                    horizontal-stretch: 1;
+                    enabled: CaptionPresetPreview.can-apply-all;
+                    clicked => { CaptionPresetPreview.apply(true); }
+                }
+                Button {
+                    label: "Apply to Selected";
+                    horizontal-stretch: 1;
+                    enabled: CaptionPresetPreview.can-apply-selected;
+                    clicked => { CaptionPresetPreview.apply(false); }
+                }
+            }
         }
     }
 
@@ -277,65 +385,42 @@ export component TextPanel inherits VerticalLayout {
     if GpuCompatibility.enabled: Section {
         SectionHeader { title: root.authored-text ? "Font and Size" : "Caption Font and Size"; }
         SectionBody {
-            Select {
-                options: ["Hanken Grotesk SemiBold", "Hanken Grotesk Bold", "Inter Black", "Inter Bold", "Montserrat ExtraBold", "Archivo Black", "Anton", "Hanken Grotesk Regular", "Hanken Grotesk Medium", "Inter Regular", "Inter SemiBold", "Montserrat Regular", "Montserrat Bold", "Montserrat Black", "Space Grotesk Regular", "Space Grotesk Medium", "Space Grotesk Bold", "Londrina Solid Regular", "Londrina Solid Black", "Abril Fatface", "Atomic Age", "Bangers", "Bebas Neue", "Black Ops One", "Bungee Hairline", "Caveat Brush", "DM Serif Display", "Emilys Candy", "Frijole", "Germania One", "Hammersmith One", "Kosugi Maru", "Lobster", "Mystery Quest", "Pacifico", "Permanent Marker", "Rubik Scribble", "Secular One", "Shadows Into Light Two", "Staatliches", "Zen Tokyo Zoo", "Google Sans Code", "Pixelify Sans", "Noto Sans Arabic UI", "Noto Sans Bengali", "Noto Sans CJK SC", "Noto Sans Devanagari", "Noto Sans Hebrew", "Noto Sans Thai"];
-                current: (root.selected.font-family == "Hanken Grotesk" && root.selected.font-weight == 600) ? 0
-                    : (root.selected.font-family == "Hanken Grotesk" && root.selected.font-weight == 700) ? 1
-                    : (root.selected.font-family == "Inter" && root.selected.font-weight == 900) ? 2
-                    : (root.selected.font-family == "Inter" && root.selected.font-weight == 700) ? 3
-                    : (root.selected.font-family == "Montserrat" && root.selected.font-weight == 800) ? 4
-                    : (root.selected.font-family == "Archivo Black") ? 5
-                    : (root.selected.font-family == "Anton") ? 6
-                    : (root.selected.font-family == "Hanken Grotesk" && root.selected.font-weight == 400) ? 7
-                    : (root.selected.font-family == "Hanken Grotesk" && root.selected.font-weight == 500) ? 8
-                    : (root.selected.font-family == "Inter" && root.selected.font-weight == 400) ? 9
-                    : (root.selected.font-family == "Inter" && root.selected.font-weight == 600) ? 10
-                    : (root.selected.font-family == "Montserrat" && root.selected.font-weight == 400) ? 11
-                    : (root.selected.font-family == "Montserrat" && root.selected.font-weight == 700) ? 12
-                    : (root.selected.font-family == "Montserrat" && root.selected.font-weight == 900) ? 13
-                    : (root.selected.font-family == "Space Grotesk" && root.selected.font-weight == 400) ? 14
-                    : (root.selected.font-family == "Space Grotesk" && root.selected.font-weight == 500) ? 15
-                    : (root.selected.font-family == "Space Grotesk" && root.selected.font-weight == 700) ? 16
-                    : (root.selected.font-family == "Londrina Solid" && root.selected.font-weight == 400) ? 17
-                    : (root.selected.font-family == "Londrina Solid" && root.selected.font-weight == 900) ? 18
-                    : (root.selected.font-family == "Abril Fatface" && root.selected.font-weight == 400) ? 19
-                    : (root.selected.font-family == "Atomic Age" && root.selected.font-weight == 400) ? 20
-                    : (root.selected.font-family == "Bangers" && root.selected.font-weight == 400) ? 21
-                    : (root.selected.font-family == "Bebas Neue" && root.selected.font-weight == 400) ? 22
-                    : (root.selected.font-family == "Black Ops One" && root.selected.font-weight == 400) ? 23
-                    : (root.selected.font-family == "Bungee Hairline" && root.selected.font-weight == 400) ? 24
-                    : (root.selected.font-family == "Caveat Brush" && root.selected.font-weight == 400) ? 25
-                    : (root.selected.font-family == "DM Serif Display" && root.selected.font-weight == 400) ? 26
-                    : (root.selected.font-family == "Emilys Candy" && root.selected.font-weight == 400) ? 27
-                    : (root.selected.font-family == "Frijole" && root.selected.font-weight == 400) ? 28
-                    : (root.selected.font-family == "Germania One" && root.selected.font-weight == 400) ? 29
-                    : (root.selected.font-family == "Hammersmith One" && root.selected.font-weight == 400) ? 30
-                    : (root.selected.font-family == "Kosugi Maru" && root.selected.font-weight == 400) ? 31
-                    : (root.selected.font-family == "Lobster" && root.selected.font-weight == 400) ? 32
-                    : (root.selected.font-family == "Mystery Quest" && root.selected.font-weight == 400) ? 33
-                    : (root.selected.font-family == "Pacifico" && root.selected.font-weight == 400) ? 34
-                    : (root.selected.font-family == "Permanent Marker" && root.selected.font-weight == 400) ? 35
-                    : (root.selected.font-family == "Rubik Scribble" && root.selected.font-weight == 400) ? 36
-                    : (root.selected.font-family == "Secular One" && root.selected.font-weight == 400) ? 37
-                    : (root.selected.font-family == "Shadows Into Light Two" && root.selected.font-weight == 400) ? 38
-                    : (root.selected.font-family == "Staatliches" && root.selected.font-weight == 400) ? 39
-                    : (root.selected.font-family == "Zen Tokyo Zoo" && root.selected.font-weight == 400) ? 40
-                    : (root.selected.font-family == "Google Sans Code" && root.selected.font-weight == 400) ? 41
-                    : (root.selected.font-family == "Pixelify Sans" && root.selected.font-weight == 400) ? 42
-                    : (root.selected.font-family == "Noto Sans Arabic UI" && root.selected.font-weight == 400) ? 43
-                    : (root.selected.font-family == "Noto Sans Bengali" && root.selected.font-weight == 400) ? 44
-                    : (root.selected.font-family == "Noto Sans CJK SC" && root.selected.font-weight == 400) ? 45
-                    : (root.selected.font-family == "Noto Sans Devanagari" && root.selected.font-weight == 400) ? 46
-                    : (root.selected.font-family == "Noto Sans Hebrew" && root.selected.font-weight == 400) ? 47
-                    : (root.selected.font-family == "Noto Sans Thai" && root.selected.font-weight == 400) ? 48 : 0;
-                changed(index) => {
-                    root.set-text(ClipTextField.font-family, index == 0 ? "Hanken Grotesk" : index == 1 ? "Hanken Grotesk" : index == 2 ? "Inter" : index == 3 ? "Inter" : index == 4 ? "Montserrat" : index == 5 ? "Archivo Black" : index == 6 ? "Anton" : index == 7 ? "Hanken Grotesk" : index == 8 ? "Hanken Grotesk" : index == 9 ? "Inter" : index == 10 ? "Inter" : index == 11 ? "Montserrat" : index == 12 ? "Montserrat" : index == 13 ? "Montserrat" : index == 14 ? "Space Grotesk" : index == 15 ? "Space Grotesk" : index == 16 ? "Space Grotesk" : index == 17 ? "Londrina Solid" : index == 18 ? "Londrina Solid" : index == 19 ? "Abril Fatface" : index == 20 ? "Atomic Age" : index == 21 ? "Bangers" : index == 22 ? "Bebas Neue" : index == 23 ? "Black Ops One" : index == 24 ? "Bungee Hairline" : index == 25 ? "Caveat Brush" : index == 26 ? "DM Serif Display" : index == 27 ? "Emilys Candy" : index == 28 ? "Frijole" : index == 29 ? "Germania One" : index == 30 ? "Hammersmith One" : index == 31 ? "Kosugi Maru" : index == 32 ? "Lobster" : index == 33 ? "Mystery Quest" : index == 34 ? "Pacifico" : index == 35 ? "Permanent Marker" : index == 36 ? "Rubik Scribble" : index == 37 ? "Secular One" : index == 38 ? "Shadows Into Light Two" : index == 39 ? "Staatliches" : index == 40 ? "Zen Tokyo Zoo" : index == 41 ? "Google Sans Code" : index == 42 ? "Pixelify Sans" : index == 43 ? "Noto Sans Arabic UI" : index == 44 ? "Noto Sans Bengali" : index == 45 ? "Noto Sans CJK SC" : index == 46 ? "Noto Sans Devanagari" : index == 47 ? "Noto Sans Hebrew" : index == 48 ? "Noto Sans Thai" : "Hanken Grotesk");
-                    root.set(ClipField.font-weight, index == 0 ? 600 : index == 1 ? 700 : index == 2 ? 900 : index == 3 ? 700 : index == 4 ? 800 : index == 5 ? 400 : index == 6 ? 400 : index == 7 ? 400 : index == 8 ? 500 : index == 9 ? 400 : index == 10 ? 600 : index == 11 ? 400 : index == 12 ? 700 : index == 13 ? 900 : index == 14 ? 400 : index == 15 ? 500 : index == 16 ? 700 : index == 17 ? 400 : index == 18 ? 900 : index == 19 ? 400 : index == 20 ? 400 : index == 21 ? 400 : index == 22 ? 400 : index == 23 ? 400 : index == 24 ? 400 : index == 25 ? 400 : index == 26 ? 400 : index == 27 ? 400 : index == 28 ? 400 : index == 29 ? 400 : index == 30 ? 400 : index == 31 ? 400 : index == 32 ? 400 : index == 33 ? 400 : index == 34 ? 400 : index == 35 ? 400 : index == 36 ? 400 : index == 37 ? 400 : index == 38 ? 400 : index == 39 ? 400 : index == 40 ? 400 : index == 41 ? 400 : index == 42 ? 400 : index == 43 ? 400 : index == 44 ? 400 : index == 45 ? 400 : index == 46 ? 400 : index == 47 ? 400 : index == 48 ? 400 : 600);
-                    root.commit();
+            // Searchable picker over the bundled faces (the worker's set);
+            // Anton is two keystrokes away instead of row seven of a
+            // hand-written 49-entry family+weight list. Weight offers only
+            // the faces the family ships.
+            Row {
+                label: I18n.t("textPanel.font");
+                label-width: root.label-w;
+                FontPicker {
+                    family: root.selected.font-family;
+                    missing: root.selected.font-missing;
+                    picked(family) => {
+                        root.set-text(ClipTextField.font-family, family);
+                        root.commit();
+                    }
                 }
             }
-            Param { label: I18n.t("common.size"); value <=> root.size; minimum: 0.01; maximum: root.authored-text ? 0.5 : 0.2; step: 0.001;
-                fmt: ParamFormat.height; changed(v) => { root.set(ClipField.font-size, v); root.commit(); } }
+            Row {
+                label: I18n.t("textPanel.fontWeight");
+                label-width: root.label-w;
+                FontWeightSelect {
+                    family: root.selected.font-family;
+                    weight: root.selected.font-weight;
+                    weight-changed(weight) => {
+                        root.set(ClipField.font-weight, weight);
+                        root.commit();
+                    }
+                }
+            }
+            // Size in pixels of the current frame (175px at 1080p), stored
+            // as the frame-height fraction it has always been. The value
+            // shown already includes a constant clip scale; editing folds
+            // that scale into the size and resets it to 100%, so this is
+            // the one size control a title has.
+            Param { label: I18n.t("common.size"); value <=> root.size; minimum: 0.005; maximum: root.authored-text ? 1.0 : 0.5; step: 1 / root.frame-h;
+                unit: "px"; unit-scale: root.frame-h;
+                changed(v) => { root.set(ClipField.font-size, v); root.commit(); } }
             if root.authored-text: SwitchRow {
                 label: I18n.t("textPanel.italic"); checked: root.selected.italic;
                 toggled(on) => { root.set(ClipField.italic,on ? 1 : 0); root.commit(); }
@@ -360,7 +445,7 @@ export component TextPanel inherits VerticalLayout {
             title: I18n.t("textPanel.typography");
             collapsible: true;
             summary: root.selected.font-family + " · "
-                + InspectorFmt.format(ParamFormat.height, root.size) + " · "
+                + "\{Math.round(root.size * root.frame-h)}px" + " · "
                 + root.selected.fill-hex;
         }
 
@@ -402,26 +487,27 @@ export component TextPanel inherits VerticalLayout {
         Row {
             label: I18n.t("textPanel.fontWeight");
             label-width: root.label-w;
-            Select {
-                options: [I18n.t("textPanel.regular"), I18n.t("common.medium"), I18n.t("textPanel.semibold"), I18n.t("textPanel.bold")];
-                current <=> root.weight-index;
-                changed(index) => {
-                    root.set(ClipField.font-weight, root.weights[index]);
+            FontWeightSelect {
+                family: root.selected.font-family;
+                weight: root.selected.font-weight;
+                weight-changed(weight) => {
+                    root.set(ClipField.font-weight, weight);
                     root.commit();
                 }
             }
         }
 
+        // Pixels of the current frame, as in GPU mode: one size control,
+        // shown the way titles are specced (175px, not 16.2%).
         Param {
             label: I18n.t("common.size");
             value <=> root.size;
-            minimum: 0.01;
-            maximum: 0.5;
-            step: 0.005;
+            minimum: 0.005;
+            maximum: 1.0;
+            step: 1 / root.frame-h;
             default-value: 0.09;
-            fmt: ParamFormat.height;
-            unit: "%";
-            unit-scale: 100;
+            unit: "px";
+            unit-scale: root.frame-h;
             changed(v) => { root.set(ClipField.font-size, v); root.commit(); }
         }
 
@@ -438,6 +524,23 @@ export component TextPanel inherits VerticalLayout {
             value: root.selected.fill;
             alpha: false;
             changed(colour) => { root.set-colour(ClipTextField.color, colour); root.commit(); }
+        }
+        Row {
+            label: "";
+            label-width: root.label-w;
+            HorizontalLayout {
+                spacing: 6px;
+                Button {
+                    label: "House Green";
+                    ghost: true;
+                    clicked => { root.set-colour(ClipTextField.color, #06f41a); root.commit(); }
+                }
+                Button {
+                    label: "White";
+                    ghost: true;
+                    clicked => { root.set-colour(ClipTextField.color, #ffffff); root.commit(); }
+                }
+            }
         }
 
         Param {
@@ -593,6 +696,23 @@ export component TextPanel inherits VerticalLayout {
                     root.set-colour(ClipTextField.color, colour);
                     root.commit();
                 }
+            }
+            Row {
+            label: "";
+            label-width: root.label-w;
+            HorizontalLayout {
+                spacing: 6px;
+                Button {
+                    label: "House Green";
+                    ghost: true;
+                    clicked => { root.set-colour(ClipTextField.color, #06f41a); root.commit(); }
+                }
+                Button {
+                    label: "White";
+                    ghost: true;
+                    clicked => { root.set-colour(ClipTextField.color, #ffffff); root.commit(); }
+                }
+            }
             }
             Param {
                 label: "Outline";
@@ -797,25 +917,35 @@ export component TextPanel inherits VerticalLayout {
         }
 
         if position.open: SectionBody {
-        if root.authored-text: Param {
-            label: "Scale"; value <=> root.title-scale; minimum: 0.05; maximum: 8; step: 0.01; default-value: 1; unit: "%"; unit-scale: 100;
-            changed(v) => { root.set(ClipField.scale,v); root.commit(); }
+        // House positions, one click each. No Scale row: size is the one
+        // size control (Font and Size above, in px), and a constant clip
+        // scale folds into it on edit instead of multiplying it.
+        VerticalLayout {
+            padding-left: Theme.pad;
+            padding-right: Theme.pad;
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 4px;
+                Button { label: "Top Left"; ghost: true; horizontal-stretch: 1; clicked => { root.set-position(-0.24, -0.38); } }
+                Button { label: "Top"; ghost: true; horizontal-stretch: 1; clicked => { root.set-position(0, -0.38); } }
+                Button { label: "Top Right"; ghost: true; horizontal-stretch: 1; clicked => { root.set-position(0.24, -0.38); } }
+            }
+            HorizontalLayout {
+                spacing: 4px;
+                Button { label: "Mid Left"; ghost: true; horizontal-stretch: 1; clicked => { root.set-position(-0.24, 0); } }
+                Button { label: "Center"; ghost: true; horizontal-stretch: 1; clicked => { root.set-position(0, 0); } }
+                Button { label: "Mid Right"; ghost: true; horizontal-stretch: 1; clicked => { root.set-position(0.24, 0); } }
+            }
+            HorizontalLayout {
+                spacing: 4px;
+                Button { label: "Bottom Left"; ghost: true; horizontal-stretch: 1; clicked => { root.set-position(-0.24, 0.36); } }
+                Button { label: "Bottom Mid"; ghost: true; horizontal-stretch: 1; clicked => { root.set-position(0, 0.36); } }
+                Button { label: "Bottom Right"; ghost: true; horizontal-stretch: 1; clicked => { root.set-position(0.24, 0.36); } }
+            }
         }
         if root.authored-text: Param {
             label: "Rotation"; value <=> root.title-rotation; minimum: -180; maximum: 180; step: 1; default-value: 0; unit: "°";
             changed(v) => { root.set(ClipField.rotation,v); root.commit(); }
-        }
-        if GpuCompatibility.enabled && !root.authored-text: Param {
-            label: I18n.t("common.size");
-            value <=> root.size;
-            minimum: 0.01;
-            maximum: 0.5;
-            step: 0.005;
-            default-value: 0.09;
-            fmt: ParamFormat.height;
-            unit: "%";
-            unit-scale: 100;
-            changed(v) => { root.set(ClipField.font-size, v); root.commit(); }
         }
         Param {
             label: I18n.t("textPanel.horizontal");
@@ -827,7 +957,7 @@ export component TextPanel inherits VerticalLayout {
             fmt: ParamFormat.centred;
             unit: "%";
             unit-scale: 100;
-            changed(v) => { root.set(ClipField.offset-x, v); root.commit(); }
+            changed(v) => { root.offset-x = root.snapped(v); root.set(ClipField.offset-x, root.snapped(v)); root.commit(); }
         }
 
         Param {
@@ -840,13 +970,20 @@ export component TextPanel inherits VerticalLayout {
             fmt: ParamFormat.centred;
             unit: "%";
             unit-scale: 100;
-            changed(v) => { root.set(ClipField.offset-y, v); root.commit(); }
+            changed(v) => { root.offset-y = root.snapped(v); root.set(ClipField.offset-y, root.snapped(v)); root.commit(); }
         }
         }
     }
     Section {
-        SectionHeader { title: "Text Decoration"; }
-        SectionBody {
+        decoration := SectionHeader {
+            title: "Text Decoration";
+            collapsible: true;
+            open: false;
+            summary: root.selected.decoration-kind == 1 ? "Textured Underline"
+                : root.selected.decoration-kind == 2 ? "Double Brush Stroke"
+                : root.selected.decoration-kind == 3 ? "Rough Underline" : "None";
+        }
+        if decoration.open: SectionBody {
             Select { options: ["None","Textured Underline","Double Brush Stroke","Rough Underline"]; current: root.selected.decoration-kind;
                 changed(index) => { root.set(ClipField.decoration-kind,index); root.commit(); } }
             if root.selected.decoration-kind > 0: ColourField {
@@ -898,8 +1035,15 @@ export component TextPanel inherits VerticalLayout {
         }
     }
     Section {
-        SectionHeader { title: "Text Backdrop"; }
-        SectionBody {
+        backdrop := SectionHeader {
+            title: "Text Backdrop";
+            collapsible: true;
+            open: false;
+            summary: root.selected.backdrop-kind == 1 ? "Soft Gradient"
+                : root.selected.backdrop-kind == 2 ? "Feathered Shadow"
+                : root.selected.backdrop-kind == 3 ? "Localized Vignette" : "None";
+        }
+        if backdrop.open: SectionBody {
             Select { options: ["None","Soft Gradient","Feathered Shadow","Localized Vignette"]; current: root.selected.backdrop-kind;
                 changed(index) => { root.set(ClipField.backdrop-kind,index); root.commit(); } }
             if root.selected.backdrop-kind > 0: ColourField {

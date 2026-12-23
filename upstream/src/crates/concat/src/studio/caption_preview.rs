@@ -415,59 +415,11 @@ impl Studio {
         ui.set_group_min(min as f32);
         ui.set_group_max(max as f32);
         if let Some(style) = self.caption_effective_style(chosen) {
-            let index = match (style.font_family.as_str(), style.font_weight) {
-                ("Hanken Grotesk", weight) if weight == 600.0 => 0,
-                ("Hanken Grotesk", weight) if weight == 700.0 => 1,
-                ("Inter", weight) if weight == 900.0 => 2,
-                ("Inter", weight) if weight == 700.0 => 3,
-                ("Montserrat", weight) if weight == 800.0 => 4,
-                ("Archivo Black", _) => 5,
-                ("Anton", _) => 6,
-                ("Hanken Grotesk", weight) if weight == 400.0 => 7,
-                ("Hanken Grotesk", weight) if weight == 500.0 => 8,
-                ("Inter", weight) if weight == 400.0 => 9,
-                ("Inter", weight) if weight == 600.0 => 10,
-                ("Montserrat", weight) if weight == 400.0 => 11,
-                ("Montserrat", weight) if weight == 700.0 => 12,
-                ("Montserrat", weight) if weight == 900.0 => 13,
-                ("Space Grotesk", weight) if weight == 400.0 => 14,
-                ("Space Grotesk", weight) if weight == 500.0 => 15,
-                ("Space Grotesk", weight) if weight == 700.0 => 16,
-                ("Londrina Solid", weight) if weight == 400.0 => 17,
-                ("Londrina Solid", weight) if weight == 900.0 => 18,
-                ("Abril Fatface", weight) if weight == 400.0 => 19,
-                ("Atomic Age", weight) if weight == 400.0 => 20,
-                ("Bangers", weight) if weight == 400.0 => 21,
-                ("Bebas Neue", weight) if weight == 400.0 => 22,
-                ("Black Ops One", weight) if weight == 400.0 => 23,
-                ("Bungee Hairline", weight) if weight == 400.0 => 24,
-                ("Caveat Brush", weight) if weight == 400.0 => 25,
-                ("DM Serif Display", weight) if weight == 400.0 => 26,
-                ("Emilys Candy", weight) if weight == 400.0 => 27,
-                ("Frijole", weight) if weight == 400.0 => 28,
-                ("Germania One", weight) if weight == 400.0 => 29,
-                ("Hammersmith One", weight) if weight == 400.0 => 30,
-                ("Kosugi Maru", weight) if weight == 400.0 => 31,
-                ("Lobster", weight) if weight == 400.0 => 32,
-                ("Mystery Quest", weight) if weight == 400.0 => 33,
-                ("Pacifico", weight) if weight == 400.0 => 34,
-                ("Permanent Marker", weight) if weight == 400.0 => 35,
-                ("Rubik Scribble", weight) if weight == 400.0 => 36,
-                ("Secular One", weight) if weight == 400.0 => 37,
-                ("Shadows Into Light Two", weight) if weight == 400.0 => 38,
-                ("Staatliches", weight) if weight == 400.0 => 39,
-                ("Zen Tokyo Zoo", weight) if weight == 400.0 => 40,
-                ("Google Sans Code", weight) if weight == 400.0 => 41,
-                ("Pixelify Sans", weight) if weight == 400.0 => 42,
-                ("Noto Sans Arabic UI", weight) if weight == 400.0 => 43,
-                ("Noto Sans Bengali", weight) if weight == 400.0 => 44,
-                ("Noto Sans CJK SC", weight) if weight == 400.0 => 45,
-                ("Noto Sans Devanagari", weight) if weight == 400.0 => 46,
-                ("Noto Sans Hebrew", weight) if weight == 400.0 => 47,
-                ("Noto Sans Thai", weight) if weight == 400.0 => 48,
-                _ => 0,
-            };
-            ui.set_font_index(index);
+            ui.set_font_family(style.font_family.clone().into());
+            ui.set_font_weight(
+                Studio::snap_font_weight(&style.font_family, style.font_weight)
+                    as f32,
+            );
             ui.set_line_spacing(style.line_height as f32);
             let frame_h=f64::from(self.project().active().video.height).max(1.0);
             ui.set_word_spacing_px((style.word_spacing*frame_h) as f32);
@@ -733,65 +685,30 @@ pub(crate) fn install(app: &App) {
             shell.studio.borrow().publish(&app, &shell.models);
         })
     });
-    ui.on_style_font(|index| {
+    ui.on_style_font_family(|family| {
+        crate::host::Shell::with(|shell, app| {
+            {
+                let mut studio = shell.studio.borrow_mut();
+                let family = family.to_string();
+                studio.edit_caption_preview_style(|style| {
+                    style.font_weight =
+                        Studio::snap_font_weight(&family, style.font_weight);
+                    style.font_family = family;
+                });
+            }
+            shell.studio.borrow().publish(&app, &shell.models);
+        })
+    });
+    ui.on_style_font_weight(|weight| {
+        if !weight.is_finite() { return; }
         crate::host::Shell::with(|shell, app| {
             {
                 let mut studio = shell.studio.borrow_mut();
                 studio.edit_caption_preview_style(|style| {
-                    let (family, weight) = match index {
-                        0 => ("Hanken Grotesk", 600.0),
-                        1 => ("Hanken Grotesk", 700.0),
-                        2 => ("Inter", 900.0),
-                        3 => ("Inter", 700.0),
-                        4 => ("Montserrat", 800.0),
-                        5 => ("Archivo Black", 400.0),
-                        6 => ("Anton", 400.0),
-                        7 => ("Hanken Grotesk", 400.0),
-                        8 => ("Hanken Grotesk", 500.0),
-                        9 => ("Inter", 400.0),
-                        10 => ("Inter", 600.0),
-                        11 => ("Montserrat", 400.0),
-                        12 => ("Montserrat", 700.0),
-                        13 => ("Montserrat", 900.0),
-                        14 => ("Space Grotesk", 400.0),
-                        15 => ("Space Grotesk", 500.0),
-                        16 => ("Space Grotesk", 700.0),
-                        17 => ("Londrina Solid", 400.0),
-                        18 => ("Londrina Solid", 900.0),
-                        19 => ("Abril Fatface", 400.0),
-                        20 => ("Atomic Age", 400.0),
-                        21 => ("Bangers", 400.0),
-                        22 => ("Bebas Neue", 400.0),
-                        23 => ("Black Ops One", 400.0),
-                        24 => ("Bungee Hairline", 400.0),
-                        25 => ("Caveat Brush", 400.0),
-                        26 => ("DM Serif Display", 400.0),
-                        27 => ("Emilys Candy", 400.0),
-                        28 => ("Frijole", 400.0),
-                        29 => ("Germania One", 400.0),
-                        30 => ("Hammersmith One", 400.0),
-                        31 => ("Kosugi Maru", 400.0),
-                        32 => ("Lobster", 400.0),
-                        33 => ("Mystery Quest", 400.0),
-                        34 => ("Pacifico", 400.0),
-                        35 => ("Permanent Marker", 400.0),
-                        36 => ("Rubik Scribble", 400.0),
-                        37 => ("Secular One", 400.0),
-                        38 => ("Shadows Into Light Two", 400.0),
-                        39 => ("Staatliches", 400.0),
-                        40 => ("Zen Tokyo Zoo", 400.0),
-                        41 => ("Google Sans Code", 400.0),
-                        42 => ("Pixelify Sans", 400.0),
-                        43 => ("Noto Sans Arabic UI", 400.0),
-                        44 => ("Noto Sans Bengali", 400.0),
-                        45 => ("Noto Sans CJK SC", 400.0),
-                        46 => ("Noto Sans Devanagari", 400.0),
-                        47 => ("Noto Sans Hebrew", 400.0),
-                        48 => ("Noto Sans Thai", 400.0),
-                        _ => return,
-                    };
-                    style.font_family = family.into();
-                    style.font_weight = weight;
+                    style.font_weight = Studio::snap_font_weight(
+                        &style.font_family.clone(),
+                        f64::from(weight),
+                    );
                 });
             }
             shell.studio.borrow().publish(&app, &shell.models);

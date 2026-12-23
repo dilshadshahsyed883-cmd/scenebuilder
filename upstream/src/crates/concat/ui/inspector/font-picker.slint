@@ -11,6 +11,7 @@ import { I18n } from "../i18n.slint";
 import { Theme } from "../theme/theme.slint";
 import { Glyph, Icon } from "../icons.slint";
 import { SearchField } from "controls.slint";
+import { Select } from "../primitives/select.slint";
 import { Tip } from "../primitives/tooltip.slint";
 import { ListView } from "std-widgets.slint";
 
@@ -142,4 +143,69 @@ export component FontPicker inherits Rectangle {
             }
         }
     }
+}
+
+/// The weights the selected family actually ships, and no others: Anton
+/// has one face, so the row offers one weight instead of a Bold that
+/// silently renders Regular. Bundled families list their bundled faces;
+/// a family from the machine keeps the full CSS range, since its faces
+/// are whatever the system has. The worker's font table
+/// (cloud_render hybrid/fonts.py) is the same list.
+export component FontWeightSelect inherits Select {
+    in property <string> family;
+    in property <float> weight;
+    callback weight-changed(weight: float);
+
+    pure function single-weight() -> bool {
+        return root.family == "Anton" || root.family == "Archivo Black"
+            || root.family == "Abril Fatface" || root.family == "Atomic Age"
+            || root.family == "Bangers" || root.family == "Bebas Neue"
+            || root.family == "Black Ops One" || root.family == "Bungee Hairline"
+            || root.family == "Caveat Brush" || root.family == "DM Serif Display"
+            || root.family == "Emilys Candy" || root.family == "Frijole"
+            || root.family == "Germania One" || root.family == "Hammersmith One"
+            || root.family == "Kosugi Maru" || root.family == "Lobster"
+            || root.family == "Mystery Quest" || root.family == "Pacifico"
+            || root.family == "Permanent Marker" || root.family == "Rubik Scribble"
+            || root.family == "Secular One" || root.family == "Shadows Into Light Two"
+            || root.family == "Staatliches" || root.family == "Zen Tokyo Zoo"
+            || root.family == "Google Sans Code" || root.family == "Pixelify Sans"
+            || root.family == "Noto Sans Arabic UI" || root.family == "Noto Sans Bengali"
+            || root.family == "Noto Sans CJK SC" || root.family == "Noto Sans Devanagari"
+            || root.family == "Noto Sans Hebrew" || root.family == "Noto Sans Thai";
+    }
+    pure function labels() -> [string] {
+        return root.family == "Hanken Grotesk" ? ["Regular", "Medium", "Semibold", "Bold"]
+            : root.family == "Inter" ? ["Regular", "Semibold", "Bold", "Black"]
+            : root.family == "Montserrat" ? ["Regular", "Bold", "ExtraBold", "Black"]
+            : root.family == "Space Grotesk" ? ["Regular", "Medium", "Bold"]
+            : root.family == "Londrina Solid" ? ["Regular", "Black"]
+            : root.single-weight() ? ["Regular (only weight)"]
+            : ["Regular", "Medium", "Semibold", "Bold", "ExtraBold", "Black"];
+    }
+    pure function weight-at(index: int) -> float {
+        return root.family == "Hanken Grotesk" ? (index == 0 ? 400 : index == 1 ? 500 : index == 2 ? 600 : 700)
+            : root.family == "Inter" ? (index == 0 ? 400 : index == 1 ? 600 : index == 2 ? 700 : 900)
+            : root.family == "Montserrat" ? (index == 0 ? 400 : index == 1 ? 700 : index == 2 ? 800 : 900)
+            : root.family == "Space Grotesk" ? (index == 0 ? 400 : index == 1 ? 500 : 700)
+            : root.family == "Londrina Solid" ? (index == 0 ? 400 : 900)
+            : root.single-weight() ? 400
+            : (index == 0 ? 400 : index == 1 ? 500 : index == 2 ? 600 : index == 3 ? 700 : index == 4 ? 800 : 900);
+    }
+    /// The row nearest the held weight, so a style written before this
+    /// control existed (Anton at 800) shows its closest real face.
+    pure function index-of() -> int {
+        return root.single-weight() ? 0
+            : root.family == "Hanken Grotesk" ? (root.weight >= 700 ? 3 : root.weight >= 600 ? 2 : root.weight >= 500 ? 1 : 0)
+            : root.family == "Inter" ? (root.weight >= 900 ? 3 : root.weight >= 700 ? 2 : root.weight >= 600 ? 1 : 0)
+            : root.family == "Montserrat" ? (root.weight >= 900 ? 3 : root.weight >= 800 ? 2 : root.weight >= 700 ? 1 : 0)
+            : root.family == "Space Grotesk" ? (root.weight >= 700 ? 2 : root.weight >= 500 ? 1 : 0)
+            : root.family == "Londrina Solid" ? (root.weight >= 900 ? 1 : 0)
+            : (root.weight >= 900 ? 5 : root.weight >= 800 ? 4 : root.weight >= 700 ? 3 : root.weight >= 600 ? 2 : root.weight >= 500 ? 1 : 0);
+    }
+
+    options: root.labels();
+    current: root.index-of();
+    enabled: !root.single-weight();
+    changed(index) => { root.weight-changed(root.weight-at(index)); }
 }
