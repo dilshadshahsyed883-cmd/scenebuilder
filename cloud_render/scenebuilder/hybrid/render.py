@@ -167,17 +167,18 @@ class Sources:
         return pixels
 
     def normalized_video(self, path, rate):
-        """Transcode a VFR source to CFR once; NVDEC frame indexing needs CFR.
+        """Transcode a source to CFR MP4 once; NVDEC frame indexing needs CFR.
 
-        Phone/screen/YouTube media is often variable frame rate. Instead of
-        failing the whole render, normalize that one source at its average
-        rate (video only; clip audio is mixed from the original elsewhere).
+        Phone/screen/YouTube media is often variable frame rate, and WebM
+        seeking rescans the stream on every decoder reopen. Normalize such
+        sources at their average rate (video only; clip audio is mixed from
+        the original elsewhere) instead of failing or crawling.
         """
         if path in self.normalized:
             return self.normalized[path]
         digest = hashlib.sha256(str(path).encode()).hexdigest()[:16]
         target = Path(self.temporary) / f"normalized-{digest}.mp4"
-        LOG.warning("Normalizing VFR source to CFR: %s at %s fps", path.name, rate)
+        LOG.warning("Normalizing source to CFR MP4: %s at %s fps", path.name, rate)
         invoke(["ffmpeg", "-v", "error", "-y", "-i", str(path),
                 "-vf", f"fps={rate.numerator}/{rate.denominator}",
                 "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
@@ -194,7 +195,8 @@ class Sources:
             rate = Fraction(stream["avg_frame_rate"])
             if rate <= 0:
                 raise ValueError(f"{path.name}: could not determine frame rate")
-            if abs(rate - Fraction(stream["r_frame_rate"])) > Fraction(1, 100):
+            if (abs(rate - Fraction(stream["r_frame_rate"])) > Fraction(1, 100)
+                    or path.suffix.lower() in {".webm", ".mkv"}):
                 path = self.normalized_video(path, rate)
             self.rates[clip.path] = rate
             self.rates[path] = rate
