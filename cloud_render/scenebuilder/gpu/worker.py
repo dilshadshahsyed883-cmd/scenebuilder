@@ -693,6 +693,14 @@ class SaladDualStackHTTPServer(ThreadingHTTPServer):
         self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
         super().server_bind()
 
+    def handle_error(self, request, client_address):
+        # Health/poll clients routinely drop keep-alive connections; the
+        # default traceback floods logs and hides real render errors.
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionResetError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "ConcatGPU/1"
