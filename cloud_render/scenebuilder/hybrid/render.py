@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import math
@@ -87,6 +88,7 @@ class Sources:
         # Repeated 24/25fps frames and transition holds avoid NVDEC and resize.
         self.video_frames = OrderedDict()
         self.rates = {}
+        self.normalized = {}
         self.checked_video_spans = set()
         self.sizes = {}
         self.backgrounds = OrderedDict()
@@ -162,6 +164,25 @@ class Sources:
         self.stills[key] = pixels
         return pixels
 
+    def normalized_video(self, path, rate):
+        """Transcode a VFR source to CFR once; NVDEC frame indexing needs CFR.
+
+        Phone/screen/YouTube media is often variable frame rate. Instead of
+        failing the whole render, normalize that one source at its average
+        rate (video only; clip audio is mixed from the original elsewhere).
+        """
+        if path in self.normalized:
+            return self.normalized[path]
+        digest = hashlib.sha256(str(path).encode()).hexdigest()[:16]
+        target = Path(self.temporary) / f"normalized-{digest}.mp4"
+        LOG.warning("Normalizing VFR source to CFR: %s at %s fps", path.name, rate)
+        invoke(["ffmpeg", "-v", "error", "-y", "-i", str(path),
+                "-vf", f"fps={rate.numerator}/{rate.denominator}",
+                "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
+                "-pix_fmt", "yuv420p", str(target)], timeout=1800)
+        self.normalized[path] = target
+        return target
+
     def video(self, clip, index, tail=False):
         path = clip.path
         if path not in self.rates:
@@ -169,9 +190,13 @@ class Sources:
                                         "-show_entries", "stream=avg_frame_rate,r_frame_rate",
                                         "-of", "json", str(path)], timeout=30))["streams"][0]
             rate = Fraction(stream["avg_frame_rate"])
-            if rate <= 0 or abs(rate - Fraction(stream["r_frame_rate"])) > Fraction(1, 100):
-                raise ValueError(f"{path.name}: a constant frame rate is required")
+            if rate <= 0:
+                raise ValueError(f"{path.name}: could not determine frame rate")
+            if abs(rate - Fraction(stream["r_frame_rate"])) > Fraction(1, 100):
+                path = self.normalized_video(path, rate)
+            self.rates[clip.path] = rate
             self.rates[path] = rate
+        path = self.normalized.get(clip.path, path)
         decoder = self.decoder(path)
         frame_count = len(decoder)
         if frame_count < 1:
