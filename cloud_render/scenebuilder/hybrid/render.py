@@ -135,7 +135,9 @@ class Sources:
     def decoder(self, path):
         decoder = self.decoders.pop(path, None)
         if decoder is None:
-            if len(self.decoders) >= 4:
+            # 12 cached decoders: timelines revisit many sources; reopening
+            # (especially WebM) rescans the stream and costs seconds each.
+            if len(self.decoders) >= 12:
                 self.decoders.popitem(last=False)
             decoder = Nvdec(path)
         self.decoders[path] = decoder

@@ -227,7 +227,12 @@ def _packets(result):
 def _nvenc_quality_options(width: int, height: int, fps: int, *,
                            bitrate: int | None = None,
                            max_bitrate: int | None = None) -> dict:
-    """High-detail VOD settings; bitrate scales with output pixel rate."""
+    """VOD settings tuned for render speed; bitrate scales with pixel rate.
+
+    P4 without multipass: P6 + fullres multipass (Dec 8) roughly halved
+    encode throughput for a quality gain invisible after YouTube re-encode
+    at 12 Mbps VBR.
+    """
     if type(fps) is not int or fps < 1:
         raise ValueError("NVENC frame rate must be a positive integer")
     if bitrate is None:
@@ -240,8 +245,8 @@ def _nvenc_quality_options(width: int, height: int, fps: int, *,
     if type(max_bitrate) is not int or not bitrate <= max_bitrate <= 2**32 - 1:
         raise ValueError("NVENC maximum bitrate must be at least the target and fit in 32 bits")
     return {
-        "preset": "P6", "tuning_info": "high_quality", "rc": "vbr",
-        "bitrate": bitrate, "maxbitrate": max_bitrate, "multipass": "fullres",
+        "preset": "P4", "tuning_info": "high_quality", "rc": "vbr",
+        "bitrate": bitrate, "maxbitrate": max_bitrate, "multipass": "disabled",
         # The raw Annex-B mux path writes packets in frame order and has no
         # packet PTS/DTS table. Keep B-frame reordering disabled.
         "bf": 0, "repeatspspps": 1,

@@ -31,12 +31,12 @@ class CodecValidationTests(unittest.TestCase):
 
     def test_high_quality_nvenc_profile_scales_bitrate_with_output_pixel_rate(self):
         options = _nvenc_quality_options(1920, 1080, 30)
-        self.assertEqual(options["preset"], "P6")
+        self.assertEqual(options["preset"], "P4")
         self.assertEqual(options["tuning_info"], "high_quality")
         self.assertEqual(options["rc"], "vbr")
         self.assertEqual(options["bitrate"], 12_000_000)
         self.assertEqual(options["maxbitrate"], 18_000_000)
-        self.assertEqual(options["multipass"], "fullres")
+        self.assertEqual(options["multipass"], "disabled")
         self.assertEqual(options["bf"], 0)
         self.assertEqual(_nvenc_quality_options(1920, 1080, 60)["bitrate"], 24_000_000)
 
@@ -60,12 +60,12 @@ class CodecValidationTests(unittest.TestCase):
               patch("cloud_render.scenebuilder.hybrid.codec._sdk", return_value=fake_nvc)):
             encoder = Nvenc(1920, 1080, FrameRate(30))
         kwargs = fake_nvc.CreateEncoder.call_args.kwargs
-        self.assertEqual(kwargs["preset"], "P6")
+        self.assertEqual(kwargs["preset"], "P4")
         self.assertEqual(kwargs["tuning_info"], "high_quality")
         self.assertEqual(kwargs["rc"], "vbr")
         self.assertEqual(kwargs["bitrate"], 12_000_000)
         self.assertEqual(kwargs["maxbitrate"], 18_000_000)
-        self.assertEqual(kwargs["multipass"], "fullres")
+        self.assertEqual(kwargs["multipass"], "disabled")
         self.assertEqual(kwargs["bf"], 0)
         self.assertEqual(encoder.settings["target_bitrate"], 12_000_000)
 
