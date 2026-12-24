@@ -8479,12 +8479,87 @@ impl Studio {
         Some(style)
     }
 
+    // Apply-to-Track feature bits, mirrored by the inspector checkboxes.
+    const FEATURE_FONT: i32 = 1;
+    const FEATURE_SIZE: i32 = 2;
+    const FEATURE_COLOR: i32 = 4;
+    const FEATURE_OUTLINE: i32 = 8;
+    const FEATURE_SHADOW: i32 = 16;
+    const FEATURE_BACKGROUND: i32 = 32;
+    const FEATURE_ALIGNMENT: i32 = 64;
+    const FEATURE_DECORATION: i32 = 128;
+    const FEATURE_BACKDROP: i32 = 256;
+    const FEATURE_POSITION: i32 = 512;
+    /// Every style feature, no position: what Paste Style has always done.
+    const FEATURES_ALL_STYLE: i32 = 0x1ff;
+
+    /// Merge only the checked feature groups of `style` onto a clip's
+    /// held style. Words and karaoke timing are never part of a style.
+    fn merge_text_style(held: &TextStyle, style: &TextStyle, features: i32) -> TextStyle {
+        let mut next = held.clone();
+        if features & Self::FEATURE_FONT != 0 {
+            next.font_family = style.font_family.clone();
+            next.font_weight = style.font_weight;
+            next.italic = style.italic;
+            next.line_height = style.line_height;
+            next.tracking = style.tracking;
+            next.word_spacing = style.word_spacing;
+        }
+        if features & Self::FEATURE_SIZE != 0 {
+            next.font_size = style.font_size;
+            next.max_lines = style.max_lines;
+            next.max_width = style.max_width;
+            next.max_height = style.max_height;
+        }
+        if features & Self::FEATURE_COLOR != 0 {
+            next.color = style.color.clone();
+            next.opacity = style.opacity;
+            next.karaoke_color = style.karaoke_color.clone();
+            next.karaoke_background = style.karaoke_background.clone();
+        }
+        if features & Self::FEATURE_OUTLINE != 0 {
+            next.stroke_width = style.stroke_width;
+            next.stroke_color = style.stroke_color.clone();
+        }
+        if features & Self::FEATURE_SHADOW != 0 {
+            next.shadow = style.shadow;
+        }
+        if features & Self::FEATURE_BACKGROUND != 0 {
+            next.background = style.background.clone();
+            next.background_fit = style.background_fit;
+            next.background_radius = style.background_radius;
+            next.background_padding_x = style.background_padding_x;
+            next.background_padding_y = style.background_padding_y;
+        }
+        if features & Self::FEATURE_ALIGNMENT != 0 {
+            next.align = style.align;
+        }
+        if features & Self::FEATURE_DECORATION != 0 {
+            next.decoration = style.decoration.clone();
+        }
+        if features & Self::FEATURE_BACKDROP != 0 {
+            next.backdrop = style.backdrop.clone();
+        }
+        next.content = held.content.clone();
+        next.karaoke = held.karaoke;
+        next.karaoke_words = held.karaoke_words.clone();
+        next.karaoke_word = held.karaoke_word;
+        next
+    }
+
     /// Put a carried style on clips through the echo, so it lands as one
-    /// undoable batch. Each clip keeps its words, karaoke timing and
-    /// position; a constant scale resets to 100% because the style's
-    /// size already includes it. A keyed scale (a pop animation) is
-    /// left alone.
-    fn apply_text_style_to(&mut self, style: &TextStyle, ids: Vec<String>) -> usize {
+    /// undoable batch. Only the checked feature groups move; each clip
+    /// keeps its words and karaoke timing, and its position unless the
+    /// Position feature is checked. A constant scale resets to 100%
+    /// only when Size is applied, because the carried size already
+    /// includes it. A keyed scale (a pop animation) is left alone.
+    fn apply_text_style_to(
+        &mut self,
+        style: &TextStyle,
+        ids: Vec<String>,
+        features: i32,
+        position: Option<(f64, f64)>,
+    ) -> usize {
         let ids: Vec<String> = ids
             .into_iter()
             .filter(|id| {
@@ -8496,7 +8571,9 @@ impl Studio {
         if ids.is_empty() {
             return 0;
         }
-        self.ensure_font(&style.font_family);
+        if features & Self::FEATURE_FONT != 0 {
+            self.ensure_font(&style.font_family);
+        }
         self.commit_targets = ids.clone();
         self.begin_echo();
         let mut done = 0;
@@ -8505,13 +8582,17 @@ impl Studio {
                 continue;
             };
             let held = clip.text.clone().unwrap_or_default();
-            let mut next = style.clone();
-            next.content = held.content;
-            next.karaoke = held.karaoke;
-            next.karaoke_words = held.karaoke_words;
-            next.karaoke_word = held.karaoke_word;
-            if !clip.is_keyed(model::KeyProperty::Scale) {
+            let next = Self::merge_text_style(&held, style, features);
+            if features & Self::FEATURE_SIZE != 0
+                && !clip.is_keyed(model::KeyProperty::Scale)
+            {
                 clip.scale = 1.0;
+            }
+            if features & Self::FEATURE_POSITION != 0 {
+                if let Some((offset_x, offset_y)) = position {
+                    clip.offset_x = offset_x;
+                    clip.offset_y = offset_y;
+                }
             }
             clip.text = Some(next);
             done += 1;
@@ -8546,7 +8627,7 @@ impl Studio {
             return;
         };
         let ids = self.edit_targets();
-        let done = self.apply_text_style_to(&style, ids);
+        let done = self.apply_text_style_to(&style, ids, Self::FEATURES_ALL_STYLE, None);
         if done == 0 {
             self.notify("Select a title or caption to paste the style onto", true);
         } else {
@@ -8554,10 +8635,15 @@ impl Studio {
         }
     }
 
-    /// Apply to Track: the selected title's look onto every text clip on
-    /// its track. Words, timing and positions stay each clip's own.
-    pub fn apply_text_style_to_track(&mut self) {
+    /// Apply to Track: the checked features of the selected title's
+    /// look onto every text clip on its track. Words and timing stay
+    /// each clip's own; positions move only when Position is checked.
+    pub fn apply_text_style_to_track(&mut self, features: i32) {
         self.flush_commit();
+        if features == 0 {
+            self.notify("Select at least one feature to apply", true);
+            return;
+        }
         let Some(source) = self
             .edit_targets()
             .first()
@@ -8584,7 +8670,9 @@ impl Studio {
             })
             .map(|clip| clip.id.clone())
             .collect();
-        let done = self.apply_text_style_to(&style, ids);
+        let position = (features & Self::FEATURE_POSITION != 0)
+            .then_some((source.offset_x, source.offset_y));
+        let done = self.apply_text_style_to(&style, ids, features, position);
         self.notify(
             &format!("Style applied to {done} clip(s) on this track"),
             done == 0,
@@ -16378,6 +16466,49 @@ mod tests {
         assert!(patch["decoration"].is_null());assert!(patch["backdrop"].is_null());
         let font=Studio::typography_style_patch(&preset,&current,1);
         assert!(!font.contains_key("decoration"));assert!(!font.contains_key("backdrop"));
+    }
+
+    #[test]
+    fn apply_to_track_merges_only_checked_features() {
+        use concat_project::model::TextStyle;
+        let held = TextStyle {
+            content: "KEEP THESE WORDS".into(),
+            font_family: "Inter".into(),
+            font_size: 0.05,
+            color: "#ffffff".into(),
+            shadow: true,
+            ..TextStyle::default()
+        };
+        let style = TextStyle {
+            content: String::new(),
+            font_family: "Anton".into(),
+            font_size: 0.111,
+            color: "#06f41a".into(),
+            shadow: false,
+            ..TextStyle::default()
+        };
+        // Color only: font, size and shadow stay the clip's own.
+        let merged = Studio::merge_text_style(&held, &style, Studio::FEATURE_COLOR);
+        assert_eq!(merged.color, "#06f41a");
+        assert_eq!(merged.font_family, "Inter");
+        assert_eq!(merged.font_size, 0.05);
+        assert!(merged.shadow);
+        assert_eq!(merged.content, "KEEP THESE WORDS");
+        // Nothing checked: the held style survives untouched.
+        let untouched = Studio::merge_text_style(&held, &style, 0);
+        assert_eq!(untouched.color, "#ffffff");
+        assert_eq!(untouched.font_size, 0.05);
+        // Font + size + shadow checked: those move, color stays.
+        let merged = Studio::merge_text_style(
+            &held,
+            &style,
+            Studio::FEATURE_FONT | Studio::FEATURE_SIZE | Studio::FEATURE_SHADOW,
+        );
+        assert_eq!(merged.font_family, "Anton");
+        assert_eq!(merged.font_size, 0.111);
+        assert!(!merged.shadow);
+        assert_eq!(merged.color, "#ffffff");
+        assert_eq!(merged.content, "KEEP THESE WORDS");
     }
 
     #[test]

@@ -354,7 +354,7 @@ export component Seat inherits Rectangle {
             font-families: Editor.font-families;
             import-font => { Editor.import-font(); }
             text-style-default => { Editor.text-style-default(); }
-            text-apply-to-track => { Editor.text-apply-to-track(); }
+            text-apply-to-track(features) => { Editor.text-apply-to-track(features); }
             text-copy-style => { Editor.text-copy-style(); }
             text-paste-style => { Editor.text-paste-style(); }
         }

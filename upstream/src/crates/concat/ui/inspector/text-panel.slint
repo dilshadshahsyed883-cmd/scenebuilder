@@ -35,6 +35,44 @@ import {
 // screen: they are shown and typed in pixels of the current frame, because
 // "400 wide" is a size a person can picture and "20.8%" is not - the
 // fraction is what is stored, still.
+/// One feature choice for Apply to Track: a real checkbox, label and
+/// all, so what will be applied is visible before it happens.
+component FeatureCheck inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <bool> checked;
+    spacing: 6px;
+    min-height: 22px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: Theme.r-xs;
+            border-width: 1px;
+            border-color: root.checked ? Theme.accent : Theme.line-strong;
+            background: root.checked ? Theme.accent : Theme.field;
+            if root.checked: Text {
+                text: "✓";
+                color: Theme.on-accent;
+                font-size: 11px;
+                font-weight: Theme.weight-title;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+    Text {
+        text: root.label;
+        color: Theme.fg;
+        font-size: Theme.fs;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.checked = !root.checked; }
+    }
+}
+
 export component TextPanel inherits VerticalLayout {
     in property <SelectedClipData> selected;
     in property <bool> authored-text: false;
@@ -49,9 +87,12 @@ export component TextPanel inherits VerticalLayout {
     callback import-font();
     /// Keep this title's look for new titles and captions.
     callback set-default();
-    /// This title's style onto every text clip on its track; each clip
-    /// keeps its own words and timing.
-    callback apply-to-track();
+    /// This title's chosen style features onto every text clip on its
+    /// track; each clip keeps its own words and timing. The int is a
+    /// feature bitmask: font 1, size 2, color 4, outline 8, shadow 16,
+    /// background 32, alignment 64, decoration 128, backdrop 256,
+    /// position 512.
+    callback apply-to-track(features: int);
     /// Hold this title's style, and put the held style on the selection.
     callback copy-style();
     callback paste-style();
@@ -60,6 +101,28 @@ export component TextPanel inherits VerticalLayout {
     /// and the words, each title's own, are not offered.
     /// https://github.com/jub0t/Concat/issues/224
     property <bool> batch: root.selected.batch > 1;
+
+    /// Apply to Track feature choices. Style features start on;
+    /// Position starts off so a track's manual placements survive an
+    /// apply the user only meant as a restyle.
+    property <bool> apply-open: false;
+    property <bool> f-font: true;
+    property <bool> f-size: true;
+    property <bool> f-color: true;
+    property <bool> f-outline: true;
+    property <bool> f-shadow: true;
+    property <bool> f-background: true;
+    property <bool> f-alignment: true;
+    property <bool> f-decoration: true;
+    property <bool> f-backdrop: true;
+    property <bool> f-position: false;
+    function apply-features() -> int {
+        return (root.f-font ? 1 : 0) + (root.f-size ? 2 : 0)
+            + (root.f-color ? 4 : 0) + (root.f-outline ? 8 : 0)
+            + (root.f-shadow ? 16 : 0) + (root.f-background ? 32 : 0)
+            + (root.f-alignment ? 64 : 0) + (root.f-decoration ? 128 : 0)
+            + (root.f-backdrop ? 256 : 0) + (root.f-position ? 512 : 0);
+    }
 
     // Local editing state, seeded rather than bound — see the note on
     // AdjustPanel, which has the same problem for the same reason.
@@ -196,22 +259,71 @@ export component TextPanel inherits VerticalLayout {
         padding-right: Theme.pad;
         padding-top: 8px;
         padding-bottom: 2px;
-        HorizontalLayout {
+        VerticalLayout {
             spacing: 6px;
-            Button {
-                label: "Apply to Track";
-                horizontal-stretch: 1;
-                clicked => { root.apply-to-track(); }
+            HorizontalLayout {
+                spacing: 6px;
+                Button {
+                    label: "Apply to Track";
+                    horizontal-stretch: 1;
+                    clicked => { root.apply-open = !root.apply-open; }
+                }
+                Button {
+                    label: "Copy Style";
+                    horizontal-stretch: 1;
+                    clicked => { root.copy-style(); }
+                }
+                Button {
+                    label: "Paste Style";
+                    horizontal-stretch: 1;
+                    clicked => { root.paste-style(); }
+                }
             }
-            Button {
-                label: "Copy Style";
-                horizontal-stretch: 1;
-                clicked => { root.copy-style(); }
-            }
-            Button {
-                label: "Paste Style";
-                horizontal-stretch: 1;
-                clicked => { root.paste-style(); }
+            if root.apply-open: VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: "Apply which features to every clip on this track?";
+                    color: Theme.fg-muted;
+                    font-size: Theme.fs-sm;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        FeatureCheck { label: "Font"; checked <=> root.f-font; }
+                        FeatureCheck { label: "Size"; checked <=> root.f-size; }
+                        FeatureCheck { label: "Color"; checked <=> root.f-color; }
+                        FeatureCheck { label: "Outline"; checked <=> root.f-outline; }
+                        FeatureCheck { label: "Shadow"; checked <=> root.f-shadow; }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        FeatureCheck { label: "Background"; checked <=> root.f-background; }
+                        FeatureCheck { label: "Alignment"; checked <=> root.f-alignment; }
+                        FeatureCheck { label: "Decoration"; checked <=> root.f-decoration; }
+                        FeatureCheck { label: "Backdrop"; checked <=> root.f-backdrop; }
+                        FeatureCheck { label: "Position"; checked <=> root.f-position; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Button {
+                        label: "Apply";
+                        primary: true;
+                        horizontal-stretch: 1;
+                        clicked => {
+                            root.apply-to-track(root.apply-features());
+                            root.apply-open = false;
+                        }
+                    }
+                    Button {
+                        label: "Cancel";
+                        ghost: true;
+                        horizontal-stretch: 1;
+                        clicked => { root.apply-open = false; }
+                    }
+                }
             }
         }
     }
