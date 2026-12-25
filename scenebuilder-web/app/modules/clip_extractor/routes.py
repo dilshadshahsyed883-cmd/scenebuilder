@@ -439,3 +439,58 @@ async def revoke_api_token(request: Request,
     _csrf(request)
     await run_in_threadpool(revoke_token)
     return token_status()
+
+
+# -- Outbound webhook (admin session only, never bearer) ---------------
+from .webhook import (WebhookError, clear_webhook, save_webhook,
+                      test_ping, webhook_status)
+
+
+@router.get("/api/clip-extractor/webhook")
+async def get_webhook(request: Request,
+                      principal: Principal = Depends(admin_principal)):
+    _no_bearer(request)
+    return {**webhook_status(), "is_admin": True}
+
+
+@router.post("/api/clip-extractor/webhook")
+async def save_webhook_route(request: Request,
+                             principal: Principal = Depends(admin_principal)):
+    _no_bearer(request)
+    _csrf(request)
+    data = await _body(request)
+    try:
+        status = await run_in_threadpool(
+            save_webhook, owner_key(principal.username),
+            str(data.get("url") or ""), bool(data.get("enabled", True)))
+    except WebhookError as exc:
+        raise HTTPException(400, str(exc)) from None
+    # "secret" is present only on first save, shown exactly once.
+    return {**status, "is_admin": True}
+
+
+@router.post("/api/clip-extractor/webhook/test")
+async def test_webhook_route(request: Request,
+                             principal: Principal = Depends(admin_principal)):
+    _no_bearer(request)
+    _csrf(request)
+    try:
+        record = await run_in_threadpool(test_ping)
+    except WebhookError as exc:
+        raise HTTPException(400, str(exc)) from None
+    if not record.get("ok"):
+        raise HTTPException(
+            502, f"Webhook test failed (host {record.get('host')}, "
+                 f"status {record.get('status')}, "
+                 f"{record.get('attempts')} attempts)")
+    return {"ok": True, "host": record.get("host"),
+            "status": record.get("status")}
+
+
+@router.post("/api/clip-extractor/webhook/clear")
+async def clear_webhook_route(request: Request,
+                              principal: Principal = Depends(admin_principal)):
+    _no_bearer(request)
+    _csrf(request)
+    status = await run_in_threadpool(clear_webhook)
+    return {**status, "is_admin": True}

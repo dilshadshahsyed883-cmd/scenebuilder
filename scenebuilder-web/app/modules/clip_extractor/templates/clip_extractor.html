@@ -27,6 +27,7 @@
     <span class="ce-pill {% if health.proxy %}ok{% else %}warn{% endif %}" id="ce-proxy-pill">Proxy {% if health.proxy %}on{% else %}not configured{% endif %}</span>
     <button class="ce-btn small" id="ce-proxy-open" type="button">Proxy Settings</button>
     <button class="ce-btn small" id="ce-token-open" type="button">Muse Access</button>
+    <button class="ce-btn small" id="ce-webhook-open" type="button">Webhook</button>
   </div>
 </div>
 
@@ -59,6 +60,24 @@
     <button class="ce-btn danger" id="ce-token-revoke" type="button">Revoke</button>
     <button class="ce-btn" id="ce-token-close" type="button">Close</button>
     <button class="ce-btn primary" id="ce-token-generate" type="button">Generate / Rotate</button>
+  </div>
+</dialog>
+
+<dialog id="ce-webhook-dialog" class="ce-dialog" aria-labelledby="ce-webhook-title">
+  <h2 id="ce-webhook-title">Webhook</h2>
+  <p class="ce-note" id="ce-webhook-status">Loading…</p>
+  <p class="ce-note">Transcript ya clip job complete/fail honay par is URL par signed khabar jayegi, taake baar baar check na karna paray. Sirf job counts jate hain, proxy ya token kabhi nahi. Saved URL dobara nahi dikhta, blank chhoro to wohi rahega.{% if not principal.is_admin %} Only an admin can change webhook settings.{% endif %}</p>
+  <label class="ce-check"><input type="checkbox" id="ce-webhook-enabled" checked> Webhook on</label>
+  <label class="ce-label" for="ce-webhook-url">Webhook URL (https)</label>
+  <input id="ce-webhook-url" type="password" aria-describedby="ce-webhook-message" autocomplete="off" spellcheck="false" placeholder="https://discord.com/api/webhooks/…">
+  <label class="ce-label" for="ce-webhook-secret">Signing secret (sirf pehli Save par, ek dafa)</label>
+  <input id="ce-webhook-secret" type="text" readonly autocomplete="off" spellcheck="false" placeholder="Pehli Save par yahan aayega">
+  <p class="ce-note" id="ce-webhook-message" role="status" aria-live="polite"></p>
+  <div class="ce-row ce-actions">
+    <button class="ce-btn" id="ce-webhook-test" type="button">Test Ping</button>
+    <button class="ce-btn danger" id="ce-webhook-clear" type="button">Clear</button>
+    <button class="ce-btn" id="ce-webhook-close" type="button">Close</button>
+    <button class="ce-btn primary" id="ce-webhook-save" type="button">Save</button>
   </div>
 </dialog>
 

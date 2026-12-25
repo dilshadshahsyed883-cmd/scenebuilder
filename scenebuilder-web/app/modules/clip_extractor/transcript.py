@@ -23,6 +23,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .core import data_root
+from .webhook import emit as _webhook_emit
 from .download import (CLIPCUTTER_RUNTIME, ERROR_MESSAGES, _attempt_config,
                        deno_path, failure_kind, resolve_proxy, yt_dlp_path)
 
@@ -370,6 +371,21 @@ class TranscriptStore:
             j["state"] = ("done" if j["failed"] == 0 else
                           "partial" if j["done"] else "failed")
         self._mutate(owner, job_id, finish)
+        job = self.get_job(owner, job_id)
+        if job:
+            from datetime import datetime, timezone
+            _webhook_emit(
+                owner,
+                "transcript.completed" if job["done"]
+                else "transcript.failed",
+                job_id, job["state"],
+                {"total": job["total"], "succeeded": job["done"],
+                 "failed": job["failed"]},
+                created_at=datetime.fromtimestamp(
+                    job["created_at"], timezone.utc).isoformat(),
+                download_path=(
+                    f"/api/clip-extractor/transcripts/{job_id}/zip"
+                    if job["done"] else None))
 
     def result(self, owner: str, job_id: str) -> dict | None:
         job = self.get_job(owner, job_id)

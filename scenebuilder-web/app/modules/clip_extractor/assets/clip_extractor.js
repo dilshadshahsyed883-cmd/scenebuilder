@@ -389,3 +389,70 @@
   }));
 
 })();
+
+// Webhook popup: admin edits, saved URL/secret never shown back.
+(() => {
+  const dialog = document.getElementById('ce-webhook-dialog');
+  if (!dialog) return;
+  const csrf = document.getElementById('ce-import').dataset.csrf;
+  const status = document.getElementById('ce-webhook-status');
+  const note = document.getElementById('ce-webhook-message');
+  const enabled = document.getElementById('ce-webhook-enabled');
+  const url = document.getElementById('ce-webhook-url');
+  const secret = document.getElementById('ce-webhook-secret');
+  const buttons = ['ce-webhook-test','ce-webhook-clear','ce-webhook-save']
+    .map(id => document.getElementById(id));
+  async function call(path, body) {
+    const res = await fetch(path, body ? {method:'POST',
+      headers:{'Content-Type':'application/json','X-Clip-CSRF':csrf},
+      body:JSON.stringify(body)} : {});
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || ('Request failed ' + res.status));
+    return data;
+  }
+  function show(d) {
+    enabled.checked = d.configured ? !!d.enabled : true;
+    const last = d.last_delivery
+      ? ` · last: ${d.last_delivery.event} ${d.last_delivery.ok ? 'OK' : 'fail'} (${d.last_delivery.status ?? 'no reply'})`
+      : '';
+    status.textContent = d.configured
+      ? `Webhook ${d.enabled ? 'ON' : 'OFF'} · host: ${d.host}${last}`
+      : 'Webhook nahi hai — URL lagao, Save karo, phir Test Ping.';
+    [enabled, url, ...buttons].forEach(el => { el.disabled = !d.is_admin; });
+    if (!d.is_admin) note.textContent = 'Only an admin can change webhook settings.';
+  }
+  document.getElementById('ce-webhook-open').addEventListener('click', async () => {
+    url.value = ''; secret.value = ''; note.textContent = '';
+    dialog.showModal();
+    try { show(await call('/api/clip-extractor/webhook')); }
+    catch (e) { status.textContent = e.message; }
+  });
+  document.getElementById('ce-webhook-close').addEventListener('click',
+    () => { url.value = ''; secret.value = ''; dialog.close(); });
+  document.getElementById('ce-webhook-save').addEventListener('click', async () => {
+    try {
+      const d = await call('/api/clip-extractor/webhook',
+        {enabled: enabled.checked, url: url.value.trim()});
+      show(d); url.value = '';
+      if (d.secret) {
+        secret.value = d.secret;
+        note.textContent = 'Saved. Signing secret copy kar lo, dobara nahi milega. Ab Test Ping dabao.';
+      } else note.textContent = 'Saved.';
+    } catch (e) { note.textContent = e.message; }
+  });
+  document.getElementById('ce-webhook-test').addEventListener('click', async () => {
+    note.textContent = 'Testing… (pehle Save lazmi hai)';
+    try {
+      const d = await call('/api/clip-extractor/webhook/test', {});
+      note.textContent = `Test Ping OK · ${d.host} ne ${d.status} diya.`;
+      show(await call('/api/clip-extractor/webhook'));
+    } catch (e) { note.textContent = e.message; }
+  });
+  document.getElementById('ce-webhook-clear').addEventListener('click', async () => {
+    try {
+      show(await call('/api/clip-extractor/webhook/clear', {}));
+      url.value = ''; secret.value = '';
+      note.textContent = 'Cleared. Dobara Save par naya secret banega.';
+    } catch (e) { note.textContent = e.message; }
+  });
+})();

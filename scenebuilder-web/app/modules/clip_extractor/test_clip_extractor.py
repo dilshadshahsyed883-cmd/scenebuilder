@@ -784,3 +784,228 @@ class TranscriptApiTests(unittest.TestCase):
         self.assertEqual(self.client.get(
             f"/api/clip-extractor/transcripts/{job_id}"
         ).status_code, 404)
+
+
+from app.modules.clip_extractor import webhook as wh
+from app.modules.clip_extractor.core import owner_key
+
+
+class WebhookTests(unittest.TestCase):
+    def setUp(self):
+        import os
+        self.tmp = tempfile.TemporaryDirectory(dir=Path.home())
+        self._env = os.environ.get("CLIP_EXTRACTOR_DATA_ROOT")
+        os.environ["CLIP_EXTRACTOR_DATA_ROOT"] = self.tmp.name
+        self.sent = []
+        self._sender, self._sleep = wh._sender, wh._sleep
+        wh._sleep = lambda _: None
+
+    def tearDown(self):
+        import os
+        wh._sender, wh._sleep = self._sender, self._sleep
+        if self._env is None:
+            os.environ.pop("CLIP_EXTRACTOR_DATA_ROOT", None)
+        else:
+            os.environ["CLIP_EXTRACTOR_DATA_ROOT"] = self._env
+        self.tmp.cleanup()
+
+    def test_url_validation(self):
+        for bad in ("http://example.com/hook", "https://localhost/hook",
+                    "https://127.0.0.1/hook", "https://192.168.1.5/hook",
+                    "https://user:pass@example.com/hook", "", "notaurl"):
+            with self.assertRaises(wh.WebhookError):
+                wh.validate_webhook_url(bad)
+        self.assertEqual(
+            wh.validate_webhook_url("https://discord.com/api/webhooks/1/tok"),
+            "https://discord.com/api/webhooks/1/tok")
+
+    def test_save_secret_once_status_and_file(self):
+        import stat
+        url = "https://discord.com/api/webhooks/123/secrettoken"
+        made = wh.save_webhook(owner_key("alice"), url, True)
+        secret = made["secret"]
+        self.assertTrue(secret.startswith("whsec_"))
+        status = wh.webhook_status()
+        self.assertTrue(status["configured"] and status["enabled"])
+        self.assertEqual(status["host"], "discord.com")
+        self.assertNotIn(secret, json.dumps(status))
+        self.assertNotIn("secrettoken", json.dumps(status))
+        path = Path(self.tmp.name) / "webhook.json"
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        again = wh.save_webhook(owner_key("alice"), "", False)
+        self.assertNotIn("secret", again)  # shown exactly once
+        self.assertFalse(again["enabled"])
+        self.assertEqual(json.loads(path.read_text())["secret"], secret)
+        wh.clear_webhook()
+        self.assertFalse(wh.webhook_status()["configured"])
+        rotated = wh.save_webhook(owner_key("alice"), url, True)
+        self.assertNotEqual(rotated["secret"], secret)
+
+    def test_deliver_signature_retry_and_no_leak(self):
+        import hashlib
+        import hmac as hmac_mod
+        url = "https://hooks.example.com/services/abc/secrettoken"
+        secret = wh.save_webhook(owner_key("alice"), url, True)["secret"]
+        calls = []
+
+        def flaky(u, body, headers):
+            calls.append((u, body, headers))
+            return 500 if len(calls) < 3 else 204
+        wh._sender = flaky
+        payload = wh.build_payload(
+            "transcript.completed", "job1", "partial",
+            {"total": 54, "succeeded": 50, "failed": 4},
+            "2026-12-26T00:00:00+00:00",
+            "/api/clip-extractor/transcripts/job1/zip")
+        record = wh.deliver(payload)
+        self.assertTrue(record["ok"])
+        self.assertEqual(record["attempts"], 3)
+        self.assertEqual(record["host"], "hooks.example.com")
+        self.assertNotIn("secrettoken", json.dumps(record))
+        body, headers = calls[-1][1], calls[-1][2]
+        expected = "sha256=" + hmac_mod.new(
+            secret.encode(), body, hashlib.sha256).hexdigest()
+        self.assertEqual(headers["X-HyperFame-Signature"], expected)
+        self.assertEqual(headers["X-HyperFame-Event"], "transcript.completed")
+        self.assertEqual(headers["X-HyperFame-Event-Id"],
+                         payload["event_id"])
+        sent = json.loads(body)
+        self.assertEqual(sent["counts"],
+                         {"total": 54, "succeeded": 50, "failed": 4})
+        for leak in (secret, "secrettoken", "alice", "proxy", "token"):
+            self.assertNotIn(leak, body.decode())
+        # event_id stable per job+event for receiver dedupe
+        again = wh.build_payload("transcript.completed", "job1", "done",
+                                 {}, None, None)
+        self.assertEqual(again["event_id"], payload["event_id"])
+        self.assertEqual(wh.webhook_status()["last_delivery"]["status"], 204)
+
+    def test_emit_owner_isolation_and_job_events(self):
+        wh.save_webhook(owner_key("alice"),
+                        "https://hooks.example.com/x", True)
+        wh._sender = lambda u, body, headers: (
+            self.sent.append(json.loads(body)) or 200)
+        wh.emit(owner_key("bob"), "transcript.completed", "j1", "done",
+                {"total": 1, "succeeded": 1, "failed": 0})
+        time.sleep(0.2)
+        self.assertEqual(self.sent, [])  # other owner's job: no event
+        # clip extraction job completion fires for the configured owner
+        store = Store(Path(self.tmp.name))
+        store._extract = lambda clip, target, procs: target.write_bytes(b"ok")
+        try:
+            job = store.create_job(owner_key("alice"),
+                                   parse_payload(json.dumps(SUPPORTING)))
+            for _ in range(200):
+                current = store.get_job(owner_key("alice"), job["id"])
+                if current["state"] == "done" and self.sent:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(current["state"], "done")
+            self.assertEqual(self.sent[-1]["event"],
+                             "clip_extraction.completed")
+            self.assertEqual(self.sent[-1]["counts"]["succeeded"], 2)
+            self.assertEqual(
+                self.sent[-1]["download_path"],
+                f"/api/clip-extractor/jobs/{job['id']}/zip")
+            # transcript job failure fires transcript.failed
+            tstore = tr.TranscriptStore(Path(self.tmp.name))
+            tstore._fetch = lambda url, attempt: (_ for _ in ()).throw(
+                tr.TranscriptError("no captions"))
+            tjob = tstore.create_job(owner_key("alice"), [YT])
+            done = _wait_job(tstore, owner_key("alice"), tjob["id"])
+            self.assertEqual(done["state"], "failed")
+            for _ in range(200):
+                if any(e["event"] == "transcript.failed" for e in self.sent):
+                    break
+                time.sleep(0.02)
+            event = [e for e in self.sent
+                     if e["event"] == "transcript.failed"][-1]
+            self.assertEqual(event["counts"],
+                             {"total": 1, "succeeded": 0, "failed": 1})
+            self.assertIsNone(event["download_path"])
+        finally:
+            store.pool.shutdown(wait=True)
+
+
+class WebhookRouteTests(unittest.TestCase):
+    def setUp(self):
+        import os
+        self.tmp = tempfile.TemporaryDirectory(dir=Path.home())
+        self._env = os.environ.get("CLIP_EXTRACTOR_DATA_ROOT")
+        os.environ["CLIP_EXTRACTOR_DATA_ROOT"] = self.tmp.name
+        self.app = create_app()
+        self.user = {"name": "alice", "admin": True}
+        self.app.state.identity_resolver = lambda _: Principal(
+            self.user["name"], is_admin=self.user["admin"],
+            is_active=True, concat_granted=True)
+        self.client = TestClient(self.app, base_url="https://testserver")
+        page = self.client.get("/clip-extractor")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("ce-webhook-open", page.text)
+        self.csrf = page.cookies["clip_csrf"]
+        self._sender, self._sleep = wh._sender, wh._sleep
+        wh._sleep = lambda _: None
+        self.sent = []
+        wh._sender = lambda u, body, headers: (
+            self.sent.append(json.loads(body)) or 204)
+
+    def tearDown(self):
+        import os
+        wh._sender, wh._sleep = self._sender, self._sleep
+        self.client.close()
+        if self._env is None:
+            os.environ.pop("CLIP_EXTRACTOR_DATA_ROOT", None)
+        else:
+            os.environ["CLIP_EXTRACTOR_DATA_ROOT"] = self._env
+        self.tmp.cleanup()
+
+    def post(self, path, body=None, headers=None):
+        return self.client.post(path, json=body or {},
+                                headers=headers or {"X-Clip-CSRF": self.csrf})
+
+    def test_webhook_routes_auth_and_test_ping(self):
+        # CSRF required, bad URL rejected
+        self.assertEqual(self.client.post(
+            "/api/clip-extractor/webhook", json={}).status_code, 403)
+        self.assertEqual(self.post(
+            "/api/clip-extractor/webhook",
+            {"url": "http://example.com/x"}).status_code, 400)
+        # test ping before save: clear error
+        self.assertEqual(self.post(
+            "/api/clip-extractor/webhook/test").status_code, 400)
+        made = self.post("/api/clip-extractor/webhook",
+                         {"url": "https://discord.com/api/webhooks/1/tok",
+                          "enabled": True})
+        self.assertEqual(made.status_code, 200)
+        self.assertTrue(made.json()["secret"].startswith("whsec_"))
+        status = self.client.get("/api/clip-extractor/webhook").json()
+        self.assertEqual(status["host"], "discord.com")
+        self.assertNotIn("secret", status)
+        self.assertNotIn("/tok", json.dumps(status))
+        ping = self.post("/api/clip-extractor/webhook/test")
+        self.assertEqual(ping.status_code, 200)
+        self.assertEqual(self.sent[-1]["event"], "webhook.test")
+        # bearer token can never touch webhook settings
+        token = self.post("/api/clip-extractor/api-token/generate").json()["token"]
+        bearer = {"Authorization": f"Bearer {token}"}
+        self.assertEqual(self.client.get(
+            "/api/clip-extractor/webhook", headers=bearer).status_code, 403)
+        self.assertEqual(self.client.post(
+            "/api/clip-extractor/webhook", json={},
+            headers=bearer).status_code, 403)
+        self.assertEqual(self.client.post(
+            "/api/clip-extractor/webhook/test", json={},
+            headers=bearer).status_code, 403)
+        self.assertEqual(self.client.post(
+            "/api/clip-extractor/webhook/clear", json={},
+            headers=bearer).status_code, 403)
+        # non-admin session cannot either
+        self.user["admin"] = False
+        self.assertEqual(self.client.get(
+            "/api/clip-extractor/webhook").status_code, 403)
+        self.assertEqual(self.post(
+            "/api/clip-extractor/webhook",
+            {"url": "https://example.com/x"}).status_code, 403)
+        self.user["admin"] = True
+        cleared = self.post("/api/clip-extractor/webhook/clear")
+        self.assertFalse(cleared.json()["configured"])

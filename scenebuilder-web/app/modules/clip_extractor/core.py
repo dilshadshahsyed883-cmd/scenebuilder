@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 from .batch import BatchError, run_auto_select, write_contact_sheet
 from .download import (DownloadError, download_section, proxy_configured,
                        yt_dlp_path)
+from .webhook import emit as _webhook_emit
 
 MAX_JSON_BYTES = 2 * 1024 * 1024
 MAX_CLIPS = 200
@@ -412,6 +413,9 @@ class Store:
         if job and job.get("source_type") == "batch" \
                 and not job.get("analysis_done"):
             if not self._run_analysis(owner, job_id):
+                failed = self.get_job(owner, job_id)
+                if failed and not failed.get("auto_only"):
+                    self._emit_webhook(owner, failed)
                 return
             job = self.get_job(owner, job_id)
             if job and job.get("auto_only"):
@@ -434,7 +438,28 @@ class Store:
                 job["state"] = "done" if done == len(job["clips"]) and done else "partial"
                 job["stage"] = "Completed" if job["state"] == "done" else "Partial"
             return job
-        self._mutate(owner, job_id, finish)
+        finished = self._mutate(owner, job_id, finish)
+        if finished:
+            self._emit_webhook(owner, finished)
+
+    def _emit_webhook(self, owner: str, job: dict) -> None:
+        if job.get("state") not in ("done", "partial"):
+            return
+        clips = job.get("clips", [])
+        done = sum(c["state"] == "done" for c in clips)
+        failed = sum(c["state"] == "failed" for c in clips)
+        from datetime import datetime, timezone
+        created = job.get("created")
+        _webhook_emit(
+            owner,
+            "clip_extraction.completed" if done
+            else "clip_extraction.failed",
+            job["id"], job["state"],
+            {"total": len(clips), "succeeded": done, "failed": failed},
+            created_at=datetime.fromtimestamp(
+                created, timezone.utc).isoformat() if created else None,
+            download_path=(f"/api/clip-extractor/jobs/{job['id']}/zip"
+                           if done else None))
 
     def _run_analysis(self, owner: str, job_id: str) -> bool:
         job = self.get_job(owner, job_id)
