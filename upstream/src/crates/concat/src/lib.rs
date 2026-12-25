@@ -2908,12 +2908,6 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     app.on_settings_server_enabled_changed(on_window!(|state, on: bool| {
         state.handle(Msg::Settings(SettingsMsg::ServerEnabledChanged(on)));
     }));
-    app.on_settings_server_live_changed(on_window!(|state, on: bool| {
-        state.handle(Msg::Settings(SettingsMsg::ServerLiveChanged(on)));
-    }));
-    app.on_settings_server_live_edit_changed(on_window!(|state, on: bool| {
-        state.handle(Msg::Settings(SettingsMsg::ServerLiveEditChanged(on)));
-    }));
     app.on_settings_chatgpt_connect(on_window!(|state, binary: SharedString, id: SharedString, key: SharedString, headless: bool| {
         state.handle(Msg::Settings(SettingsMsg::ChatGptConnect {
             binary: binary.to_string(),

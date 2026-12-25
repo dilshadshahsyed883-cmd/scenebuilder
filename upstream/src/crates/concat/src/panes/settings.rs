@@ -65,8 +65,6 @@ pub enum SettingsMsg {
     DownloadSourceChanged(i32),
     DownloadBaseEdited(String),
     ServerEnabledChanged(bool),
-    ServerLiveChanged(bool),
-    ServerLiveEditChanged(bool),
     ChatGptConnect { binary: String, id: String, key: RuntimeKey, headless: bool },
     GroqSave(RuntimeKey),
     GroqTest,
@@ -259,13 +257,21 @@ pub struct SettingsPane {
 /// a ChatGPT connection. A disabled or non-loopback server cannot have a live
 /// grant; reconnect must never create permission that was not saved.
 fn restore_automation_preferences(prefs: &mut prefs::Preferences, saved_headless: bool) -> bool {
-    let previous = (prefs.remember_live_access, prefs.remember_live_edit, prefs.reconnect_chatgpt_live);
-    let local = prefs.server.enabled && prefs.server.listen.trim()
+    // One master switch: server, local live access and live edits are
+    // all on or all off. Saved partial states (the old three toggles)
+    // migrate to off; all three on stays on.
+    let previous = (prefs.server.enabled, prefs.remember_live_access,
+        prefs.remember_live_edit, prefs.reconnect_chatgpt_live);
+    let local = prefs.server.listen.trim()
         .parse::<std::net::SocketAddr>().is_ok_and(|address| address.ip().is_loopback());
-    prefs.remember_live_access &= local;
-    prefs.remember_live_edit &= prefs.remember_live_access;
-    prefs.reconnect_chatgpt_live &= prefs.remember_live_access && !saved_headless;
-    previous != (prefs.remember_live_access, prefs.remember_live_edit, prefs.reconnect_chatgpt_live)
+    let master = prefs.server.enabled && local
+        && prefs.remember_live_access && prefs.remember_live_edit;
+    prefs.server.enabled = master;
+    prefs.remember_live_access = master;
+    prefs.remember_live_edit = master;
+    prefs.reconnect_chatgpt_live &= master && !saved_headless;
+    previous != (prefs.server.enabled, prefs.remember_live_access,
+        prefs.remember_live_edit, prefs.reconnect_chatgpt_live)
 }
 
 impl SettingsPane {
@@ -419,29 +425,21 @@ impl SettingsPane {
                 studio.prefs.save(&studio.host.dirs);
                 Self::apply_download_source(studio);
             }
+            // The one master switch: on starts the server with local
+            // live access and live edits together; off revokes and
+            // stops all three. Muse and ChatGPT share this grant.
             SettingsMsg::ServerEnabledChanged(on) => {
-                studio.prefs.server.enabled = on;
-                if !on { self.revoke_remembered_live(studio); }
-                studio.prefs.save(&studio.host.dirs);
-                self.apply_server(studio);
-            }
-            SettingsMsg::ServerLiveChanged(on) => {
-                self.live_enabled = on && studio.host.server.as_ref()
-                    .and_then(|server| server.json_addr()).is_some_and(|address| address.ip().is_loopback());
-                self.live_edit = false;
-                studio.prefs.remember_live_access = self.live_enabled;
-                studio.prefs.remember_live_edit = false;
-                studio.prefs.reconnect_chatgpt_live = false;
-                studio.prefs.save(&studio.host.dirs);
-                self.apply_server(studio);
-            }
-            SettingsMsg::ServerLiveEditChanged(on) => {
-                self.live_edit = on && self.live_enabled && self.live_grant.is_some();
-                if let Some(grant) = &self.live_grant {
-                    crate::host::set_live_access(grant, if self.live_edit { crate::host::LIVE_EDIT } else { crate::host::LIVE_READ });
+                if on {
+                    studio.prefs.server.enabled = true;
+                    self.live_enabled = true;
+                    studio.prefs.remember_live_access = true;
+                    studio.prefs.remember_live_edit = true;
+                } else {
+                    self.revoke_remembered_live(studio);
+                    studio.prefs.server.enabled = false;
                 }
-                studio.prefs.remember_live_edit = self.live_edit;
                 studio.prefs.save(&studio.host.dirs);
+                self.apply_server(studio);
             }
             SettingsMsg::ChatGptConnect { binary, id, key, headless } => {
                 self.connect_chatgpt(studio, binary, id, key.0, headless, true);
@@ -471,8 +469,10 @@ impl SettingsPane {
             }
             SettingsMsg::ChatGptDisconnect => {
                 // Revoke the live grant before stopping the tunnel; a stale
-                // MCP child must not be able to commit another edit.
+                // MCP child must not be able to commit another edit. The
+                // grant is shared, so the master switch goes off with it.
                 self.revoke_remembered_live(studio);
+                studio.prefs.server.enabled = false;
                 studio.prefs.save(&studio.host.dirs);
                 studio.host.chatgpt_tunnel.disconnect();
                 self.tunnel_error.clear();
@@ -482,7 +482,6 @@ impl SettingsPane {
                 let url = match action {
                     0 => "https://github.com/openai/tunnel-client/releases/latest",
                     1 => "https://platform.openai.com/settings/organization/tunnels",
-                    2 => "https://chatgpt.com/",
                     _ => return,
                 };
                 if let Err(error) = platform::open_link(url) {
@@ -494,6 +493,14 @@ impl SettingsPane {
                 let (_, port) = split_listen(&studio.prefs.server.listen);
                 studio.prefs.server.listen = join_listen(&text, port);
                 studio.prefs.save(&studio.host.dirs);
+                if studio.prefs.server.enabled {
+                    // Master switch is still on: the new endpoint gets
+                    // the same all-on grant, not a silent downgrade.
+                    self.live_enabled = true;
+                    studio.prefs.remember_live_access = true;
+                    studio.prefs.remember_live_edit = true;
+                    studio.prefs.save(&studio.host.dirs);
+                }
                 self.apply_server(studio);
             }
             SettingsMsg::ServerPortEdited(port) => {
@@ -501,18 +508,42 @@ impl SettingsPane {
                 let (host, _) = split_listen(&studio.prefs.server.listen);
                 studio.prefs.server.listen = join_listen(&host, port.clamp(0, 65535) as u16);
                 studio.prefs.save(&studio.host.dirs);
+                if studio.prefs.server.enabled {
+                    // Master switch is still on: the new endpoint gets
+                    // the same all-on grant, not a silent downgrade.
+                    self.live_enabled = true;
+                    studio.prefs.remember_live_access = true;
+                    studio.prefs.remember_live_edit = true;
+                    studio.prefs.save(&studio.host.dirs);
+                }
                 self.apply_server(studio);
             }
             SettingsMsg::ServerTokenEdited(text) => {
                 self.revoke_remembered_live(studio);
                 studio.prefs.server.token = text.trim().to_owned();
                 studio.prefs.save(&studio.host.dirs);
+                if studio.prefs.server.enabled {
+                    // Master switch is still on: the new endpoint gets
+                    // the same all-on grant, not a silent downgrade.
+                    self.live_enabled = true;
+                    studio.prefs.remember_live_access = true;
+                    studio.prefs.remember_live_edit = true;
+                    studio.prefs.save(&studio.host.dirs);
+                }
                 self.apply_server(studio);
             }
             SettingsMsg::ServerTokenGenerated => {
                 self.revoke_remembered_live(studio);
                 studio.prefs.server.token = new_token();
                 studio.prefs.save(&studio.host.dirs);
+                if studio.prefs.server.enabled {
+                    // Master switch is still on: the new endpoint gets
+                    // the same all-on grant, not a silent downgrade.
+                    self.live_enabled = true;
+                    studio.prefs.remember_live_access = true;
+                    studio.prefs.remember_live_edit = true;
+                    studio.prefs.save(&studio.host.dirs);
+                }
                 self.apply_server(studio);
             }
             SettingsMsg::ModelActivated(id) => {
@@ -796,7 +827,9 @@ impl SettingsPane {
         }
         if headless {
             // Revoke before starting Headless, even if the new launch fails.
+            // Shared grant: the master switch goes off with it.
             self.revoke_remembered_live(studio);
+            studio.prefs.server.enabled = false;
             studio.prefs.save(&studio.host.dirs);
             self.apply_server(studio);
             if let Err(error) = studio.host.chatgpt_tunnel.start_detached(&binary, &id, key) {
@@ -836,6 +869,7 @@ impl SettingsPane {
         })();
         if let Err(error) = result {
             self.revoke_remembered_live(studio);
+            studio.prefs.server.enabled = false;
             studio.prefs.save(&studio.host.dirs);
             self.apply_server(studio);
             self.tunnel_error = error;
@@ -1085,9 +1119,6 @@ impl SettingsPane {
             download_source: self.download_source as i32,
             download_base: self.download_base.as_str().into(),
             server_enabled: studio.prefs.server.enabled,
-            server_live: self.live_enabled && studio.host.server.is_some(),
-            server_live_edit: self.live_grant.as_ref().is_some_and(|grant|
-                crate::host::live_level(grant.load(Ordering::Acquire)) == crate::host::LIVE_EDIT),
             tunnel_supported: cfg!(windows),
             tunnel_binary: studio.host.chatgpt_tunnel.saved_binary().into(),
             tunnel_id: studio.host.chatgpt_tunnel.saved_id().into(),
@@ -1353,49 +1384,53 @@ mod listen_tests {
     use super::*;
 
     #[test]
-    fn standalone_automation_restores_each_saved_permission_level() {
-        for (access, edit) in [(false, false), (true, false), (true, true)] {
-            for headless in [false, true] {
-                let mut prefs = prefs::Preferences::default();
-                prefs.server.enabled = true;
-                prefs.remember_live_access = access;
-                prefs.remember_live_edit = edit;
-                // No ChatGPT connection is needed for local Automation.
-                assert!(!restore_automation_preferences(&mut prefs, headless));
-                assert!(prefs.server.enabled);
-                assert_eq!((prefs.remember_live_access, prefs.remember_live_edit), (access, edit));
-                assert!(!prefs.reconnect_chatgpt_live);
-            }
-        }
-    }
-
-    #[test]
-    fn restored_reconnect_cannot_elevate_read_only_access() {
+    fn master_switch_migrates_saved_toggles_all_or_nothing() {
+        // All three old toggles on: master stays on.
         let mut prefs = prefs::Preferences::default();
         prefs.server.enabled = true;
         prefs.remember_live_access = true;
-        prefs.reconnect_chatgpt_live = true;
+        prefs.remember_live_edit = true;
         assert!(!restore_automation_preferences(&mut prefs, false));
-        assert!(prefs.reconnect_chatgpt_live);
-        assert!(!prefs.remember_live_edit);
-        assert!(restore_automation_preferences(&mut prefs, true));
-        assert!(!prefs.reconnect_chatgpt_live);
-        assert!(prefs.remember_live_access);
+        assert!(prefs.server.enabled && prefs.remember_live_access && prefs.remember_live_edit);
+        // Any partial state migrates to all off.
+        for (enabled, access, edit) in [(true, false, false), (true, true, false),
+                                        (false, true, true), (true, false, true)] {
+            let mut prefs = prefs::Preferences::default();
+            prefs.server.enabled = enabled;
+            prefs.remember_live_access = access;
+            prefs.remember_live_edit = edit;
+            prefs.reconnect_chatgpt_live = true;
+            assert!(restore_automation_preferences(&mut prefs, false));
+            assert!(!prefs.server.enabled && !prefs.remember_live_access
+                && !prefs.remember_live_edit && !prefs.reconnect_chatgpt_live);
+        }
     }
 
     #[test]
-    fn restored_live_permissions_require_enabled_loopback_automation() {
-        for (enabled, listen) in [(false, "127.0.0.1:7420"), (true, "0.0.0.0:7420")] {
-            let mut prefs = prefs::Preferences::default();
-            prefs.server.enabled = enabled;
-            prefs.server.listen = listen.into();
-            prefs.remember_live_access = true;
-            prefs.remember_live_edit = true;
-            prefs.reconnect_chatgpt_live = true;
-            assert!(restore_automation_preferences(&mut prefs, false));
-            assert!(!prefs.remember_live_access && !prefs.remember_live_edit && !prefs.reconnect_chatgpt_live);
-            assert_eq!(prefs.server.enabled, enabled);
-        }
+    fn restored_reconnect_needs_master_on_and_live_mode() {
+        let mut prefs = prefs::Preferences::default();
+        prefs.server.enabled = true;
+        prefs.remember_live_access = true;
+        prefs.remember_live_edit = true;
+        prefs.reconnect_chatgpt_live = true;
+        assert!(!restore_automation_preferences(&mut prefs, false));
+        assert!(prefs.reconnect_chatgpt_live);
+        assert!(restore_automation_preferences(&mut prefs, true));
+        assert!(!prefs.reconnect_chatgpt_live);
+        assert!(prefs.server.enabled && prefs.remember_live_edit);
+    }
+
+    #[test]
+    fn restored_master_requires_loopback_automation() {
+        let mut prefs = prefs::Preferences::default();
+        prefs.server.enabled = true;
+        prefs.server.listen = "0.0.0.0:7420".into();
+        prefs.remember_live_access = true;
+        prefs.remember_live_edit = true;
+        prefs.reconnect_chatgpt_live = true;
+        assert!(restore_automation_preferences(&mut prefs, false));
+        assert!(!prefs.server.enabled && !prefs.remember_live_access
+            && !prefs.remember_live_edit && !prefs.reconnect_chatgpt_live);
     }
 
     #[test]

@@ -89,8 +89,6 @@ export struct SettingsData {
     download-base: string,
     /// the Concat API served on a socket while the window is open
     server-enabled: bool,
-    server-live: bool,
-    server-live-edit: bool,
     tunnel-supported: bool,
     tunnel-binary: string,
     tunnel-id: string,
@@ -635,8 +633,6 @@ export component SettingsDialog inherits Modal {
     callback download-source-changed(index: int);
     callback download-base-edited(text: string);
     callback server-enabled-changed(on: bool);
-    callback server-live-changed(on: bool);
-    callback server-live-edit-changed(on: bool);
     callback chatgpt-connect(binary: string, id: string, key: string, headless: bool);
     callback groq-save(key: string);
     callback groq-test();
@@ -1292,8 +1288,7 @@ export component SettingsDialog inherits Modal {
                 DialogSection {
                     ruled: false;
                     first: true;
-                    title: I18n.t("settings.scriptsAndApps");
-                    hint: I18n.t("settings.servesConcatApiWhile");
+                    title: "Master control";
                     switchable: true;
                     on: root.data.server-enabled;
                     switched(on) => { root.server-enabled-changed(on); }
@@ -1326,38 +1321,24 @@ export component SettingsDialog inherits Modal {
                             wrap: word-wrap;
                         }
                     }
+                }
 
+                // Muse rides the same master grant as ChatGPT: no
+                // separate token or permission, just its status.
+                DialogSection {
+                    ruled: false;
+                    title: "Muse Control";
                     Text {
-                        text: I18n.t("settings.agentsConnectWithMcp");
-                        color: Theme.fg-muted;
+                        text: root.data.server-state == 1 && root.data.server-local
+                            ? "Ready — full control while the master switch is on."
+                            : root.data.server-enabled
+                            ? "Master on, but the address is not loopback — live control needs 127.0.0.1."
+                            : "Off — turn the master switch on for full control.";
+                        color: root.data.server-state == 1 && root.data.server-local
+                            ? Theme.green : Theme.fg-muted;
                         font-size: Theme.fs-sm;
                         wrap: word-wrap;
                     }
-                }
-
-                // Explicit local permission is available without connecting a
-                // ChatGPT tunnel. The host still requires a loopback endpoint.
-                if root.data.server-state == 1 && root.data.server-local: DialogSection {
-                    ruled: false;
-                    title: "Local live timeline access";
-                    switchable: true;
-                    on: root.data.server-live;
-                    switched(on) => { root.server-live-changed(on); }
-                    Text {
-                        text: "Connect SB Controller or other authenticated local apps to the open timeline. ChatGPT tunnel connection is optional.";
-                        color: Theme.fg-muted;
-                        font-size: Theme.fs-sm;
-                        wrap: word-wrap;
-                    }
-                }
-
-                if root.data.server-state == 1 && root.data.server-local && root.data.server-live: DialogSection {
-                    ruled: false;
-                    title: "Allow live timeline edits";
-                    hint: "Off: read-only. On: authenticated live clients can edit the open timeline. This permission is shared with Live ChatGPT if connected.";
-                    switchable: true;
-                    on: root.data.server-live-edit;
-                    switched(on) => { root.server-live-edit-changed(on); }
                 }
 
                 if root.data.tunnel-supported: DialogSection {
@@ -1465,10 +1446,6 @@ export component SettingsDialog inherits Modal {
                     if root.data.tunnel-active: Button {
                         label: "Disconnect ChatGPT";
                         clicked => { root.chatgpt-disconnect(); }
-                    }
-                    Button {
-                        label: "Open ChatGPT";
-                        clicked => { root.chatgpt-link(2); }
                     }
                     Text {
                         text: "Connection details are saved in Windows Credential Manager when you connect. A new key replaces the previous one; the saved key is never displayed. Local readiness and OpenAI polling are separate. Live reconnects with remembered authorization. Headless stays running after the editor closes. Switch modes directly using the selector above. Disconnect stops the connection and revokes live editing.";
