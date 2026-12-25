@@ -12,6 +12,8 @@
   --ce-auto-bg:#f0fdf4;--ce-shadow:0 5px 20px #18283c0a;
   --ce-dialog-shadow:0 18px 50px #10182833;--ce-backdrop:#10182866;
 }
+.ce-wrap{max-width:1400px;margin:0 auto 40px;box-sizing:border-box}
+.ce-wrap *{box-sizing:border-box}
 .ce-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap}
 .ce-head h1{margin:4px 0 6px;font-size:30px;letter-spacing:-.02em}
 .ce-head .lead{margin:0;color:var(--sb-muted);line-height:1.6}

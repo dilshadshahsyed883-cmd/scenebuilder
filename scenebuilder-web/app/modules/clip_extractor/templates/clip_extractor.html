@@ -15,6 +15,7 @@
 {% if principal.is_admin %}<div class="nav-group"><a class="nav-top" href="/admin">Admin</a></div>{% endif %}
 <div class="identity"><span>Signed in as</span><strong>{{ principal.username }}</strong><button id="nav-logout" class="sign-out" type="button">Sign out</button><span id="nav-logout-feedback" class="logout-feedback" role="status" hidden></span></div>
 </nav><main id="content" class="content" tabindex="-1">
+<div class="ce-wrap">
 <div class="ce-head">
   <div>
     <div class="eyebrow">SceneBuilder Web / Clip Extractor</div>
@@ -117,6 +118,7 @@
   </div>
   <div id="ce-jobs"><div class="ce-empty">Loading jobs…</div></div>
 </section>
+</div>
 </main></div>
 <script defer src="{{ url_for('static', path='/app.js') }}?v=20261119-three-tab-1"></script>
 <script defer src="/clip-extractor/assets/clip_extractor.js"></script>
