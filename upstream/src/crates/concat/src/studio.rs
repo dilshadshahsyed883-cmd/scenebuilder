@@ -5331,8 +5331,14 @@ impl Studio {
         self.prefs.overlay_presets.get(name).cloned()
             .or_else(||(name==Self::NFL_LOCKED_NAME).then(Self::nfl_locked_recipe))
     }
-    fn typography_role(track_name:&str)->Option<usize>{
-        let name=track_name.to_ascii_lowercase();
+    fn typography_role(track:&concat_project::model::Track)->Option<usize>{
+        // Track has no name field; the display name round-trips in extra.
+        let mut name=track.id.to_ascii_lowercase();
+        for key in ["name","label","role","title"]{
+            if let Some(value)=track.extra.get(key).and_then(serde_json::Value::as_str){
+                name.push(' '); name.push_str(&value.to_ascii_lowercase());
+            }
+        }
         if name.contains("supporting"){Some(1)}else if name.contains("main"){Some(0)}else{None}
     }
     fn typography_theme_parts(recipe:&serde_json::Value)->[Option<serde_json::Value>;2]{
@@ -5368,7 +5374,7 @@ impl Studio {
             if !Self::typography_title(c){continue;}
             if scope==2&&!self.selection.contains(&c.id){continue;}
             let Some(track)=self.timeline().track(&c.track_id) else{continue;};
-            let Some(role)=Self::typography_role(&track.name) else{
+            let Some(role)=Self::typography_role(track) else{
                 if scope==2{unknown+=1;} continue;
             };
             if !enabled[role]{continue;}
@@ -5982,7 +5988,7 @@ impl Studio {
             let pair:Vec<&Clip>=self.selection.iter().filter_map(|id|self.clip(id)).collect();
             if pair.len()!=2||pair.iter().any(|c|concat_project::drag_edit::group_of(c).is_some()){return None;}
             let roles:Vec<Option<usize>>=pair.iter().map(|c|self.timeline().track(&c.track_id)
-                .and_then(|t|Self::typography_role(&t.name))).collect();
+                .and_then(|t|Self::typography_role(t))).collect();
             if roles!=[Some(0),Some(1)]&&roles!=[Some(1),Some(0)]{return None;}
             pair
         }else{
@@ -6028,7 +6034,7 @@ impl Studio {
                         let mut roles:Vec<(usize,usize)>=targets.iter().filter_map(|clip_id|{
                             let clip=self.clip(clip_id)?;
                             let track=self.timeline().tracks.iter().position(|t|t.id==clip.track_id)?;
-                            let role=Self::typography_role(&self.timeline().tracks[track].name)?;
+                            let role=Self::typography_role(&self.timeline().tracks[track])?;
                             Some((track,role))
                         }).collect();
                         roles.sort();
