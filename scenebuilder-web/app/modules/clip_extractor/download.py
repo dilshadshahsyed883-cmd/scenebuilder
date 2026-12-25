@@ -101,17 +101,26 @@ def resolve_proxy() -> str | None:
         if not saved["enabled"]:
             return None
         if saved["url"]:
-            return saved["url"]
+            try:
+                return validate_proxy_url(saved["url"])
+            except DownloadError:
+                return None
     direct = os.getenv("CLIP_EXTRACTOR_PROXY_URL", "").strip()
     if direct:
-        return direct
+        try:
+            return validate_proxy_url(direct)
+        except DownloadError:
+            pass
     from_db = _proxy_from_clipcutter_db()
     if from_db:
         return from_db
     for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
         value = os.getenv(name, "").strip()
         if value:
-            return value
+            try:
+                return validate_proxy_url(value)
+            except DownloadError:
+                continue
     return None
 
 
@@ -267,13 +276,42 @@ def clear_proxy_config() -> None:
 
 
 def validate_proxy_url(url: str) -> str:
-    from urllib.parse import urlsplit
+    """Accept the formats proxy providers hand out, return a URL.
+
+    http://user:pass@host:port  (also https/socks5)
+    host:port:user:pass         (Decodo-style, password may contain ':')
+    user:pass@host:port         (scheme assumed http)
+    host:port                   (no auth)
+    """
+    from urllib.parse import quote, urlsplit
     import ipaddress
     url = (url or "").strip()
+    error = DownloadError(
+        "Proxy must look like host:port:user:pass or "
+        "http://user:pass@host:port")
+    if "://" not in url:
+        if "@" in url:
+            url = "http://" + url
+        else:
+            parts = url.split(":", 3)
+            if len(parts) == 4 and parts[1].isdigit():
+                host, port, user, password = parts
+                if not host or not user or not password:
+                    raise error
+                url = (f"http://{quote(user, safe='')}:"
+                       f"{quote(password, safe='')}@{host}:{port}")
+            elif len(parts) == 2 and parts[1].isdigit() and parts[0]:
+                url = f"http://{parts[0]}:{parts[1]}"
+            else:
+                raise error
     parsed = urlsplit(url)
+    try:
+        port = parsed.port
+    except ValueError:
+        raise error from None
     if parsed.scheme not in ("http", "https", "socks5") or not parsed.hostname \
-            or not parsed.port:
-        raise DownloadError("Proxy URL must look like http://user:pass@host:port")
+            or not port or not (1 <= port <= 65535):
+        raise error
     host = parsed.hostname.lower()
     if host in ("localhost",) or host.endswith((".local", ".internal", ".lan")):
         raise DownloadError("Use a public proxy host")

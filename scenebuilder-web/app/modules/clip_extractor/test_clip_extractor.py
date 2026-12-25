@@ -162,6 +162,25 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(
             self.client.get(f"/api/clip-extractor/jobs/{job_id}/zip").status_code, 404)
 
+    def test_proxy_parser_accepts_provider_formats(self):
+        from app.modules.clip_extractor import download as dl
+        self.assertEqual(
+            dl.validate_proxy_url("proxy.example:10004:user-name:p_a:ss"),
+            "http://user-name:p_a%3Ass@proxy.example:10004")
+        self.assertEqual(
+            dl.validate_proxy_url("user:pass@proxy.example:8080"),
+            "http://user:pass@proxy.example:8080")
+        self.assertEqual(
+            dl.validate_proxy_url("proxy.example:8080"),
+            "http://proxy.example:8080")
+        self.assertEqual(
+            dl.validate_proxy_url("http://u:p@proxy.example:8080"),
+            "http://u:p@proxy.example:8080")
+        for bad in ("", "proxy.example", "proxy.example:abc:u:p",
+                    "127.0.0.1:8080:u:p", "proxy.example:99999:u:p"):
+            with self.assertRaises(dl.DownloadError):
+                dl.validate_proxy_url(bad)
+
     def test_proxy_popup_admin_masked_and_non_admin_locked(self):
         import os
         from unittest import mock
