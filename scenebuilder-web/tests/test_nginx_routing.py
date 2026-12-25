@@ -46,6 +46,10 @@ class ConcatNginxRoutingTests(unittest.TestCase):
                                  r"proxy_set_header\s+" + re.escape(header) +
                                  r'\s+"";')
         self.assertNotIn('proxy_set_header X-Cloud-Render-Token "";', self.conf)
+        # Muse Access bearer token sirf Clip Extractor API location par aage jaye.
+        self.assertIn("location ^~ /api/clip-extractor/", self.conf)
+        self.assertEqual(self.conf.count(
+            "proxy_set_header Authorization $http_authorization;"), 1)
 
     def test_guarded_script_is_syntax_valid(self):
         result = subprocess.run(["bash", "-n", str(CUTOVER)],

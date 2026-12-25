@@ -56,7 +56,10 @@ class ExistingNginxSiteAdoptionTests(unittest.TestCase):
         self.assertIn("ssl_certificate /etc/letsencrypt/live/concat.scenebuilder.online/fullchain.pem;", rendered)
         self.assertIn("ssl_certificate_key /etc/letsencrypt/live/concat.scenebuilder.online/privkey.pem;", rendered)
         self.assertNotIn("try_files $uri $uri/ /index.html;", rendered)
-        self.assertEqual(rendered.count("proxy_pass http://127.0.0.1:18873;"), 1)
+        self.assertEqual(rendered.count("proxy_pass http://127.0.0.1:18873;"), 2)
+        self.assertIn("location ^~ /api/clip-extractor/", rendered)
+        self.assertIn("proxy_set_header Authorization $http_authorization;", rendered)
+        self.assertIn('proxy_set_header Authorization "";', rendered)
         self.assertEqual(rendered.count("server_name concat.scenebuilder.online;"), 2)
 
     def test_reject_foreign_name_or_unknown_shared_server(self):
