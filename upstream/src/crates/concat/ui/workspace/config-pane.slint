@@ -936,8 +936,35 @@ export component ConfigPane inherits Rectangle {
                     }
                     if LibraryFocus.page == 7: VerticalLayout {
                         spacing: 6px;
-                        if Editor.smart-template-selected == "": Text { text: "Choose a Smart Editing template in the Library."; color: Theme.fg-muted; wrap: word-wrap; }
-                        if Editor.smart-template-selected != "": VerticalLayout {
+                        if Editor.smart-template-selected == "": Text { text: "Choose a template in the Library. One click, export ready."; color: Theme.fg-muted; wrap: word-wrap; }
+                        if Editor.smart-template-selected != "" && Editor.section-template-active: VerticalLayout {
+                            spacing: 6px;
+                            Text { text: Editor.smart-template-selected; color: Theme.fg; font-size: Theme.fs-lg; font-weight: Theme.weight-title; wrap: word-wrap; }
+                            Text { text: Editor.section-template-summary; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
+                            HorizontalLayout { spacing: 6px; Check { checked: Editor.section-typography; toggled(on) => { Editor.section-typography = on; } } Text { text: "Typography"; color: Theme.fg; vertical-alignment: center; } }
+                            HorizontalLayout { spacing: 6px; Check { checked: Editor.section-captions; toggled(on) => { Editor.section-captions = on; } } Text { text: "Captions Style"; color: Theme.fg; vertical-alignment: center; } }
+                            HorizontalLayout { spacing: 6px; Check { checked: Editor.section-transitions; toggled(on) => { Editor.section-transitions = on; } } Text { text: "Transitions"; color: Theme.fg; vertical-alignment: center; } }
+                            HorizontalLayout { spacing: 6px; Check { checked: Editor.section-canvas; toggled(on) => { Editor.section-canvas = on; } } Text { text: "Canvas / Backdrop"; color: Theme.fg; vertical-alignment: center; } }
+                            HorizontalLayout { spacing: 6px; Check { checked: Editor.section-color; toggled(on) => { Editor.section-color = on; } } Text { text: "Color"; color: Theme.fg; vertical-alignment: center; } }
+                            HorizontalLayout { spacing: 6px; Check { checked: Editor.section-audio; toggled(on) => { Editor.section-audio = on; } } Text { text: "Audio Volumes"; color: Theme.fg; vertical-alignment: center; } }
+                            Rectangle {
+                                height: 6px; border-radius: 3px; background: Theme.field; clip: true;
+                                Rectangle { x: 0; y: 0; width: parent.width * Editor.section-template-progress; height: parent.height; background: Theme.accent; }
+                            }
+                            if Editor.section-template-report != "": Text { text: Editor.section-template-report; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
+                            if Editor.section-template-check != "": Text { text: Editor.section-template-check; color: Theme.fg; font-size: Theme.fs-sm; wrap: word-wrap; }
+                            Button {
+                                label: "Apply Template (" + Editor.section-template-count + " clips)";
+                                clicked => { Editor.library-apply-section-template(Editor.smart-template-selected, Editor.section-typography, Editor.section-captions, Editor.section-transitions, Editor.section-canvas, Editor.section-color, Editor.section-audio); }
+                            }
+                            Button { label: "Toggle Favorite"; clicked => { Editor.library-edit-smart-template("favorite", Editor.smart-template-selected, "", 100, true, true); } }
+                            SearchField { text <=> Editor.smart-template-custom-name; placeholder: "New template name"; edited(value) => { Editor.smart-template-custom-name = value; } }
+                            Button { label: "Save Template from Project"; clicked => { Editor.library-save-section-template(Editor.smart-template-custom-name); } }
+                            if Editor.smart-template-is-custom: Button { label: "Update from Project"; clicked => { Editor.library-update-section-template(Editor.smart-template-selected); } }
+                            if Editor.smart-template-is-custom: Button { label: "Rename Template"; clicked => { Editor.library-edit-smart-template("rename", Editor.smart-template-selected, Editor.smart-template-custom-name, 100, true, true); } }
+                            if Editor.smart-template-is-custom: Button { label: "Delete Template"; clicked => { Editor.library-edit-smart-template("delete", Editor.smart-template-selected, "", 100, true, true); } }
+                        }
+                        if Editor.smart-template-selected != "" && !Editor.section-template-active: VerticalLayout {
                             spacing: 6px;
                             Text { text: "Original image / video scope, according to recipe"; color: Theme.fg-muted; wrap: word-wrap; }
                             SegmentedControl {

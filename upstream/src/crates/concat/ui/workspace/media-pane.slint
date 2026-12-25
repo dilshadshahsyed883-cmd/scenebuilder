@@ -2161,6 +2161,7 @@ export component MediaPane inherits Rectangle {
     property <bool> project-style-confirm-delete: false;
     in property <[string]> project-style-names;
     in property <[string]> smart-template-names;
+    in property <string> section-template-summary;
     in property <[string]> custom-template-names;
     in property <[string]> favorite-template-names;
     in-out property <string> selected-template;
@@ -3774,7 +3775,12 @@ export component MediaPane inherits Rectangle {
                             applied => { root.pick-smart-template(name); }
                         }
                     }
+                    if root.visible-template-names.length == 0: Text {
+                        text: root.template-category == 2 ? "No custom templates yet. Save one from the inspector." : "No favorites yet. Star a template to pin it here.";
+                        color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
+                    }
                     Text { text: "Selected: " + (root.selected-template == "" ? "None" : root.selected-template); color: Theme.fg; font-size: Theme.fs-sm; wrap: word-wrap; }
+                    if root.section-template-summary != "": Text { text: root.section-template-summary; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
                     Text { text: "Configure and apply the selected template in Details."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
                     Text { text: "The native planner checks scope, then dry-runs and applies as one undo step."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
                 }

@@ -31,6 +31,7 @@ mod motion_math;
 pub mod unified_motion;
 pub mod motion_wire;
 pub mod project_style;
+pub mod section_template;
 pub mod physics_motion;
 pub mod placement;
 pub mod planning;

@@ -1092,6 +1092,10 @@ pub struct Studio {
     ducking_epoch: Option<u64>,
     /// Stage live bulk edits without autosave, preview or other change side effects.
     production_transaction: bool,
+    /// Last section-template apply report/check lines for the inspector.
+    section_template_report: String,
+    section_template_check: String,
+    section_template_progress: f32,
     /// In-memory receipts for this running editor session; revision checks
     /// remain the fail-closed guard after process restart.
     batch_receipts: HashMap<String, (String, String, serde_json::Value)>,
@@ -2632,6 +2636,9 @@ impl Studio {
             revision: 0,
             ducking_epoch: None,
             production_transaction: false,
+            section_template_report: String::new(),
+            section_template_check: String::new(),
+            section_template_progress: 0.0,
             batch_receipts: HashMap::new(),
             operation_receipts: HashMap::new(),
             flat: None,
@@ -14351,6 +14358,40 @@ impl Studio {
             template_editor.set_smart_template_recipe_draft("".into());
         }
         template_editor.set_smart_template_is_custom(self.is_custom_smart_template(selected.as_str()));
+        match self.section_template(selected.as_str()) {
+            Some(template) => {
+                let enabled = [
+                    template_editor.get_section_typography(),
+                    template_editor.get_section_captions(),
+                    template_editor.get_section_transitions(),
+                    template_editor.get_section_canvas(),
+                    template_editor.get_section_color(),
+                    template_editor.get_section_audio(),
+                ];
+                let locked: Vec<String> = self.timeline().tracks.iter()
+                    .filter(|t| self.locked(&t.id)).map(|t| t.id.clone()).collect();
+                let count = if self.session.is_some() {
+                    concat_project::section_template::plan(&template, self.project(), &locked, enabled)
+                        .map(|plan| plan.affected as i32).unwrap_or(0)
+                } else { 0 };
+                template_editor.set_section_template_active(true);
+                template_editor.set_section_template_summary(template.summary().into());
+                template_editor.set_section_template_count(count);
+                template_editor.set_section_template_report(self.section_template_report.clone().into());
+                let check = if self.section_template_check.is_empty() && self.session.is_some() {
+                    concat_project::section_template::export_check(&template, self.project()).line
+                } else {
+                    self.section_template_check.clone()
+                };
+                template_editor.set_section_template_check(check.into());
+                template_editor.set_section_template_progress(self.section_template_progress);
+            }
+            None => {
+                template_editor.set_section_template_active(false);
+                template_editor.set_section_template_summary("".into());
+                template_editor.set_section_template_count(0);
+            }
+        }
         let effect_panel = app.global::<ParticleBulk>();
         let (params, colours) = self.effect_draft_rows();
         effect_panel.set_draft_id(self.effect_selected.as_deref().unwrap_or("").into());

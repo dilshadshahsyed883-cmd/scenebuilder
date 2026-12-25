@@ -486,8 +486,22 @@ impl Studio {
             .any(|r| r["name"].as_str() == Some(name) && r["custom"] == true)
     }
 
+    pub(crate) fn section_template(
+        &self,
+        name: &str,
+    ) -> Option<concat_project::section_template::SectionTemplate> {
+        let recipe = self.smart_recipe(name).ok()?;
+        if recipe["sectionTemplate"] != true {
+            return None;
+        }
+        serde_json::from_value(recipe).ok()
+    }
+
     pub(crate) fn smart_template_defaults(&self, name: &str) -> Result<(i32, bool, bool), String> {
         let recipe = self.smart_recipe(name)?;
+        if recipe["sectionTemplate"] == true {
+            return Ok((100, true, true));
+        }
         let ops = recipe["operations"].as_array().ok_or("Invalid recipe")?;
         Ok((
             recipe["samplePercent"].as_i64().unwrap_or(100) as i32,
@@ -548,7 +562,21 @@ impl Studio {
         let result = (|| -> Result<(), String> {
             let mut spec = serde_json::json!({"mode":mode,"id":id,"name":name,"confirm":true});
             if matches!(mode, "save" | "update") {
-                spec["recipe"] = self.configured_smart_recipe(id, percent, motion, effects)?;
+                if let Some(template) = self.section_template(id) {
+                    // Save = copy the section template; Update = recapture
+                    // section values from the current project.
+                    spec["recipe"] = if mode == "update" {
+                        let captured = concat_project::section_template::capture(
+                            self.project(),
+                            id,
+                        )?;
+                        serde_json::to_value(captured).map_err(|e| e.to_string())?
+                    } else {
+                        serde_json::to_value(template).map_err(|e| e.to_string())?
+                    };
+                } else {
+                    spec["recipe"] = self.configured_smart_recipe(id, percent, motion, effects)?;
+                }
             }
             concat_mcp::production::smart_templates::edit(&self.host.dirs.config, &spec)
                 .map_err(|e| e.message)?;
@@ -624,9 +652,110 @@ impl Studio {
         motion: bool,
         effects: bool,
     ) {
+        if self.section_template(name).is_some() {
+            self.apply_section_template(name, [true; 6]);
+            return;
+        }
         let result = self
             .configured_smart_recipe(name, percent, motion, effects)
             .and_then(|recipe| self.apply_smart_recipe(recipe));
+        match result {
+            Ok(message) => self.notify(&message, false),
+            Err(error) => self.notify(&error, true),
+        }
+    }
+
+    /// One-click section template apply: sections compile to native
+    /// commands and land as a single Batch (one Undo). The inspector
+    /// report lists every enabled section as applied/skipped with its
+    /// reason; music ducking is outside the batch, so it is reported
+    /// as a separate step rather than claimed.
+    pub(crate) fn apply_section_template(&mut self, name: &str, enabled: [bool; 6]) {
+        self.flush_commit();
+        let result = (|| -> Result<String, String> {
+            if self.session.is_none() {
+                return Err("No project is open".into());
+            }
+            if self.compound_edit_scope.is_some() {
+                return Err("Exit compound editing before applying a template".into());
+            }
+            let template = self
+                .section_template(name)
+                .ok_or("Unknown section template")?;
+            let locked: Vec<String> = self
+                .timeline()
+                .tracks
+                .iter()
+                .filter(|t| self.locked(&t.id))
+                .map(|t| t.id.clone())
+                .collect();
+            let plan = concat_project::section_template::plan(
+                &template,
+                self.project(),
+                &locked,
+                enabled,
+            )?;
+            let enabled_count = enabled.iter().filter(|on| **on).count().max(1);
+            let done = plan.reports.iter().filter(|r| r.applied > 0).count();
+            let mut lines: Vec<String> = plan.reports.iter().map(|r| r.line()).collect();
+            if enabled[5] && template.sections.audio.is_some() {
+                lines.push("Ducking alag step hai — music ducking batch mein nahi lagi".into());
+            }
+            self.section_template_progress = done as f32 / enabled_count as f32;
+            if plan.commands.is_empty() {
+                self.section_template_report = lines.join("\n");
+                self.section_template_check =
+                    concat_project::section_template::export_check(&template, self.project()).line;
+                return Err(format!(
+                    "Template se kuch apply nahi hua — {}",
+                    lines.join("; ")
+                ));
+            }
+            self.apply_result(Command::Batch {
+                commands: plan.commands,
+            })?;
+            self.section_template_report = lines.join("\n");
+            self.section_template_check =
+                concat_project::section_template::export_check(&template, self.project()).line;
+            Ok(format!(
+                "Template applied: {} clips, ek Undo step. {}",
+                plan.affected, self.section_template_check
+            ))
+        })();
+        match result {
+            Ok(message) => self.notify(&message, false),
+            Err(error) => self.notify(&error, true),
+        }
+    }
+
+    /// Save Template from Current Project: capture section values only.
+    /// `update_id` recaptures over an existing custom template.
+    pub(crate) fn save_section_template_from_project(
+        &mut self,
+        name: &str,
+        update_id: Option<&str>,
+    ) {
+        self.flush_commit();
+        let result = (|| -> Result<String, String> {
+            if self.session.is_none() {
+                return Err("No project is open".into());
+            }
+            let dest = update_id.unwrap_or(name).trim();
+            if dest.is_empty() {
+                return Err("Template ka naam likho".into());
+            }
+            let captured = concat_project::section_template::capture(self.project(), dest)?;
+            let spec = serde_json::json!({
+                "mode": if update_id.is_some() { "update" } else { "save" },
+                "id": update_id.unwrap_or(""),
+                "name": dest,
+                "confirm": true,
+                "recipe": serde_json::to_value(captured).map_err(|e| e.to_string())?,
+            });
+            concat_mcp::production::smart_templates::edit(&self.host.dirs.config, &spec)
+                .map_err(|e| e.message)?;
+            Ok(format!("Template saved from project: {dest}"))
+        })();
         match result {
             Ok(message) => self.notify(&message, false),
             Err(error) => self.notify(&error, true),

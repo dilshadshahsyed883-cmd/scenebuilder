@@ -1773,6 +1773,15 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     editor.on_library_apply_smart_template(on_window!(|state, name: SharedString, percent: i32, motion: bool, effects: bool| {
         state.apply_smart_template(name.as_str(), percent, motion, effects);
     }));
+    editor.on_library_apply_section_template(on_window!(|state, name: SharedString, typography: bool, captions: bool, transitions: bool, canvas: bool, color: bool, audio: bool| {
+        state.apply_section_template(name.as_str(), [typography, captions, transitions, canvas, color, audio]);
+    }));
+    editor.on_library_save_section_template(on_window!(|state, name: SharedString| {
+        state.save_section_template_from_project(name.as_str(), None);
+    }));
+    editor.on_library_update_section_template(on_window!(|state, name: SharedString| {
+        state.save_section_template_from_project(name.as_str(), Some(name.as_str()));
+    }));
     editor.on_library_edit_smart_template(on_window!(|state, mode: SharedString, name: SharedString, new_name: SharedString, percent: i32, motion: bool, effects: bool| {
         state.smart_template_edit(mode.as_str(), name.as_str(), new_name.as_str(), percent, motion, effects);
     }));

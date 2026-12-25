@@ -258,6 +258,22 @@ export global Editor {
     in-out property <bool> smart-template-is-custom: false;
     callback library-select-smart-template(name: string);
     callback library-apply-smart-template(name: string, sample-percent: int, motion: bool, effects: bool);
+    // Section template (one-click export ready) inspector state.
+    in-out property <bool> section-template-active: false;
+    in-out property <string> section-template-summary;
+    in-out property <int> section-template-count: 0;
+    in-out property <string> section-template-report;
+    in-out property <string> section-template-check;
+    in-out property <float> section-template-progress: 0;
+    in-out property <bool> section-typography: true;
+    in-out property <bool> section-captions: true;
+    in-out property <bool> section-transitions: true;
+    in-out property <bool> section-canvas: true;
+    in-out property <bool> section-color: true;
+    in-out property <bool> section-audio: true;
+    callback library-apply-section-template(name: string, typography: bool, captions: bool, transitions: bool, canvas: bool, color: bool, audio: bool);
+    callback library-save-section-template(name: string);
+    callback library-update-section-template(name: string);
     callback library-edit-smart-template(mode: string, name: string, new-name: string, sample-percent: int, motion: bool, effects: bool);
     /// Adjustments page: lay an adjustment layer at the playhead - the
     /// colour panel's package at its defaults over everything beneath it -

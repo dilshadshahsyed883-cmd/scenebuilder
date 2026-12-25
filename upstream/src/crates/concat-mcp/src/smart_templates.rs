@@ -11,8 +11,14 @@ fn fail(e:impl std::fmt::Display)->ApiError{ApiError::failed(e.to_string())}
 #[derive(Default)]
 struct Library{templates:BTreeMap<String,Value>,favourites:Vec<String>}
 fn builtins()->Result<Vec<Value>,ApiError>{
-    serde_json::from_str(include_str!("../../../../../tools/mcp_editing_recipes.json")).map_err(fail)
+    let mut rows:Vec<Value>=serde_json::from_str(include_str!("../../../../../tools/mcp_editing_recipes.json")).map_err(fail)?;
+    // Section templates live in the same library: portable section values,
+    // no clip IDs. The GUI compiles them to native commands at apply time.
+    let nfl=concat_project::section_template::SectionTemplate::nfl_documentary();
+    rows.push(serde_json::to_value(nfl).map_err(fail)?);
+    Ok(rows)
 }
+pub fn is_section_template(recipe:&Value)->bool{recipe["sectionTemplate"]==true}
 fn name(s:&str)->Result<&str,ApiError>{
     let s=s.trim();if s.is_empty()||s.chars().count()>128||s.chars().any(char::is_control){return Err(invalid("Invalid editing template name"));}Ok(s)
 }
@@ -42,6 +48,11 @@ fn load(config:&Path)->Result<Library,ApiError>{
     Ok(Library{templates,favourites})
 }
 fn validate(recipe:&Value)->Result<(),ApiError>{
+    if is_section_template(recipe){
+        let template:concat_project::section_template::SectionTemplate=
+            serde_json::from_value(recipe.clone()).map_err(|e|invalid(&e.to_string()))?;
+        return template.validate().map_err(|e|invalid(&e));
+    }
     let args=json!({"path":"template-validation","recipe":recipe});
     let schema=super::schema("recipe_plan");
     crate::schema::check(&schema,&args,&schema,"recipe_plan").map_err(ApiError::invalid)?;
@@ -59,7 +70,13 @@ pub fn catalogue(config:&Path,settings:bool)->Result<Vec<Value>,ApiError>{
     let lib=load(config)?;let built=builtins()?;let mut rows=Vec::new();
     for (custom,recipe) in built.iter().map(|r|(false,r)).chain(lib.templates.values().map(|r|(true,r))){
         let id=recipe["name"].as_str().ok_or_else(||invalid("Invalid template name"))?;
-        let mut row=json!({"id":id,"name":id,"family":"editing-template","custom":custom,"favorite":lib.favourites.iter().any(|n|n==id),"operationCount":recipe["operations"].as_array().map_or(0,Vec::len),"samplePercent":recipe["samplePercent"],"tool":"recipe_plan"});
+        let section=is_section_template(recipe);
+        let summary=if section{
+            serde_json::from_value::<concat_project::section_template::SectionTemplate>(recipe.clone())
+                .map(|t|t.summary()).unwrap_or_default()
+        }else{String::new()};
+        let tool=if section{"section_template"}else{"recipe_plan"};
+        let mut row=json!({"id":id,"name":id,"family":"editing-template","custom":custom,"favorite":lib.favourites.iter().any(|n|n==id),"operationCount":recipe["operations"].as_array().map_or(0,Vec::len),"samplePercent":recipe["samplePercent"],"tool":tool,"sectionTemplate":section,"summary":summary});
         if settings{row["recipe"]=recipe.clone();}rows.push(row);
     }Ok(rows)
 }
