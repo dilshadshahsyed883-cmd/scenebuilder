@@ -1221,7 +1221,7 @@ impl Studio {
             if !ids.is_empty(){self.apply_catalogue(ids[fresh_draw()(ids.len())],true);}
             return;
         }
-        if !images && !videos && !supporting {self.notify("Choose Images, Video Clips, or Supporting Clips first.",true);return;}
+        if !images && !videos {self.notify("Choose Images or Video Clips first.",true);return;}
         let selected:HashSet<_>=self.selection.iter().cloned().collect();
         if selected_only && selected.is_empty() {self.notify("Select eligible timeline media first.",true);return;}
         if !self.gpu_bulk_ready() {
@@ -1509,7 +1509,7 @@ impl Studio {
     /// Transform targets: Images, Video Clips = B-Roll only, Supporting
     /// Clips = S#C# / supporting-track videos. Both video selectors on
     /// restores the old whole-video scope.
-    fn transform_target(&self, clip:&Clip, images:bool, videos:bool, supporting:bool)->bool{
+    pub(super) fn transform_target(&self, clip:&Clip, images:bool, videos:bool, supporting:bool)->bool{
         if clip.extra.contains_key("canvasOwner") {return false;}
         match clip.kind{
             ClipKind::Image=>images,
@@ -1520,7 +1520,7 @@ impl Studio {
 
     pub fn apply_adjustment_bulk(&mut self, page:i32, images:bool, videos:bool, supporting:bool, selected_only:bool,
         scale:f32,x:f32,y:f32,rotation:f32,opacity:f32,flip_h:bool,flip_v:bool,mirror_percent:f32) {
-        if !images && !videos {self.notify("Choose Images or Video Clips first.",true);return;}
+        if !images && !videos && !supporting {self.notify("Choose Images, Video Clips, or Supporting Clips first.",true);return;}
         if !matches!(page,0|1|3) || ![scale,x,y,rotation,opacity].iter().all(|v|v.is_finite())
             || !(0.05..=8.0).contains(&scale) || !(-1.0..=1.0).contains(&x)
             || !(-1.0..=1.0).contains(&y) || !(-180.0..=180.0).contains(&rotation)
