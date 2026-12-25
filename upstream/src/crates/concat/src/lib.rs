@@ -2099,14 +2099,14 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             state.layout_set(field,value);
         }));
         keys.on_layout_frame(on_lanes!(|state,fill:bool| {state.layout_frame(fill);}));
-        keys.on_apply_adjustment(on_lanes!(|state, page:i32, images:bool, videos:bool, selected:bool,
+        keys.on_apply_adjustment(on_lanes!(|state, page:i32, images:bool, videos:bool, supporting:bool, selected:bool,
             scale:f32,x:f32,y:f32,rotation:f32,opacity:f32,flip_h:bool,flip_v:bool| {
-            state.apply_adjustment_bulk(page,images,videos,selected,scale,x,y,rotation,opacity,flip_h,flip_v);
+            state.apply_adjustment_bulk(page,images,videos,supporting,selected,scale,x,y,rotation,opacity,flip_h,flip_v);
         }));
         keys.on_apply_bulk_transform(on_lanes!(|state, mode: i32, images: bool,
-            video_clips: bool, selected_only: bool, scale: f32, x: f32, y: f32, rotation: f32| {
+            video_clips: bool, supporting: bool, selected_only: bool, scale: f32, x: f32, y: f32, rotation: f32| {
             state.apply_bulk_gpu_transform(
-                mode, images, video_clips, selected_only, scale, x, y, rotation,
+                mode, images, video_clips, supporting, selected_only, scale, x, y, rotation,
             );
         }));
         // The same three verbs for the Adjust panel's knobs, which are

@@ -1221,7 +1221,7 @@ impl Studio {
             if !ids.is_empty(){self.apply_catalogue(ids[fresh_draw()(ids.len())],true);}
             return;
         }
-        if !images && !videos {self.notify("Choose Images or Video Clips first.",true);return;}
+        if !images && !videos && !supporting {self.notify("Choose Images, Video Clips, or Supporting Clips first.",true);return;}
         let selected:HashSet<_>=self.selection.iter().cloned().collect();
         if selected_only && selected.is_empty() {self.notify("Select eligible timeline media first.",true);return;}
         if !self.gpu_bulk_ready() {
@@ -1506,7 +1506,19 @@ impl Studio {
         self.apply(Command::Batch {commands});
     }
 
-    pub fn apply_adjustment_bulk(&mut self, page:i32, images:bool, videos:bool, selected_only:bool,
+    /// Transform targets: Images, Video Clips = B-Roll only, Supporting
+    /// Clips = S#C# / supporting-track videos. Both video selectors on
+    /// restores the old whole-video scope.
+    fn transform_target(&self, clip:&Clip, images:bool, videos:bool, supporting:bool)->bool{
+        if clip.extra.contains_key("canvasOwner") {return false;}
+        match clip.kind{
+            ClipKind::Image=>images,
+            ClipKind::Video=>if self.canvas_is_supporting(clip){supporting}else{videos},
+            _=>false,
+        }
+    }
+
+    pub fn apply_adjustment_bulk(&mut self, page:i32, images:bool, videos:bool, supporting:bool, selected_only:bool,
         scale:f32,x:f32,y:f32,rotation:f32,opacity:f32,flip_h:bool,flip_v:bool) {
         if !images && !videos {self.notify("Choose Images or Video Clips first.",true);return;}
         if !matches!(page,0|1|3) || ![scale,x,y,rotation,opacity].iter().all(|v|v.is_finite())
@@ -1526,7 +1538,7 @@ impl Studio {
         if selected_only && selected.is_empty() {self.notify("Select eligible timeline media first.",true);return;}
         let mut commands=Vec::new();
         for clip in &self.timeline().clips {
-            if !self.bulk_visible_child(clip) || !chosen_media_type(clip,images,videos) || (selected_only && !selected.contains(&clip.id))
+            if !self.bulk_visible_child(clip) || !self.transform_target(clip,images,videos,supporting) || (selected_only && !selected.contains(&clip.id))
                 || self.locked(&clip.track_id) || self.timeline().track(&clip.track_id).is_none_or(|t|!t.visible)
                 || self.project().media_by_id(&clip.media_id).is_none_or(|m|m.placeholder) {continue;}
             if page==3 {
@@ -1544,11 +1556,11 @@ impl Studio {
     }
 
     pub fn apply_bulk_gpu_transform(
-        &mut self, mode: i32, images: bool, videos: bool,
+        &mut self, mode: i32, images: bool, videos: bool, supporting: bool,
         selected_only: bool, scale: f32, x: f32, y: f32, rotation: f32,
     ) {
-        if !images && !videos {
-            self.notify("Choose Images, Video Clips, or both before bulk editing.", true);
+        if !images && !videos && !supporting {
+            self.notify("Choose Images, Video Clips, or Supporting Clips before bulk editing.", true);
             return;
         }
         if !matches!(mode, 0..=5) {
@@ -1581,7 +1593,7 @@ impl Studio {
             .map(|track| track.id.as_str())
             .collect();
         let commands: Vec<_> = timeline.clips.iter()
-            .filter(|clip| self.bulk_visible_child(clip) && chosen_media_type(clip, images, videos)
+            .filter(|clip| self.bulk_visible_child(clip) && self.transform_target(clip, images, videos, supporting)
                 && (!selected_only || selected.contains(&clip.id))
                 && tracks.contains(clip.track_id.as_str())
                 && media.contains(clip.media_id.as_str()))

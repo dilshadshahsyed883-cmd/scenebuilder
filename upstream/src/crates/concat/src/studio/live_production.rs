@@ -3050,6 +3050,7 @@ impl Studio {
                     true,
                     true,
                     true,
+                    true,
                     1.0,
                     0.0,
                     0.0,
