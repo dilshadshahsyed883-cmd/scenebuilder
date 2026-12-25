@@ -325,7 +325,7 @@ class RouteTests(unittest.TestCase):
                 "stats": bt.selection_stats(selected, 90),
                 "failures": [], "candidates": 5}
         page = self.client.get("/clip-extractor")
-        for marker in ("Batch Work", "Link Work", "studio-tabs",
+        for marker in ("Batch Work", "JSON Work", "studio-tabs",
                        "YouTube Batch", "Auto Select", "Add to Queue",
                        "link,keyword", "Pause after batch" if False else "Extraction Queue",
                        'id="ce-total"', 'id="ce-clips"', 'id="ce-audio"'):
