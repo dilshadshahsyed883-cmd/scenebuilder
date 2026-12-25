@@ -3496,6 +3496,9 @@ pub fn overlay_operation_schema() -> Value {
         "startFraction":num(0.0,1.0),"endFraction":num(0.0,1.0)});
     let mut title = common;
     title["kind"] = json!({"const":"text"});
+    // Typography theme part identity, set when a preset is saved from a
+    // selected Main+Supporting pair. Ignored by placement.
+    title["role"] = json!({"enum":["main","supporting"]});
     title["content"] = json!({"type":"string","minLength":1,"maxLength":2048});
     title["fontFamily"] = json!({"type":"string","minLength":1,"maxLength":128});
     title["fontSize"] = num(0.01, 0.5);
@@ -3562,7 +3565,7 @@ pub fn overlay_snapshot(
     group: &str,
     config: &std::path::Path,
 ) -> Result<Value, ApiError> {
-    snapshot_composition(project, group, true, false, config)
+    snapshot_composition(project, group, true, false, config, &[])
 }
 
 pub fn typography_snapshot(
@@ -3571,7 +3574,17 @@ pub fn typography_snapshot(
     grouped: bool,
     config: &std::path::Path,
 ) -> Result<Value, ApiError> {
-    snapshot_composition(project, target, grouped, true, config)
+    snapshot_composition(project, target, grouped, true, config, &[])
+}
+
+/// Snapshot an explicit set of ungrouped title clips (a Main+Supporting
+/// pair) as one typography preset recipe.
+pub fn typography_snapshot_clips(
+    project: &Project,
+    clip_ids: &[String],
+    config: &std::path::Path,
+) -> Result<Value, ApiError> {
+    snapshot_composition(project, "", false, true, config, clip_ids)
 }
 
 fn snapshot_composition(
@@ -3580,6 +3593,7 @@ fn snapshot_composition(
     grouped: bool,
     typography: bool,
     config: &std::path::Path,
+    clip_ids: &[String],
 ) -> Result<Value, ApiError> {
     let t = project.active();
     let group = if grouped { target } else { "" };
@@ -3587,13 +3601,18 @@ fn snapshot_composition(
         .clips
         .iter()
         .filter(|c| {
-            if grouped {
+            if !clip_ids.is_empty() {
+                clip_ids.contains(&c.id) && concat_project::drag_edit::group_of(c).is_none()
+            } else if grouped {
                 concat_project::drag_edit::group_of(c) == Some(group)
             } else {
                 c.id == target && concat_project::drag_edit::group_of(c).is_none()
             }
         })
         .collect::<Vec<_>>();
+    if !clip_ids.is_empty() && members.len() != clip_ids.len() {
+        return Err(invalid("Selected title clips changed; select the pair again"));
+    }
     let minimum = if typography { 1 } else { 2 };
     if !(minimum..=24).contains(&members.len()) {
         return Err(invalid(if typography {

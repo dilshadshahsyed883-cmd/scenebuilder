@@ -974,22 +974,19 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             }
         });
     }
-    app.global::<OverlayControls>().on_apply_template(move |id:SharedString,duration:f32,linked:bool|{
+    app.global::<OverlayControls>().on_apply_template(move |id:SharedString,duration:f32|{
         Shell::with(|shell,app|{
             let controls=app.global::<OverlayControls>();
             if !controls.get_smart_template_mode()||id.as_str().strip_prefix("custom:")!=Some(controls.get_selected_custom().as_str()){return;}
             let model=controls.get_template_fields();
             let rows=(0..model.row_count()).filter_map(|i|model.row_data(i)).collect::<Vec<_>>();
-            shell.studio.borrow_mut().apply_editable_scene_template(id.as_str(),duration,&rows,linked,controls.get_template_revision().as_str());
+            shell.studio.borrow_mut().apply_editable_scene_template(id.as_str(),duration,&rows,controls.get_template_revision().as_str());
             shell.studio.borrow_mut().refresh_art();
             shell.studio.borrow().publish(&app,&shell.models);
         });
     });
-    app.global::<OverlayControls>().on_apply_typography_style(on_window!(|state,id:SharedString,scope:i32,style_mode:i32,motion_mode:i32,linked:bool|{
-        state.apply_typography_palette(id.as_str(),scope,style_mode,motion_mode,linked);
-    }));
-    app.global::<OverlayControls>().on_typography_link_action(on_window!(|state,id:SharedString,mode:i32|{
-        state.typography_link_action(id.as_str(),mode);
+    app.global::<OverlayControls>().on_apply_typography_style(on_window!(|state,id:SharedString,scope:i32,main_track:bool,supporting_track:bool,elements:i32|{
+        state.apply_typography_theme(id.as_str(),scope,main_track,supporting_track,elements);
     }));
     app.global::<OverlayControls>().on_instance_edit(on_window!(|state,group:SharedString,clip:SharedString,field:SharedString,value:SharedString|{
         state.edit_smart_template_instance(group.as_str(),clip.as_str(),field.as_str(),value.as_str());

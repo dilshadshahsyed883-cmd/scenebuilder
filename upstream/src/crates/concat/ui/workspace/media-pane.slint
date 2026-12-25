@@ -2970,7 +2970,7 @@ export component MediaPane inherits Rectangle {
             pages := PaneScroll {
                 x: root.sidebar + 1px;
                 width: Math.max(0px, parent.width - root.sidebar - 1px);
-                height: root.typography-shelf ? Math.max(0px, parent.height - Math.min(parent.height, 4 * Theme.h + 48px)) : parent.height;
+                height: root.typography-shelf ? 0px : parent.height;
 
                 if root.tab == 0 && !root.media-audio-view: HorizontalLayout {
                     padding: 8px;
@@ -3451,7 +3451,7 @@ export component MediaPane inherits Rectangle {
                     }
                 }
 
-                if root.typography-shelf || (root.tab == 4 && !root.audio-shelf && root.effects-section == 4): VerticalLayout {
+                if root.tab == 4 && !root.audio-shelf && root.effects-section == 4: VerticalLayout {
                     padding: 8px; spacing: 8px;
                     if root.typography-shelf: SegmentedControl {
                         options: ["All", "Favorites"];
@@ -3818,6 +3818,40 @@ export component MediaPane inherits Rectangle {
                         color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
                 }
 
+            }
+            // Typography shelf: own scroll area anchored at the top, so
+            // All/Favorites starts immediately under the tab strip with no
+            // dead gap from the shared pages column.
+            if root.typography-shelf: PaneScroll {
+                x: root.sidebar + 1px;
+                y: 0;
+                width: Math.max(0px, parent.width - root.sidebar - 1px);
+                height: Math.max(0px, parent.height - Math.min(parent.height, 4 * Theme.h + 48px));
+                VerticalLayout {
+                    padding: 8px; spacing: 8px;
+                    SegmentedControl {
+                        options: ["All", "Favorites"];
+                        current: root.overlay-section == 5 ? 1 : 0;
+                        changed(index) => { root.overlay-section = index == 1 ? 5 : 4; OverlayControls.refresh(); }
+                    }
+                    SearchField { text <=> OverlayControls.query; placeholder: "Search typography"; edited(value) => { OverlayControls.query = value; OverlayControls.refresh(); } }
+                    OverlayCardGrid {
+                        entries: OverlayControls.entries;
+                        favourites-only: root.overlay-section == 5;
+                        picked(id,name,kind,user-tags) => {
+                            OverlayControls.selected-library-id = id;
+                            OverlayControls.tag-draft = user-tags;
+                            LibraryFocus.page = 14;
+                            LibraryFocus.selected-name = name;
+                            LibraryFocus.selected-id = id;
+                            OverlayControls.preset = id;
+                            OverlayControls.preset-label = name;
+                            if kind == 2 { OverlayControls.choose-custom(id); }
+                            else { OverlayControls.selected-custom = ""; }
+                        }
+                    }
+                    if OverlayControls.entries.length == 0: Text { text: "No typography presets match this view."; color: Theme.fg-muted; wrap: word-wrap; }
+                }
             }
             // Fixed library footer: the card list scrolls above this area.
             if root.typography-shelf: PaneScroll {

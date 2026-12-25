@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { Button, Theme, SegmentedControl } from "../primitives/primitives.slint";
 import { Param, SearchField, Check, ColourField } from "../inspector/controls.slint";
-import { SectionHeader } from "../primitives/panel.slint";
 import { Fmt } from "../util.slint";
 import { CatalogueEntryData } from "../inspector/clip-inspector.slint";
 
@@ -39,13 +38,20 @@ export global OverlayControls {
     in property <string> template-revision;
     callback template-field-edit(int,string);
     callback template-use-media(int);
-    callback apply-template(string,float,bool);
-    in-out property <bool> link-on-insert: false;
-    callback apply-typography-style(string,int,int,int,bool);
-    callback typography-link-action(string,int);
-    in-out property <int> typography-motion-mode: 0;
-    in-out property <int> typography-style-mode: 2;
+    callback apply-template(string,float);
+    // Typography theme manager: scope 0 Insert, 1 Apply to Track, 2 Selected.
+    callback apply-typography-style(string,int,bool,bool,int);
     in-out property <int> typography-scope: 0;
+    in-out property <bool> typography-main-track: true;
+    in-out property <bool> typography-supporting-track: true;
+    in-out property <bool> typography-el-font: true;
+    in-out property <bool> typography-el-size: true;
+    in-out property <bool> typography-el-color: true;
+    in-out property <bool> typography-el-position: true;
+    in-out property <bool> typography-el-motion: true;
+    in-out property <bool> typography-el-outline: true;
+    in-out property <bool> typography-el-shadow: true;
+    in-out property <bool> typography-el-backdrop: true;
     in property <string> instance-group;
     in property <[CatalogueEntryData]> instance-fields;
     callback instance-edit(string,string,string,string);
@@ -58,11 +64,13 @@ export global OverlayControls {
     in property <bool> authored-text: false;
     in property <string> typography-target;
     in property <int> typography-selected-count;
-    in property <int> typography-compatible-count;
-    in property <int> typography-selected-skipped;
-    in property <int> typography-all-skipped;
-    in property <int> typography-linked-count;
-    in property <int> typography-selected-linked-count;
+    in property <int> typography-track-count;
+    in property <string> typography-report;
+    in property <string> typography-preview-main: "MAIN TEXT";
+    in property <string> typography-preview-supporting: "Supporting text";
+    in property <color> typography-preview-main-color: #06F41A;
+    in property <color> typography-preview-supporting-color: #FFFFFF;
+    in property <bool> typography-has-supporting: true;
     callback save-typography(string);
     in property <bool> instance-typography: false;
     in-out property <float> move-x: 0;
@@ -188,116 +196,135 @@ export component TypographyPresetManagement inherits VerticalLayout {
             enabled: OverlayControls.can-save-typography && OverlayControls.custom-name != "" && OverlayControls.custom-name != OverlayControls.selected-custom;
             clicked => { OverlayControls.library-edit("save","",OverlayControls.custom-name); } }
         Button { horizontal-stretch: 1; label: "Update from selection";
-            enabled: OverlayControls.can-save-typography && OverlayControls.selected-custom != "";
+            enabled: OverlayControls.can-save-typography && OverlayControls.selected-custom != "" && OverlayControls.selected-custom != "NFL Locked";
             clicked => { OverlayControls.library-edit("update",OverlayControls.preset,""); } }
     }
     HorizontalLayout {
         spacing: 4px;
         Button { horizontal-stretch: 1; label: "Rename";
-            enabled: OverlayControls.selected-custom != "" && OverlayControls.custom-name != "" && OverlayControls.custom-name != OverlayControls.selected-custom;
+            enabled: OverlayControls.selected-custom != "" && OverlayControls.selected-custom != "NFL Locked" && OverlayControls.custom-name != "" && OverlayControls.custom-name != OverlayControls.selected-custom;
             clicked => { OverlayControls.library-edit("rename",OverlayControls.preset,OverlayControls.custom-name); } }
-        Button { horizontal-stretch: 1; label: "Delete"; enabled: OverlayControls.selected-custom != "";
+        Button { horizontal-stretch: 1; label: "Delete"; enabled: OverlayControls.selected-custom != "" && OverlayControls.selected-custom != "NFL Locked";
             clicked => { OverlayControls.library-edit("delete",OverlayControls.preset,""); } }
     }
 }
 
+// One checklist row: whole row clickable, not just the small box.
+component ThemeCheck inherits Rectangle {
+    in property <string> label;
+    in-out property <bool> checked;
+    height: 22px;
+    HorizontalLayout {
+        spacing: 6px;
+        VerticalLayout { alignment: center; Check { checked: root.checked; toggled(on) => { root.checked = on; OverlayControls.refresh(); } } }
+        Text { text: root.label; color: Theme.fg; vertical-alignment: center; }
+    }
+    TouchArea { clicked => { root.checked = !root.checked; OverlayControls.refresh(); } }
+}
+
 export component TypographyInspector inherits VerticalLayout {
-    spacing: 6px;
+    spacing: 8px;
+    Text { text: OverlayControls.preset-label; color: Theme.fg; font-size: Theme.fs-lg; font-weight: Theme.weight-title; wrap: word-wrap; }
+    // Preview strip: Main large, Supporting small, in the preset's colors.
+    Rectangle {
+        height: OverlayControls.typography-has-supporting ? 74px : 52px;
+        border-radius: Theme.r-sm;
+        background: #14181d;
+        border-width: 1px;
+        border-color: Theme.line;
+        VerticalLayout {
+            alignment: center;
+            padding: 8px;
+            spacing: 2px;
+            Text { text: OverlayControls.typography-preview-main; color: OverlayControls.typography-preview-main-color;
+                font-size: 26px; font-weight: 800; horizontal-alignment: center; overflow: elide; }
+            if OverlayControls.typography-has-supporting: Text { text: OverlayControls.typography-preview-supporting;
+                color: OverlayControls.typography-preview-supporting-color;
+                font-size: 14px; font-weight: 700; horizontal-alignment: center; overflow: elide; }
+        }
+    }
     SegmentedControl {
-        options: ["Insert", "Selected", "All compatible"];
+        options: ["Insert", "Apply to Track", "Selected"];
         current: OverlayControls.typography-scope;
         changed(index) => { OverlayControls.typography-scope = index; OverlayControls.refresh(); }
     }
-    if OverlayControls.typography-scope == 0: Param {
-        label: "Duration"; value <=> OverlayControls.typography-duration;
-        minimum: 0.034; maximum: 14400; step: 0.1; default-value: 5; unit: "s";
-    }
     if OverlayControls.typography-scope == 0: VerticalLayout {
-    layers := SectionHeader { title: "Content"; collapsible: true; }
-    if layers.open: VerticalLayout {
-        spacing: 5px;
+        spacing: 6px;
+        Param { label: "Duration"; value <=> OverlayControls.typography-duration;
+            minimum: 0.034; maximum: 14400; step: 0.1; default-value: 2.5; unit: "s"; }
         if OverlayControls.selected-custom == "": Text {
-            text: "Choose a typography preset to edit its layers.";
-            color: Theme.fg-muted; wrap: word-wrap;
+            text: "Choose a preset on the left."; color: Theme.fg-muted; wrap: word-wrap;
         }
-        if OverlayControls.typography-scope == 0 && OverlayControls.selected-custom != "": VerticalLayout {
-            spacing: 5px;
-            for parameter[index] in OverlayControls.template-fields: VerticalLayout {
-                spacing: 4px;
-                if index == 0 || parameter.group != OverlayControls.template-fields[Math.max(0,index - 1)].group: Text {
-                    text: "Layer \{parameter.group + 1}";
-                    color: Theme.fg; font-weight: Theme.weight-title;
-                }
-                if parameter.category == "content": VerticalLayout {
-                    Text { text: "Text"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
-                    TypographyTextField {
-                        text: parameter.description; placeholder: "Text"; multiline: true;
-                        edited(value) => { OverlayControls.template-field-edit(index,value); }
-                    }
-                }
-                if parameter.category == "color" || parameter.category == "background" || parameter.category == "strokeColor" || parameter.category == "fill" || parameter.category == "stroke": ColourField {
-                    label: parameter.category == "color" ? "Text color" : parameter.category == "background" ? "Background" : parameter.category == "strokeColor" || parameter.category == "stroke" ? "Stroke" : "Fill";
-                    value: Fmt.color-of(parameter.description, #00000000);
-                    alpha: true;
-                    changed(colour) => { OverlayControls.template-field-edit(index,Fmt.hex-of(colour,true)); }
-                }
-                if parameter.category == "mediaId": VerticalLayout {
-                    Text { text: parameter.description == "" ? "Saved media" : parameter.description; color: Theme.fg-muted; wrap: word-wrap; }
-                    HorizontalLayout {
-                        spacing: 4px;
-                        Button { horizontal-stretch: 1; label: "Replace"; clicked => { OverlayControls.template-use-media(index); } }
-                        Button { horizontal-stretch: 1; label: "Restore"; enabled: parameter.description != ""; clicked => { OverlayControls.template-field-edit(index,""); } }
-                    }
+        for parameter[index] in OverlayControls.template-fields: VerticalLayout {
+            spacing: 3px;
+            if parameter.category == "content": VerticalLayout {
+                spacing: 3px;
+                Text { text: index == 0 ? "Main text" : "Supporting text"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
+                TypographyTextField {
+                    text: parameter.description; placeholder: "Text";
+                    edited(value) => { OverlayControls.template-field-edit(index,value); }
                 }
             }
         }
     }
-    }
     if OverlayControls.typography-scope != 0: VerticalLayout {
         spacing: 6px;
-        Text { text: OverlayControls.typography-scope == 1 ? "\{OverlayControls.typography-selected-count} selected compatible titles/compositions" : "\{OverlayControls.typography-compatible-count} compatible titles/compositions"; color: Theme.fg; wrap: word-wrap; }
-        Text { text: "Wording, media and timing stay unchanged."; color: Theme.fg-muted; wrap: word-wrap; }
-        Text { text: "Skipped (protected or incompatible): " + (OverlayControls.typography-scope == 1 ? "\{OverlayControls.typography-selected-skipped}" : "\{OverlayControls.typography-all-skipped}"); color: Theme.fg-muted; wrap: word-wrap; }
-        Text { text: "Appearance"; color: Theme.fg; }
-        SegmentedControl { options: ["Colors", "Font", "Full style"]; current: OverlayControls.typography-style-mode; changed(index) => { OverlayControls.typography-style-mode = index; } }
-        Text { text: "Position and animation"; color: Theme.fg; }
-        SegmentedControl { options: ["Keep existing", "Copy position", "Copy animation"]; current: OverlayControls.typography-motion-mode; changed(index) => { OverlayControls.typography-motion-mode = index; OverlayControls.refresh(); } }
-        if OverlayControls.typography-motion-mode != 0: Text { text: "Copies position, scale, rotation and opacity. Copy animation also copies keys. Titles with existing animation are protected."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
-    }
-    HorizontalLayout {
-        spacing: 8px;
-        Check { checked: OverlayControls.link-on-insert; toggled(on) => { OverlayControls.link-on-insert = on; } }
-        Text { text: "Link to preset for future updates"; color: Theme.fg; wrap: word-wrap; vertical-alignment: center; }
-    }
-    if OverlayControls.typography-linked-count > 0 || OverlayControls.typography-selected-linked-count > 0: VerticalLayout {
-        links := SectionHeader { title: "Linked titles"; collapsible: true; open: false; }
-        if links.open: VerticalLayout {
-            spacing: 5px;
-            Button { label: "Update linked titles (\{OverlayControls.typography-linked-count})"; enabled: OverlayControls.typography-linked-count > 0; clicked => { OverlayControls.typography-link-action(OverlayControls.preset,1); } }
-            Button { label: "Unlink selected (\{OverlayControls.typography-selected-linked-count})"; enabled: OverlayControls.typography-selected-linked-count > 0; clicked => { OverlayControls.typography-link-action(OverlayControls.preset,2); } }
-            Text { text: "Updates appearance only. Individual manual changes are preserved."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
+        Text { text: "Tracks"; color: Theme.fg; font-weight: Theme.weight-title; }
+        HorizontalLayout {
+            spacing: 8px;
+            ThemeCheck { horizontal-stretch: 1; label: "Main Text"; checked <=> OverlayControls.typography-main-track; }
+            ThemeCheck { horizontal-stretch: 1; label: "Supporting Text"; checked <=> OverlayControls.typography-supporting-track; }
         }
-    }
-    if OverlayControls.group-id != "": VerticalLayout {
-        advanced := SectionHeader { title: "Advanced Settings"; collapsible: true; open: false; }
-        if advanced.open: VerticalLayout { spacing: 5px; OverlayGroupInspector { } }
+        Text { text: "Elements"; color: Theme.fg; font-weight: Theme.weight-title; }
+        HorizontalLayout { spacing: 8px;
+            ThemeCheck { horizontal-stretch: 1; label: "Font"; checked <=> OverlayControls.typography-el-font; }
+            ThemeCheck { horizontal-stretch: 1; label: "Size"; checked <=> OverlayControls.typography-el-size; } }
+        HorizontalLayout { spacing: 8px;
+            ThemeCheck { horizontal-stretch: 1; label: "Color"; checked <=> OverlayControls.typography-el-color; }
+            ThemeCheck { horizontal-stretch: 1; label: "Position"; checked <=> OverlayControls.typography-el-position; } }
+        HorizontalLayout { spacing: 8px;
+            ThemeCheck { horizontal-stretch: 1; label: "Motion"; checked <=> OverlayControls.typography-el-motion; }
+            ThemeCheck { horizontal-stretch: 1; label: "Outline"; checked <=> OverlayControls.typography-el-outline; } }
+        HorizontalLayout { spacing: 8px;
+            ThemeCheck { horizontal-stretch: 1; label: "Shadow"; checked <=> OverlayControls.typography-el-shadow; }
+            ThemeCheck { horizontal-stretch: 1; label: "Backdrop"; checked <=> OverlayControls.typography-el-backdrop; } }
+        Text { text: OverlayControls.typography-report; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
     }
 }
 
 export component TypographyApplyBar inherits VerticalLayout {
     padding: 8px;
     spacing: 6px;
+    property <int> apply-count: OverlayControls.typography-scope == 1
+        ? OverlayControls.typography-track-count : OverlayControls.typography-selected-count;
     Rectangle { height: 1px; background: Theme.line; }
     Button {
-        label: OverlayControls.typography-scope == 0 ? "Insert Title" : OverlayControls.typography-scope == 1 ? "Apply to \{OverlayControls.typography-selected-count} Selected" : "Apply to \{OverlayControls.typography-compatible-count} Compatible";
-        enabled: OverlayControls.selected-custom != "" && (OverlayControls.typography-scope == 0 || (OverlayControls.typography-scope == 1 ? OverlayControls.typography-selected-count > 0 : OverlayControls.typography-compatible-count > 0));
+        label: OverlayControls.typography-scope == 0 ? "Insert Title"
+            : "Apply to \{root.apply-count} clips";
+        enabled: OverlayControls.selected-custom != ""
+            && (OverlayControls.typography-scope == 0 || root.apply-count > 0);
         clicked => {
             if OverlayControls.typography-scope == 0 {
-                OverlayControls.apply-template(OverlayControls.preset,OverlayControls.typography-duration,OverlayControls.link-on-insert);
+                OverlayControls.apply-template(OverlayControls.preset,OverlayControls.typography-duration);
             } else {
-                OverlayControls.apply-typography-style(OverlayControls.preset,OverlayControls.typography-scope,OverlayControls.typography-style-mode,OverlayControls.typography-motion-mode,OverlayControls.link-on-insert);
+                OverlayControls.apply-typography-style(OverlayControls.preset,OverlayControls.typography-scope,
+                    OverlayControls.typography-main-track,OverlayControls.typography-supporting-track,
+                    (OverlayControls.typography-el-font ? 1 : 0)
+                    + (OverlayControls.typography-el-size ? 2 : 0)
+                    + (OverlayControls.typography-el-color ? 4 : 0)
+                    + (OverlayControls.typography-el-position ? 8 : 0)
+                    + (OverlayControls.typography-el-motion ? 16 : 0)
+                    + (OverlayControls.typography-el-outline ? 32 : 0)
+                    + (OverlayControls.typography-el-shadow ? 64 : 0)
+                    + (OverlayControls.typography-el-backdrop ? 128 : 0));
             }
         }
+    }
+    if OverlayControls.typography-scope != 0 && root.apply-count == 0: Text {
+        text: OverlayControls.selected-custom == "" ? "Choose a preset on the left."
+            : OverlayControls.typography-scope == 2 ? "Select Main/Supporting clips first."
+            : "No Main/Supporting Text clips to apply to.";
+        color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
     }
 }
 

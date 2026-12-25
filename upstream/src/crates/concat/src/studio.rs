@@ -5223,8 +5223,7 @@ impl Studio {
     // group = native layer index, category = override field and description = draft value.
     pub(crate) fn smart_template_draft(&self,id:&str)->Result<(f32,String,Vec<CatalogueEntryData>),String>{
         let name=id.strip_prefix("custom:").ok_or("Choose a saved template")?;
-        let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
-        let recipe=lib.templates.get(name).ok_or("Template no longer exists")?;
+        let recipe=self.typography_recipe(name).ok_or("Template no longer exists")?;
         let layers=recipe["layers"].as_array().ok_or("Template has no layers")?;
         let mut rows=Vec::new();
         for (index,layer) in layers.iter().enumerate(){
@@ -5246,7 +5245,7 @@ impl Studio {
             }
         }
         let duration=recipe["duration"].as_f64().filter(|d|d.is_finite()&&*d>=0.034&&*d<=14400.0).ok_or("Invalid saved template duration")?;
-        Ok((duration as f32,concat_mcp::production::revision(recipe),rows))
+        Ok((duration as f32,concat_mcp::production::revision(&recipe),rows))
     }
 
     fn selected_template_instance(&self)->Option<(String,Vec<CatalogueEntryData>)>{
@@ -5299,289 +5298,157 @@ impl Studio {
             &&!concat_project::caption_preview::caption_hidden(c)
             &&c.text.as_ref().is_some_and(|t|!t.karaoke&&t.karaoke_words.is_empty())
     }
-    fn typography_members(&self,target:&str)->Vec<&Clip>{
-        let mut members=self.timeline().clips.iter().filter(|c|
-            concat_project::drag_edit::group_of(c)==Some(target)
-            ||(c.id==target&&concat_project::drag_edit::group_of(c).is_none()&&Self::typography_title(c)))
-            .map(|c|c.as_ref()).collect::<Vec<_>>();
-        members.sort_by(|a,b|{
-            let track=|c:&Clip|self.timeline().tracks.iter().position(|t|t.id==c.track_id).unwrap_or(usize::MAX);
-            track(a).cmp(&track(b)).then_with(||a.start.total_cmp(&b.start)).then_with(||a.id.cmp(&b.id))
-        });
-        members
+    // Typography theme manager (Phase 1): a preset is a Main part plus an
+    // optional Supporting part. Role comes from the track name ("Main Text"
+    // / "Supporting Text"); preset layers carry an explicit "role" when saved
+    // from a selected pair, otherwise the largest text layer is Main and the
+    // next is Supporting. Apply never touches wording or timing.
+    pub(crate) const NFL_LOCKED_NAME:&'static str="NFL Locked";
+    fn nfl_locked_recipe()->serde_json::Value{
+        let fade=serde_json::json!([
+            {"property":"opacity","at":0.0,"value":0.0},
+            {"property":"opacity","at":0.12,"value":1.0},
+            {"property":"opacity","at":0.88,"value":1.0},
+            {"property":"opacity","at":1.0,"value":0.0}]);
+        serde_json::json!({"action":"overlay_add","duration":2.5,"typographyOnly":true,"layers":[
+            {"kind":"text","role":"main","content":"MAIN TEXT","fontFamily":"Anton","fontSize":100.0/1080.0,
+             "fontWeight":800,"italic":false,"align":"center","color":"#06F41A","background":"",
+             "strokeColor":"#000000","strokeWidth":0.0,"shadow":true,"offsetX":-0.24,"offsetY":-0.06,
+             "scale":1.0,"rotation":0.0,"opacity":1.0,"keys":fade},
+            {"kind":"text","role":"supporting","content":"Supporting text","fontFamily":"Anton","fontSize":60.0/1080.0,
+             "fontWeight":800,"italic":false,"align":"center","color":"#FFFFFF","background":"",
+             "strokeColor":"#000000","strokeWidth":0.0,"shadow":true,"offsetX":-0.24,"offsetY":0.09,
+             "scale":1.0,"rotation":0.0,"opacity":1.0,"keys":fade}]})
     }
-    // Match layer roles without relying on the current timeline track order.
-    // Persisted links win; for independent compositions accept only a unique
-    // role match, rather than silently assigning style to ambiguous layers.
-    fn typography_layer_slots(members:&[&Clip],layers:&[serde_json::Value],master:Option<&str>,stable_slots:&[usize])->Option<Vec<usize>>{
-        if members.len()!=layers.len(){return None;}
-        let mut candidates=Vec::with_capacity(members.len());
-        for c in members{
-            let mut slots=layers.iter().enumerate().filter(|(_,layer)|match c.kind{
-                model::ClipKind::Text=>layer["kind"]=="text"&&Self::typography_title(c),
-                model::ClipKind::Shape=>layer["kind"]=="shape"&&c.shape.as_ref().is_some_and(|v|layer["shape"].as_str()==Some(v.kind.id())),
-                model::ClipKind::Image=>layer["kind"]=="image",
-                model::ClipKind::Video=>layer["kind"]=="video",
-                model::ClipKind::Layer=>layer["kind"]=="blur",
-                _=>false,
-            }).map(|(i,_)|i).collect::<Vec<_>>();
-            if let Some(link)=c.extra.get("concatTypographyLink").filter(|v|master.is_some()&&v["id"].as_str()==master){
-                let slot=usize::try_from(link["slot"].as_u64()?).ok()?;
-                slots.retain(|i|stable_slots.get(*i)==Some(&slot));
-            }else if slots.len()>1{
-                let spatial=slots.iter().copied().filter(|i|{
-                    let l=&layers[*i];
-                    [("offsetX",c.offset_x as f64,0.0),("offsetY",c.offset_y as f64,0.0),
-                     ("scale",c.scale as f64,1.0),("rotation",c.rotation as f64,0.0)].into_iter()
-                        .all(|(key,value,default)|(l[key].as_f64().unwrap_or(default)-value).abs()<1e-5)
-                }).collect::<Vec<_>>();
-                if !spatial.is_empty(){slots=spatial;}
-                if slots.len()>1{
-                    let named=slots.iter().copied().filter(|i|match c.kind{
-                        model::ClipKind::Text=>c.text.as_ref().is_some_and(|v|layers[*i]["content"].as_str()==Some(v.content.as_str())),
-                        model::ClipKind::Shape=>layers[*i]["name"].as_str()==Some(c.name.as_str()),
-                        _=>false,
-                    }).collect::<Vec<_>>();
-                    if !named.is_empty(){slots=named;}
-                }
+    fn typography_recipe(&self,name:&str)->Option<serde_json::Value>{
+        self.prefs.overlay_presets.get(name).cloned()
+            .or_else(||(name==Self::NFL_LOCKED_NAME).then(Self::nfl_locked_recipe))
+    }
+    fn typography_role(track_name:&str)->Option<usize>{
+        let name=track_name.to_ascii_lowercase();
+        if name.contains("supporting"){Some(1)}else if name.contains("main"){Some(0)}else{None}
+    }
+    fn typography_theme_parts(recipe:&serde_json::Value)->[Option<serde_json::Value>;2]{
+        let mut text:Vec<&serde_json::Value>=recipe["layers"].as_array().into_iter().flatten()
+            .filter(|layer|layer["kind"]=="text").collect();
+        let mut parts:[Option<serde_json::Value>;2]=[None,None];
+        for layer in &text{
+            match layer["role"].as_str(){
+                Some("main") if parts[0].is_none()=>parts[0]=Some((*layer).clone()),
+                Some("supporting") if parts[1].is_none()=>parts[1]=Some((*layer).clone()),
+                _=>{}
             }
-            candidates.push(slots);
         }
-        let mut assigned=vec![None;members.len()];
-        let mut used=std::collections::BTreeSet::new();
-        loop{
-            let mut progress=false;
-            for (i,slots) in candidates.iter_mut().enumerate(){
-                if assigned[i].is_some(){continue;}
-                slots.retain(|slot|!used.contains(slot));
-                match slots.as_slice(){
-                    []=>return None,
-                    [slot]=>{assigned[i]=Some(*slot);used.insert(*slot);progress=true;},
-                    _=>{}
-                }
-            }
-            if !progress{break;}
+        text.sort_by(|a,b|b["fontSize"].as_f64().unwrap_or(0.0).total_cmp(&a["fontSize"].as_f64().unwrap_or(0.0)));
+        for layer in text{
+            if parts[0].is_none()&&parts[1].as_ref()!=Some(layer){parts[0]=Some(layer.clone());}
+            else if parts[1].is_none()&&parts[0].as_ref()!=Some(layer){parts[1]=Some(layer.clone());}
         }
-        assigned.into_iter().collect()
+        parts
     }
-    // Applying and linking may target many independent titles. Saving a new
-    // preset intentionally keeps its separate single-composition selection rule.
-    fn typography_target_groups(&self,scope:i32)->Vec<String>{
-        let clips=self.timeline().clips.iter().filter(|c|scope==2||self.selection.contains(&c.id));
-        clips.filter_map(|c|concat_project::drag_edit::group_of(c).map(str::to_owned)
-            .or_else(||Self::typography_title(c).then(||c.id.clone())))
-            .collect::<std::collections::BTreeSet<_>>().into_iter()
-            .filter(|id|self.typography_members(id).iter().any(|c|Self::typography_title(c))).collect()
-    }
-
-    // One resolver is used both for the displayed counts and the transaction.
-    // The counts describe title/composition targets, not the number of layers.
-    fn typography_matching_targets(&self,recipe:&serde_json::Value,scope:i32,motion_mode:i32)->Result<(Vec<String>,usize,usize),String>{
-        if self.session.is_none()||self.compound_edit_scope.is_some(){return Ok((Vec::new(),0,0));}
-        let layers=recipe["layers"].as_array().ok_or("Saved template has no layers")?;
-        let master=recipe["templateLinkId"].as_str();
-        let slots=concat_api::native_production::template_layer_slots(recipe,layers.len()).map_err(|e|e.message)?;
-        let mut matches=Vec::new();let mut protected=0;let mut incompatible=0;
-        for group in self.typography_target_groups(scope){
-            let members=self.typography_members(&group);
-            if members.iter().any(|c|self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)
-                ||c.extra.contains_key("canvasOwner")||c.extra.contains_key("gpuCaptionSource")||c.extra.contains_key("captionWords")
-                ||motion_mode!=0&&matches!(c.kind,model::ClipKind::Text|model::ClipKind::Shape)&&(!c.keys.is_empty()||c.extra.keys().any(|key|{
-                    let key=key.to_ascii_lowercase();key.contains("keyframe")||key.contains("motion")||key.contains("animation")
-                }))){protected+=1;continue;}
-            if members.iter().any(|c|!Self::typography_title(c)&&c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true))
-                ||Self::typography_layer_slots(&members,layers,master,&slots).is_none(){incompatible+=1;continue;}
-            matches.push(group);
+    // One resolver for the displayed count and the apply transaction.
+    // Returns (clip id, role) targets, skipped count and a one-line reason.
+    fn typography_theme_targets(&self,recipe:&serde_json::Value,scope:i32,main_on:bool,supporting_on:bool)
+        ->(Vec<(String,usize)>,usize,String){
+        let parts=Self::typography_theme_parts(recipe);
+        let enabled=[main_on,supporting_on];
+        let mut targets=Vec::new();
+        let (mut no_part,mut protected,mut unknown,mut grouped)=(0,0,0,0);
+        if self.session.is_none()||self.compound_edit_scope.is_some(){
+            return (targets,0,"Open a project on the main timeline".into());
         }
-        Ok((matches,protected,incompatible))
+        for c in &self.timeline().clips{
+            if !Self::typography_title(c){continue;}
+            if scope==2&&!self.selection.contains(&c.id){continue;}
+            let Some(track)=self.timeline().track(&c.track_id) else{continue;};
+            let Some(role)=Self::typography_role(&track.name) else{
+                if scope==2{unknown+=1;} continue;
+            };
+            if !enabled[role]{continue;}
+            if parts[role].is_none(){no_part+=1;continue;}
+            if self.locked(&c.track_id)||!track.visible{protected+=1;continue;}
+            if concat_project::drag_edit::group_of(c).is_some(){grouped+=1;continue;}
+            targets.push((c.id.clone(),role));
+        }
+        let skipped=no_part+protected+unknown+grouped;
+        let mut reasons=Vec::new();
+        if no_part>0{reasons.push(format!("{no_part} no preset part"));}
+        if protected>0{reasons.push(format!("{protected} locked/hidden"));}
+        if unknown>0{reasons.push(format!("{unknown} not on Main/Supporting track"));}
+        if grouped>0{reasons.push(format!("{grouped} grouped"));}
+        (targets,skipped,reasons.join(" · "))
     }
-
-    // Keep Apply and linked synchronization on the same field definitions.
-    fn typography_style_patch(layer:&serde_json::Value,current:&serde_json::Value,mode:i32)->serde_json::Map<String,serde_json::Value>{
+    // Element bits: font 1, size 2, color 4, position 8, motion 16,
+    // outline 32, shadow 64, backdrop 128. Position/motion travel outside
+    // the style patch; this builds only the text-style fields.
+    fn typography_element_patch(layer:&serde_json::Value,current:&serde_json::Value,elements:i32)
+        ->serde_json::Map<String,serde_json::Value>{
         let mut patch=serde_json::Map::new();
-        if mode!=1{
-            for key in ["color","strokeColor","background"]{if let Some(value)=layer.get(key){patch.insert(key.into(),value.clone());}}
-        }
-        if mode!=0{
-            for key in ["fontFamily","fontSize","fontWeight","italic"]{if let Some(value)=layer.get(key){patch.insert(key.into(),value.clone());}}
-        }
-        if mode==2{
-            for key in ["align","strokeWidth","shadow","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","wordSpacing","maxLines","maxWidth","maxHeight","decoration","backdrop"]{
-                if let Some(value)=layer.get(key){patch.insert(key.into(),value.clone());}
-                else if matches!(key,"decoration"|"backdrop"){patch.insert(key.into(),serde_json::Value::Null);}
-            }
-            if let Some(value)=layer.get("textOpacity"){patch.insert("opacity".into(),value.clone());}
-        }else if mode==0{
-            // Color-only application keeps each title's underline/backdrop
-            // geometry; it never inserts or removes either effect.
-            for key in ["decoration","backdrop"]{
-                if let (Some(color),Some(mut accent))=(layer.get(key).and_then(|v|v.get("color")),current.get(key).and_then(|v|v.as_object()).cloned()){
-                    accent.insert("color".into(),color.clone());patch.insert(key.into(),serde_json::Value::Object(accent));
-                }
-            }
+        let mut take=|patch:&mut serde_json::Map<String,serde_json::Value>,keys:&[&str]|{
+            for key in keys{if let Some(value)=layer.get(key){patch.insert((*key).into(),value.clone());}}
+        };
+        if elements&1!=0{take(&mut patch,&["fontFamily","fontWeight","italic","align"]);}
+        if elements&2!=0{take(&mut patch,&["fontSize"]);}
+        if elements&4!=0{take(&mut patch,&["color"]);}
+        if elements&32!=0{take(&mut patch,&["strokeColor","strokeWidth"]);}
+        if elements&64!=0{take(&mut patch,&["shadow"]);}
+        if elements&128!=0{
+            take(&mut patch,&["background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY"]);
+            patch.insert("backdrop".into(),layer.get("backdrop").cloned().unwrap_or(serde_json::Value::Null));
         }
         patch.retain(|key,value|current[key.as_str()]!=*value);
         patch
     }
-
-    // Reuse the native compound parameter transaction; never copy text or media
-    // into an existing scene.
-    pub(crate) fn apply_typography_palette(&mut self,id:&str,scope:i32,style_mode:i32,motion_mode:i32,linked:bool){
+    pub(crate) fn apply_typography_theme(&mut self,id:&str,scope:i32,main_on:bool,supporting_on:bool,elements:i32){
         self.flush_commit();
-        let plan=(||->Result<(Vec<serde_json::Value>,usize,usize,usize,usize),String>{
-            if self.session.is_none()||self.compound_edit_scope.is_some()||!matches!(scope,1|2)||!matches!(style_mode,0|1|2)||!matches!(motion_mode,0|1|2){return Err("Choose a typography scope and style on the main timeline".into());}
-            let name=id.strip_prefix("custom:").ok_or("Choose a saved typography template")?;
-            let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
-            let recipe=lib.templates.get(name).ok_or("Saved template missing")?;
-            let layers=recipe["layers"].as_array().ok_or("Saved template has no layers")?;
-            let master=recipe["templateLinkId"].as_str();
-            let stable_slots=concat_api::native_production::template_layer_slots(recipe,layers.len()).map_err(|e|e.message)?;
-            if !layers.iter().any(|v|v["kind"]=="text"){return Err("Template has no typography layer".into());}
-            if linked&&master.is_none(){return Err("Saved preset has no link identity".into());}
-            let (groups,protected,incompatible)=self.typography_matching_targets(recipe,scope,motion_mode)?;
-            let mut ops=Vec::new();let mut updated=0;let mut unchanged=0;
-            for group in groups{
-                let before=ops.len();
-                let members=self.typography_members(&group);
-                let slots=Self::typography_layer_slots(&members,layers,master,&stable_slots).ok_or("Template layout changed")?;
-                let mut params=Vec::new();
-                for (c,slot) in members.iter().zip(&slots){
-                    let layer=&layers[*slot];
-                    if c.kind==model::ClipKind::Text{
-                        let current=serde_json::to_value(c.text.as_ref().ok_or("Missing title style")?).map_err(|e|e.to_string())?;
-                        let patch=Self::typography_style_patch(layer,&current,style_mode);
-                        if !patch.is_empty(){
-                            params.push(serde_json::json!({"clipId":c.id,"field":"textStyle","value":serde_json::Value::Object(patch).to_string()}));
-                        }
-                    }else if c.kind==model::ClipKind::Shape&&style_mode!=1{
-                        for key in ["fill","stroke"]{
-                            let shape=c.shape.as_ref().ok_or("Missing shape style")?;
-                            let current=if key=="fill"{shape.fill.as_str()}else{shape.stroke.as_str()};
-                            if let Some(value)=layer[key].as_str().filter(|v|*v!=current){
-                                params.push(serde_json::json!({"clipId":c.id,"field":key,"value":value}));
-                            }
-                        }
+        let plan=(||->Result<(Vec<serde_json::Value>,usize,usize,String),String>{
+            if !matches!(scope,1|2)||elements==0{return Err("Choose Apply to Track or Selected, with at least one element on".into());}
+            if !main_on&&!supporting_on{return Err("Turn on Main Text or Supporting Text".into());}
+            let name=id.strip_prefix("custom:").ok_or("Choose a typography preset")?;
+            let recipe=self.typography_recipe(name).ok_or("Preset no longer exists")?;
+            let parts=Self::typography_theme_parts(&recipe);
+            if parts.iter().all(Option::is_none){return Err("Preset has no Main or Supporting part".into());}
+            let (targets,skipped,reason)=self.typography_theme_targets(&recipe,scope,main_on,supporting_on);
+            let mut ops=Vec::new();let mut applied=0;
+            for role in 0..2{
+                let ids:Vec<&String>=targets.iter().filter(|(_,r)|*r==role).map(|(id,_)|id).collect();
+                if ids.is_empty(){continue;}
+                let layer=parts[role].as_ref().expect("target implies part");
+                // Style patch is per preset part; wording stays each clip's own
+                // because title_style merges over the current style and the
+                // patch never carries content.
+                let current=serde_json::json!({});
+                let patch=Self::typography_element_patch(layer,&current,elements);
+                let mut op=serde_json::json!({"action":"text_edit","clipIds":ids});
+                if !patch.is_empty(){op["style"]=serde_json::Value::Object(patch);}
+                if elements&8!=0{
+                    let mut transform=serde_json::Map::new();
+                    for key in ["offsetX","offsetY"]{
+                        if let Some(value)=layer.get(key){transform.insert(key.into(),value.clone());}
+                    }
+                    if !transform.is_empty(){op["transform"]=serde_json::Value::Object(transform);}
+                }
+                if elements&16!=0{
+                    op["replaceMotion"]=serde_json::json!(true);
+                    if let Some(keys)=layer.get("keys").filter(|k|k.as_array().is_some_and(|a|!a.is_empty())){
+                        op["keys"]=keys.clone();
                     }
                 }
-                if motion_mode!=0{
-                    for (c,slot) in members.iter().zip(&slots){
-                        let layer=&layers[*slot];
-                        if !matches!(c.kind,model::ClipKind::Text|model::ClipKind::Shape){continue;}
-                        let mut motion=serde_json::Map::new();
-                        for key in ["scale","offsetX","offsetY","rotation","opacity"]{
-                            if let Some(value)=layer.get(key){motion.insert(key.to_owned(),value.clone());}
-                        }
-                        if motion_mode==2{motion.insert("keys".into(),layer.get("keys").cloned().unwrap_or_else(||serde_json::json!([])));}
-                        let current=serde_json::json!({"scale":c.scale,"offsetX":c.offset_x,"offsetY":c.offset_y,"rotation":c.rotation,"opacity":c.opacity,"keys":c.keys});
-                        if motion.iter().all(|(key,value)|current[key.as_str()]==*value){continue;}
-                        if !motion.is_empty(){
-                            params.push(serde_json::json!({"clipId":c.id,"field":"motionStyle","value":serde_json::Value::Object(motion).to_string()}));
-                        }
-                    }
-                }
-                if !params.is_empty(){ops.push(serde_json::json!({"action":"overlay_group","groupId":group,"mode":"parameters","parameters":params}));}
-                if linked{
-                    let params=members.iter().zip(&slots).filter(|(c,_)|matches!(c.kind,model::ClipKind::Text|model::ClipKind::Shape))
-                        .filter_map(|(c,slot)|{
-                            let stable_slot=stable_slots[*slot];
-                            if c.extra.get("concatTypographyLink").is_some_and(|v|v["id"].as_str()==master&&v["slot"].as_u64()==Some(stable_slot as u64)){return None;}
-                            Some(serde_json::json!({"clipId":c.id,"field":"typographyLink","value":serde_json::json!({"id":master,"slot":stable_slot}).to_string()}))
-                        }).collect::<Vec<_>>();
-                    // Separate scoped operations, same atomic undo transaction.
-                    // Link after styling so its baseline reflects the result.
-                    if !params.is_empty(){ops.push(serde_json::json!({"action":"overlay_group","groupId":group,"mode":"parameters","parameters":params}));}
-                }
-                if ops.len()>before{updated+=1;}else{unchanged+=1;}
+                if op.get("style").is_none()&&op.get("transform").is_none()&&elements&16==0{continue;}
+                applied+=ids.len();ops.push(op);
             }
-            Ok((ops,updated,unchanged,protected,incompatible))
+            Ok((ops,applied,skipped,reason))
         })();
         match plan{
-            Ok((ops,updated,unchanged,protected,incompatible))=>{
+            Ok((ops,applied,skipped,reason))=>{
                 if !ops.is_empty(){
                     if let Err(e)=self.live_production(serde_json::json!({"action":"batch_edit","operations":ops,"requireAll":true})){
                         self.notify(&e.message,true);return;
                     }
                 }
-                self.notify(&format!("Typography: updated {updated} · unchanged {unchanged} · protected {protected} · incompatible {incompatible}"),false);
+                let suffix=if reason.is_empty(){String::new()}else{format!(" ({reason})")};
+                self.notify(&format!("Applied {applied} · Skipped {skipped}{suffix}"),false);
             },
-            Err(e)=>self.notify(&e,true),
-        }
-    }
-
-    /// Explicit persistent links. Synchronization uses the native three-way
-    /// style merge, not an inferred name match or a destructive replacement.
-    pub(crate) fn typography_link_action(&mut self,id:&str,mode:i32){
-        self.flush_commit();
-        let result=(||->Result<Vec<serde_json::Value>,String>{
-            if self.session.is_none()||self.compound_edit_scope.is_some()||!matches!(mode,0|1|2){return Err("Choose a link action on the main timeline".into());}
-            let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
-            let recipe=if mode==2{None}else{
-                Some(lib.templates.get(id.strip_prefix("custom:").ok_or("Choose a master template")?).ok_or("Master template missing")?)
-            };
-            let master=recipe.and_then(|v|v["templateLinkId"].as_str());
-            let layers=recipe.and_then(|v|v["layers"].as_array());
-            if mode!=2&&(master.is_none()||layers.is_none()){return Err("Invalid master template".into());}
-            let stable_slots=if let Some(recipe)=recipe{concat_api::native_production::template_layer_slots(recipe,layers.ok_or("Master layers missing")?.len()).map_err(|e|e.message)?}else{Vec::new()};
-            let groups=if mode==1{
-                self.timeline().clips.iter().filter(|c|c.extra.get("concatTypographyLink").and_then(|v|v["id"].as_str())==master).map(|c|concat_project::drag_edit::group_of(c).unwrap_or(c.id.as_str()).to_owned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
-            }else{self.typography_target_groups(1)};
-            let mut ops=Vec::new();
-            for group in groups{
-                let members=self.typography_members(&group);
-                // Sync follows persisted master/slot identity, not the current
-                // outer compound's membership or layer count.
-                let members=if mode==1{
-                    self.timeline().clips.iter().filter(|c|
-                        concat_project::drag_edit::group_of(c).unwrap_or(c.id.as_str())==group
-                        &&c.extra.get("concatTypographyLink").and_then(|v|v["id"].as_str())==master)
-                        .map(|c|c.as_ref()).collect::<Vec<_>>()
-                }else{members};
-                if members.is_empty()||members.iter().any(|c|self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)||(!Self::typography_title(c)&&c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true))){return Err("Linked target contains protected layers".into());}
-                let slots=if mode==0{
-                    Some(Self::typography_layer_slots(&members,layers.ok_or("Master layers missing")?,master,&stable_slots)
-                        .ok_or("Master layout is incompatible or has ambiguous layer roles")?)
-                }else{
-                    None
-                };
-                let mut params=Vec::new();
-                for (position,c) in members.iter().enumerate(){
-                    if !matches!(c.kind,model::ClipKind::Text|model::ClipKind::Shape){continue;}
-                    let link=c.extra.get("concatTypographyLink");
-                    let index=if mode==1{
-                        let slot=link.filter(|v|v["id"].as_str()==master).and_then(|v|v["slot"].as_u64()).and_then(|i|usize::try_from(i).ok()).ok_or("Linked layer identity changed; relink the composition")?;
-                        let visual_index=stable_slots.iter().position(|s|*s==slot).ok_or("Master layer slot missing")?;
-                        let layer=layers.and_then(|ls|ls.get(visual_index)).ok_or("Master layer missing")?;
-                        if match c.kind{model::ClipKind::Text=>layer["kind"]!="text",model::ClipKind::Shape=>layer["kind"]!="shape"||c.shape.as_ref().is_none_or(|shape|layer["shape"].as_str()!=Some(shape.kind.id())),_=>true}{return Err("Master layer identity changed".into());}
-                        visual_index
-                    }else{slots.as_ref().map_or(position,|slots|slots[position])};
-                    let stable_slot=if mode==2{position}else{*stable_slots.get(index).ok_or("Master layer slot missing")?};
-                    let (field,value)=match mode{
-                        0=>{if link.is_some_and(|v|v["id"].as_str()==master&&v["slot"].as_u64()==Some(stable_slot as u64)){continue;}("typographyLink",serde_json::json!({"id":master,"slot":stable_slot}))},
-                        2=>{if link.is_none(){continue;}("typographyLink",serde_json::Value::Null)},
-                        _=>{
-                            if link.is_none_or(|v|v["id"].as_str()!=master||v["slot"].as_u64()!=Some(stable_slot as u64)){return Err("Linked layer identity changed; relink the composition".into());}
-                            let layer=&layers.expect("master layers")[index];
-                            let current=if c.kind==model::ClipKind::Text{serde_json::to_value(c.text.as_ref().ok_or("Missing title style")?).map_err(|e|e.to_string())?}else{let shape=c.shape.as_ref().ok_or("Missing shape style")?;serde_json::json!({"fill":shape.fill,"stroke":shape.stroke})};
-                            let mut style=if c.kind==model::ClipKind::Text{Self::typography_style_patch(layer,&current,2)}else{
-                                ["fill","stroke"].into_iter().filter_map(|key|layer.get(key).map(|value|(key.to_owned(),value.clone()))).collect()
-                            };
-                            let old=&link.expect("checked link")["baseline"];
-                            style.retain(|key,value|current[key.as_str()]==old[key.as_str()]&&current[key.as_str()]!=*value);
-                            if style.is_empty(){continue;}
-                            ("typographySync",serde_json::json!({"id":master,"slot":stable_slot,"style":style}))
-                        }
-                    };
-                    params.push(serde_json::json!({"clipId":c.id,"field":field,"value":value.to_string()}));
-                }
-                if !params.is_empty(){ops.push(serde_json::json!({"action":"overlay_group","groupId":group,"mode":"parameters","parameters":params}));}
-            }
-            Ok(ops)
-        })();
-        match result{
-            Ok(ops) if ops.is_empty()=>self.notify("No typography link changes needed",false),
-            Ok(ops)=>{match self.live_production(serde_json::json!({"action":"batch_edit","operations":ops,"requireAll":true})){
-                Ok(_)=>self.notify("Typography links updated",false),Err(e)=>self.notify(&e.message,true)
-            }},
             Err(e)=>self.notify(&e,true),
         }
     }
@@ -5607,7 +5474,7 @@ impl Studio {
         Ok(media_id)
     }
 
-    pub(crate) fn apply_editable_scene_template(&mut self,id:&str,duration:f32,fields:&[CatalogueEntryData],linked:bool,revision:&str){
+    pub(crate) fn apply_editable_scene_template(&mut self,id:&str,duration:f32,fields:&[CatalogueEntryData],revision:&str){
         if self.session.is_none(){return;}
         self.flush_commit();
         if self.compound_edit_scope.is_some(){self.notify("Return to the main timeline before inserting templates",true);return;}
@@ -5618,12 +5485,30 @@ impl Studio {
         let overrides=fields.iter().filter(|row|!row.description.is_empty()).map(|row|serde_json::json!({
             "layerIndex":row.group,"field":row.category.as_str(),"value":row.description.as_str()
         })).collect::<Vec<_>>();
-        let mut op=serde_json::json!({"action":"overlay_add","presetId":id,"start":start,"duration":duration,"asTemplate":true,"linkTemplate":linked,"expectedTemplateRevision":revision});
-        if !overrides.is_empty(){op["templateOverrides"]=serde_json::json!(overrides);}
-        let mut resolved=match concat_mcp::production::overlay_library::resolve_operations(&self.host.dirs.config,&[op]){
-            Ok(ops)=>ops,Err(e)=>{self.notify(&e.message,true);return;}
+        // Built-in NFL Locked is not in the on-disk library; insert its
+        // layers directly with the edited Main/Supporting text.
+        let builtin=id.strip_prefix("custom:")==Some(Self::NFL_LOCKED_NAME)
+            &&!self.prefs.overlay_presets.contains_key(Self::NFL_LOCKED_NAME);
+        let op=if builtin{
+            let mut recipe=Self::nfl_locked_recipe();
+            if let Some(layers)=recipe["layers"].as_array_mut(){
+                for row in fields.iter().filter(|row|row.category.as_str()=="content"){
+                    if let Some(layer)=usize::try_from(row.group).ok().and_then(|i|layers.get_mut(i)){
+                        layer["content"]=serde_json::json!(row.description.as_str());
+                    }
+                }
+            }
+            serde_json::json!({"action":"overlay_add","start":start,"duration":duration,
+                "layers":recipe["layers"],"typographyOnly":true,"typographyInstance":true})
+        }else{
+            let mut op=serde_json::json!({"action":"overlay_add","presetId":id,"start":start,"duration":duration,"asTemplate":true,"expectedTemplateRevision":revision});
+            if !overrides.is_empty(){op["templateOverrides"]=serde_json::json!(overrides);}
+            let mut resolved=match concat_mcp::production::overlay_library::resolve_operations(&self.host.dirs.config,&[op]){
+                Ok(ops)=>ops,Err(e)=>{self.notify(&e.message,true);return;}
+            };
+            let Some(op)=resolved.pop()else{return;};
+            op
         };
-        let Some(op)=resolved.pop()else{return;};
         // Asset imports are staged by the native placement transaction.
         let before=self.timeline().clips.iter().map(|c|c.id.clone()).collect::<std::collections::HashSet<_>>();
         match self.live_production(serde_json::json!({"action":"batch_edit","operations":[op],"requireAll":true})){
@@ -5943,8 +5828,8 @@ impl Studio {
                 return slint::Image::default();
             }
             let recipe=if let Some(name)=id.strip_prefix("custom:"){
-                let Some(recipe)=self.prefs.overlay_presets.get(name)else{return slint::Image::default();};
-                recipe.clone()
+                let Some(recipe)=self.typography_recipe(name)else{return slint::Image::default();};
+                recipe
             }else{serde_json::json!({"action":"overlay_add","presetId":id,"start":0.0,"duration":5.0})};
             let signature=recipe.to_string();
             if let Some(image)=ART.with(|art|art.borrow().get(id)
@@ -5991,7 +5876,7 @@ impl Studio {
             if matches!(section,4|5){
                 if kind!=2 || section==5&&!favourite{return;}
                 let Some(name)=id.strip_prefix("custom:") else{return;};
-                if !self.prefs.overlay_presets.get(name).and_then(|recipe|recipe["layers"].as_array()).is_some_and(|layers|layers.iter().any(|layer|layer["kind"]=="text")){return;}
+                if name!=Self::NFL_LOCKED_NAME&&!self.prefs.overlay_presets.get(name).and_then(|recipe|recipe["layers"].as_array()).is_some_and(|layers|layers.iter().any(|layer|layer["kind"]=="text")){return;}
             }else{
                 let section_kind=if kind==7{if id.starts_with("video:"){6}else{1}}else{kind};
                 if !(section==section_kind||section==3&&favourite){return;}
@@ -6065,6 +5950,10 @@ impl Studio {
                 }
             }
         }
+        if !self.prefs.overlay_presets.contains_key(Self::NFL_LOCKED_NAME){
+            push(format!("custom:{}",Self::NFL_LOCKED_NAME),Self::NFL_LOCKED_NAME.into(),"Built-in".into(),2,
+                vec!["built-in".into(),"typography".into(),"text".into()]);
+        }
         for (name,recipe) in &self.prefs.overlay_presets{
             let tags=if recipe["typographyOnly"]==true{vec!["custom".into(),"typography".into(),"text".into()]}
                 else{vec!["custom".into(),"editable".into(),"composition".into()]};
@@ -6073,13 +5962,22 @@ impl Studio {
         rows
     }
 
-    fn typography_save_target(&self)->Option<(String,bool)>{
+    // Save target: one title, one grouped composition, or a selected
+    // Main+Supporting pair (one clip on each role track, ungrouped).
+    fn typography_save_target(&self)->Option<(Vec<String>,bool)>{
         if self.session.is_none()||self.compound_edit_scope.is_some(){return None;}
         let first=self.selection.first().and_then(|id|self.clip(id))?;
         let group=concat_project::drag_edit::group_of(first);
-        let members=if let Some(group)=group{
+        let members:Vec<&Clip>=if let Some(group)=group{
             if self.selection.iter().any(|id|self.clip(id).and_then(concat_project::drag_edit::group_of)!=Some(group)){return None;}
-            self.timeline().clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)).map(|c|c.as_ref()).collect::<Vec<_>>()
+            self.timeline().clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)).map(|c|c.as_ref()).collect()
+        }else if self.selection.len()==2{
+            let pair:Vec<&Clip>=self.selection.iter().filter_map(|id|self.clip(id)).collect();
+            if pair.len()!=2||pair.iter().any(|c|concat_project::drag_edit::group_of(c).is_some()){return None;}
+            let roles:Vec<Option<usize>>=pair.iter().map(|c|self.timeline().track(&c.track_id)
+                .and_then(|t|Self::typography_role(&t.name))).collect();
+            if roles!=[Some(0),Some(1)]&&roles!=[Some(1),Some(0)]{return None;}
+            pair
         }else{
             if self.selection.len()!=1{return None;}
             vec![first]
@@ -6091,7 +5989,11 @@ impl Studio {
             ||(c.kind==model::ClipKind::Text&&!title(c))
             ||(!title(c)&&c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true))
         ){return None;}
-        Some((group.unwrap_or(first.id.as_str()).to_owned(),group.is_some()))
+        if group.is_some(){
+            Some((vec![group.unwrap().to_owned()],true))
+        }else{
+            Some((members.iter().map(|c|c.id.clone()).collect(),false))
+        }
     }
 
     pub(crate) fn save_typography_preset(&mut self,name:&str){
@@ -6107,10 +6009,30 @@ impl Studio {
         let result=(||->Result<String,String>{
             let recipe=if matches!(mode,"save"|"update"){
                 if typography{
-                    let (target,grouped)=self.typography_save_target().ok_or("Select editable text or a text composition")?;
-                    let mut recipe=concat_api::native_production::typography_snapshot(self.project(),&target,grouped,&self.host.dirs.config).map_err(|e|e.message)?;
+                    let (targets,grouped)=self.typography_save_target().ok_or("Select a Main+Supporting pair, one title, or a text composition")?;
+                    let mut recipe=if grouped||targets.len()==1{
+                        concat_api::native_production::typography_snapshot(self.project(),&targets[0],grouped,&self.host.dirs.config).map_err(|e|e.message)?
+                    }else{
+                        concat_api::native_production::typography_snapshot_clips(self.project(),&targets,&self.host.dirs.config).map_err(|e|e.message)?
+                    };
+                    // Tag Main/Supporting roles from the source tracks so the
+                    // theme manager never has to guess from font size.
+                    if !grouped{
+                        let mut roles:Vec<(usize,usize)>=targets.iter().filter_map(|clip_id|{
+                            let clip=self.clip(clip_id)?;
+                            let track=self.timeline().tracks.iter().position(|t|t.id==clip.track_id)?;
+                            let role=Self::typography_role(&self.timeline().tracks[track].name)?;
+                            Some((track,role))
+                        }).collect();
+                        roles.sort();
+                        if let Some(layers)=recipe["layers"].as_array_mut(){
+                            for (layer,(_,role)) in layers.iter_mut().filter(|l|l["kind"]=="text").zip(&roles){
+                                layer["role"]=serde_json::json!(if *role==0{"main"}else{"supporting"});
+                            }
+                        }
+                    }
                     if mode=="update"{
-                        concat_mcp::production::overlay_library::remap_update_slots(&self.host.dirs.config,self.project(),&target,grouped,true,id,&mut recipe).map_err(|e|e.message)?;
+                        concat_mcp::production::overlay_library::remap_update_slots(&self.host.dirs.config,self.project(),&targets[0],grouped,true,id,&mut recipe).map_err(|e|e.message)?;
                     }
                     if mode=="save"{recipe["typographyOnly"]=serde_json::json!(true);}
                     Some(recipe)
@@ -12486,7 +12408,7 @@ impl Studio {
         app.global::<crate::ui::TimelineDrag>().set_group_selected(self.selection.iter().any(|id|self.clip(id).is_some_and(|c|concat_project::drag_edit::group_of(c).is_some())));
         let overlays=app.global::<crate::ui::OverlayControls>();
         // A live library edit may delete or rename the currently staged preset.
-        if overlays.get_preset().as_str().strip_prefix("custom:").is_some_and(|name| !self.prefs.overlay_presets.contains_key(name)) {
+        if overlays.get_preset().as_str().strip_prefix("custom:").is_some_and(|name| name!=Self::NFL_LOCKED_NAME&&!self.prefs.overlay_presets.contains_key(name)) {
             overlays.set_selected_custom("".into());
             overlays.set_preset("".into());
             overlays.set_preset_label(if overlays.get_smart_template_mode() { "Choose typography".into() } else { "Choose a preset".into() });
@@ -12494,28 +12416,40 @@ impl Studio {
         }
         let selected_group=self.selected_overlay_group().filter(|group|!overlays.get_smart_template_mode()||self.timeline().clips.iter().any(|clip|
             clip.kind==model::ClipKind::Text&&concat_project::drag_edit::group_of(clip)==Some(group.as_str())));
-        overlays.set_typography_target(self.typography_save_target().map(|(id,_)|id).unwrap_or_default().into());
-        let recipe=overlays.get_selected_custom();
-        let recipe=self.prefs.overlay_presets.get(recipe.as_str());
-        let counts=|scope|recipe.and_then(|recipe|self.typography_matching_targets(recipe,scope,overlays.get_typography_motion_mode()).ok())
-            .map(|(targets,protected,incompatible)|(targets.len() as i32,(protected+incompatible) as i32)).unwrap_or_default();
-        let (selected,selected_skipped)=counts(1);let (all,all_skipped)=counts(2);
-        overlays.set_typography_selected_count(selected);
-        overlays.set_typography_compatible_count(all);
-        overlays.set_typography_selected_skipped(selected_skipped);
-        overlays.set_typography_all_skipped(all_skipped);
-        let master=recipe.and_then(|r|r["templateLinkId"].as_str());
-        let mut linked=std::collections::BTreeSet::new();let mut selected_linked=std::collections::BTreeSet::new();
-        let selected_groups=self.typography_target_groups(1).into_iter().collect::<std::collections::BTreeSet<_>>();
-        for c in &self.timeline().clips{
-            if let Some(link)=c.extra.get("concatTypographyLink"){
-                let group=concat_project::drag_edit::group_of(c).unwrap_or(c.id.as_str()).to_owned();
-                if master.is_some()&&link["id"].as_str()==master{linked.insert(group.clone());}
-                if selected_groups.contains(&group){selected_linked.insert(group);}
-            }
-        }
-        overlays.set_typography_linked_count(linked.len() as i32);
-        overlays.set_typography_selected_linked_count(selected_linked.len() as i32);
+        overlays.set_typography_target(self.typography_save_target().map(|(ids,_)|ids.join(",")).unwrap_or_default().into());
+        let recipe_name=overlays.get_selected_custom();
+        let recipe=self.typography_recipe(recipe_name.as_str());
+        let (track_count,track_skipped,track_reason)=recipe.as_ref()
+            .map(|recipe|{let (t,sk,r)=self.typography_theme_targets(recipe,1,
+                overlays.get_typography_main_track(),overlays.get_typography_supporting_track());
+                (t.len() as i32,sk as i32,r)}).unwrap_or_default();
+        let (selected_count,selected_skipped,selected_reason)=recipe.as_ref()
+            .map(|recipe|{let (t,sk,r)=self.typography_theme_targets(recipe,2,
+                overlays.get_typography_main_track(),overlays.get_typography_supporting_track());
+                (t.len() as i32,sk as i32,r)}).unwrap_or_default();
+        overlays.set_typography_track_count(track_count);
+        overlays.set_typography_selected_count(selected_count);
+        let (skipped,reason)=if overlays.get_typography_scope()==2{
+            (selected_skipped,selected_reason)}else{(track_skipped,track_reason)};
+        overlays.set_typography_report(if recipe.is_none(){
+            "Choose a preset".into()
+        }else if skipped>0{
+            format!("Skipped {skipped} ({reason})").into()
+        }else{
+            "Text and timing stay unchanged".into()
+        });
+        let parts=recipe.as_ref().map(Self::typography_theme_parts).unwrap_or([None,None]);
+        let preview=|part:&Option<serde_json::Value>,fallback:&str|{
+            part.as_ref().and_then(|layer|layer["content"].as_str())
+                .filter(|text|!text.trim().is_empty()).unwrap_or(fallback).to_owned()
+        };
+        overlays.set_typography_preview_main(preview(&parts[0],"MAIN TEXT").into());
+        overlays.set_typography_preview_supporting(preview(&parts[1],"Supporting text").into());
+        overlays.set_typography_preview_main_color(colour_of(
+            parts[0].as_ref().and_then(|layer|layer["color"].as_str()).unwrap_or("#06F41A")));
+        overlays.set_typography_preview_supporting_color(colour_of(
+            parts[1].as_ref().and_then(|layer|layer["color"].as_str()).unwrap_or("#FFFFFF")));
+        overlays.set_typography_has_supporting(parts[1].is_some());
         overlays.set_group_id(selected_group.unwrap_or_default().into());
         overlays.set_can_save_typography(self.typography_save_target().is_some());
         overlays.set_authored_text(!self.selection.is_empty()&&self.selection.iter().all(|id|self.clip(id).is_some_and(Self::typography_title)));
@@ -16443,29 +16377,28 @@ mod tests {
     };
 
     #[test]
-    fn typography_colors_preserve_wording_and_accent_geometry() {
+    fn typography_element_patch_never_carries_wording() {
         let current=serde_json::json!({"content":"KEEP THESE WORDS","fontSize":0.05,"color":"#FFFFFF",
             "decoration":{"kind":2,"width":0.42,"height":0.007,"color":"#FF0000"},"backdrop":null});
         let preset=serde_json::json!({"content":"PRESET WORDS","fontSize":0.09,"color":"#FFFF00",
             "decoration":{"kind":1,"width":0.8,"height":0.03,"color":"#00FF00"},
             "backdrop":{"kind":1,"color":"#000000"}});
-        let patch=Studio::typography_style_patch(&preset,&current,0);
+        let patch=Studio::typography_element_patch(&preset,&current,4|128);
         assert!(!patch.contains_key("content"));assert!(!patch.contains_key("fontSize"));
-        assert!(!patch.contains_key("backdrop"));
-        assert_eq!(patch["decoration"]["width"],0.42);
-        assert_eq!(patch["decoration"]["kind"],2);
-        assert_eq!(patch["decoration"]["color"],"#00FF00");
+        assert_eq!(patch["color"],"#FFFF00");
+        assert_eq!(patch["backdrop"]["kind"],1);
     }
 
     #[test]
-    fn typography_full_style_clears_absent_accents_without_copying_content() {
+    fn typography_element_patch_respects_unchecked_elements() {
         let current=serde_json::json!({"content":"ORIGINAL","decoration":{"kind":2},"backdrop":{"kind":1}});
         let preset=serde_json::json!({"content":"REPLACEMENT","fontFamily":"Inter","fontWeight":700});
-        let patch=Studio::typography_style_patch(&preset,&current,2);
+        let patch=Studio::typography_element_patch(&preset,&current,255);
         assert!(!patch.contains_key("content"));
-        assert!(patch["decoration"].is_null());assert!(patch["backdrop"].is_null());
-        let font=Studio::typography_style_patch(&preset,&current,1);
-        assert!(!font.contains_key("decoration"));assert!(!font.contains_key("backdrop"));
+        assert!(patch["backdrop"].is_null());
+        let font=Studio::typography_element_patch(&preset,&current,1);
+        assert_eq!(font["fontFamily"],"Inter");
+        assert!(!font.contains_key("backdrop"));assert!(!font.contains_key("color"));
     }
 
     #[test]
