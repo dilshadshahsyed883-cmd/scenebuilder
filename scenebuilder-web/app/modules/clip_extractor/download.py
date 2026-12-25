@@ -16,6 +16,7 @@ No proxy configured = direct download (local dev only; VPS needs proxy).
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shlex
 import shutil
@@ -91,7 +92,16 @@ def _proxy_from_clipcutter_db() -> str | None:
 
 
 def resolve_proxy() -> str | None:
-    """Return proxy URL from server env only. Never log the value."""
+    """Return proxy URL from server config/env only. Never log the value.
+
+    A saved popup config governs: disabled means no proxy even if env
+    vars exist; enabled with a URL uses that URL."""
+    saved = load_proxy_config()
+    if saved is not None:
+        if not saved["enabled"]:
+            return None
+        if saved["url"]:
+            return saved["url"]
     direct = os.getenv("CLIP_EXTRACTOR_PROXY_URL", "").strip()
     if direct:
         return direct
@@ -214,3 +224,122 @@ def download_section(clip: dict, raw: Path, procs: set) -> None:
             if last_kind in ("proxy_auth", "transport", "rate"):
                 break  # route problem: second client will not help
     raise DownloadError(ERROR_MESSAGES[last_kind])
+
+
+# -- Proxy settings popup storage ---------------------------------------
+# Saved by an admin from the Clip Extractor page into the server data
+# root (never git): {"enabled": bool, "url": "..."} mode 0600.
+# The saved value is write-only over HTTP: status responses carry only
+# enabled/configured/source and a masked host:port.
+
+def proxy_config_path() -> Path:
+    raw = os.getenv("CLIP_EXTRACTOR_PROXY_CONFIG", "").strip()
+    if raw:
+        return Path(raw)
+    root = os.getenv("CLIP_EXTRACTOR_DATA_ROOT", "").strip()
+    base = Path(root) if root else Path(
+        os.getenv("CONCAT_WEB_DATA_ROOT", "/var/lib/concat-web")) / "clip-extractor"
+    return base / "proxy.json"
+
+
+def load_proxy_config() -> dict | None:
+    try:
+        data = json.loads(proxy_config_path().read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return {"enabled": bool(data.get("enabled")),
+            "url": str(data.get("url") or "")}
+
+
+def save_proxy_config(enabled: bool, url: str) -> None:
+    path = proxy_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        json.dump({"enabled": bool(enabled), "url": url}, handle)
+    path.chmod(0o600)
+
+
+def clear_proxy_config() -> None:
+    proxy_config_path().unlink(missing_ok=True)
+
+
+def validate_proxy_url(url: str) -> str:
+    from urllib.parse import urlsplit
+    import ipaddress
+    url = (url or "").strip()
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https", "socks5") or not parsed.hostname \
+            or not parsed.port:
+        raise DownloadError("Proxy URL must look like http://user:pass@host:port")
+    host = parsed.hostname.lower()
+    if host in ("localhost",) or host.endswith((".local", ".internal", ".lan")):
+        raise DownloadError("Use a public proxy host")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        if not address.is_global:
+            raise DownloadError("Use a public proxy host")
+    return url
+
+
+def masked_proxy(url: str | None) -> str:
+    if not url:
+        return ""
+    from urllib.parse import urlsplit
+    parsed = urlsplit(url)
+    if not parsed.hostname:
+        return "configured"
+    return f"{parsed.scheme}://{parsed.hostname}:{parsed.port or ''}".rstrip(":")
+
+
+def proxy_status() -> dict:
+    """Safe status for the popup: never includes credentials."""
+    saved = load_proxy_config()
+    if saved is not None:
+        return {"enabled": saved["enabled"],
+                "configured": bool(saved["enabled"] and saved["url"]),
+                "source": "popup" if saved["url"] else "popup-empty",
+                "masked": masked_proxy(saved["url"]) if saved["enabled"] else ""}
+    env_url = os.getenv("CLIP_EXTRACTOR_PROXY_URL", "").strip()
+    if env_url:
+        return {"enabled": True, "configured": True, "source": "env",
+                "masked": masked_proxy(env_url)}
+    if _proxy_from_clipcutter_db():
+        return {"enabled": True, "configured": True,
+                "source": "clipcutter-db", "masked": "ClipCutter profile"}
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        if os.getenv(name, "").strip():
+            return {"enabled": True, "configured": True, "source": "env",
+                    "masked": masked_proxy(os.environ[name])}
+    return {"enabled": False, "configured": False, "source": "none",
+            "masked": ""}
+
+
+def test_proxy(url: str) -> str:
+    """ClipCutter-style proxy test: exit IP via ipify, 10s timeout."""
+    import ipaddress
+    import urllib.request
+    url = validate_proxy_url(url)
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": url, "https": url}))
+    try:
+        with opener.open("https://api.ipify.org", timeout=10) as response:
+            data = response.read(129)
+    except Exception:
+        raise DownloadError(
+            "Proxy test failed; verify proxy connectivity and credentials"
+        ) from None
+    if len(data) > 128:
+        raise DownloadError("Proxy test failed; invalid response")
+    try:
+        address = ipaddress.ip_address(data.decode("ascii").strip())
+    except (ValueError, UnicodeError):
+        raise DownloadError("Proxy test failed; invalid response") from None
+    if not address.is_global:
+        raise DownloadError("Proxy test failed; invalid response")
+    return str(address)

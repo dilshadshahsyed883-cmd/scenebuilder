@@ -162,7 +162,11 @@ Jobs and unreferenced cache older than 7 days are cleaned automatically.
 YouTube downloads use the ClipCutter VPS pattern: proxy-routed yt-dlp
 (`/opt/clipcutter-ytdlp/bin` runtime + deno when present), private 0600
 yt-dlp config, proxy environment for the subprocess, default then
-`tv,web_safari` client attempts, sanitized failure messages. Configure
+`tv,web_safari` client attempts, sanitized failure messages. An admin can also set the proxy from the page's **Proxy Settings**
+popup (on/off, masked URL, Test Proxy, Save, Clear); it is stored in
+`proxy.json` (mode 0600) under the Clip Extractor data root, never in
+git, and the saved value is never shown back. A saved popup setting
+governs over the environment sources below. Otherwise configure
 exactly one proxy source in the service environment file (names only,
 never commit values):
 

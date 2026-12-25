@@ -104,3 +104,62 @@
   }
   refresh();
 })();
+
+// Proxy Settings popup: admin edits, saved value never shown back.
+(() => {
+  const dialog = document.getElementById('ce-proxy-dialog');
+  if (!dialog) return;
+  const csrf = document.getElementById('ce-import').dataset.csrf;
+  const status = document.getElementById('ce-proxy-status');
+  const note = document.getElementById('ce-proxy-message');
+  const enabled = document.getElementById('ce-proxy-enabled');
+  const url = document.getElementById('ce-proxy-url');
+  const buttons = ['ce-proxy-test','ce-proxy-clear','ce-proxy-save']
+    .map(id => document.getElementById(id));
+  async function call(path, body) {
+    const res = await fetch(path, body ? {method:'POST',
+      headers:{'Content-Type':'application/json','X-Clip-CSRF':csrf},
+      body:JSON.stringify(body)} : {});
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || ('Request failed ' + res.status));
+    return data;
+  }
+  function show(d) {
+    enabled.checked = !!d.enabled;
+    status.textContent = d.configured
+      ? `Proxy ON · ${d.masked} · source: ${d.source}`
+      : 'Proxy OFF / not configured — VPS downloads need a proxy.';
+    const locked = !d.is_admin;
+    [enabled, url, ...buttons].forEach(el => { el.disabled = locked; });
+    if (locked) note.textContent = 'Only an admin can change proxy settings.';
+  }
+  document.getElementById('ce-proxy-open').addEventListener('click', async () => {
+    url.value = ''; note.textContent = '';
+    dialog.showModal();
+    try { show(await call('/api/clip-extractor/proxy')); }
+    catch (e) { status.textContent = e.message; }
+  });
+  document.getElementById('ce-proxy-close').addEventListener('click', () => dialog.close());
+  document.getElementById('ce-proxy-save').addEventListener('click', async () => {
+    try {
+      show(await call('/api/clip-extractor/proxy',
+        {enabled: enabled.checked, url: url.value.trim()}));
+      url.value = '';
+      note.textContent = 'Saved. New downloads will use this setting.';
+    } catch (e) { note.textContent = e.message; }
+  });
+  document.getElementById('ce-proxy-test').addEventListener('click', async () => {
+    note.textContent = 'Testing…';
+    try {
+      const d = await call('/api/clip-extractor/proxy/test', {url: url.value.trim()});
+      note.textContent = 'Proxy OK · exit IP ' + d.exit_ip;
+    } catch (e) { note.textContent = e.message; }
+  });
+  document.getElementById('ce-proxy-clear').addEventListener('click', async () => {
+    try {
+      show(await call('/api/clip-extractor/proxy/clear', {}));
+      url.value = '';
+      note.textContent = 'Cleared. Environment proxy (if any) applies again.';
+    } catch (e) { note.textContent = e.message; }
+  });
+})();

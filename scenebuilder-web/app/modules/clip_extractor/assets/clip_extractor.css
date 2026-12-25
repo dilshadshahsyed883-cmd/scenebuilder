@@ -29,3 +29,9 @@
 .ce-err{color:#b91c1c;font-size:12px}
 .ce-job-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 @media(max-width:700px){.ce-table th:nth-child(3),.ce-table td:nth-child(3){display:none}}
+
+.ce-dialog{border:1px solid var(--sb-border);border-radius:14px;padding:22px;width:min(480px,92vw);box-shadow:0 18px 50px #10182833}
+.ce-dialog::backdrop{background:#10182866}
+.ce-dialog h2{margin:0 0 8px;font-size:19px}
+.ce-check{display:flex;gap:8px;align-items:center;font-weight:700;font-size:14px;margin:12px 0 4px}
+#ce-proxy-url{width:100%;border:1px solid var(--sb-border);border-radius:9px;padding:10px 12px}

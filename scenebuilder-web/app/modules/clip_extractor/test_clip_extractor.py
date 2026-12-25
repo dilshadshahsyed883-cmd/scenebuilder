@@ -162,6 +162,47 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(
             self.client.get(f"/api/clip-extractor/jobs/{job_id}/zip").status_code, 404)
 
+    def test_proxy_popup_admin_masked_and_non_admin_locked(self):
+        import os
+        from unittest import mock
+        config = Path(self.tmp.name) / "proxy.json"
+        with mock.patch.dict(os.environ,
+                             {"CLIP_EXTRACTOR_PROXY_CONFIG": str(config)}):
+            # Non-admin: status visible, save forbidden.
+            status = self.client.get("/api/clip-extractor/proxy").json()
+            self.assertFalse(status["is_admin"])
+            denied = self.post("/api/clip-extractor/proxy",
+                               {"enabled": True,
+                                "url": "http://u:secret@proxy.example:8080"})
+            self.assertEqual(denied.status_code, 403)
+            # Admin saves; response is masked, secret never returned.
+            self.user["name"] = "admin-one"
+            self.app.state.identity_resolver = lambda _: Principal(
+                "admin-one", is_admin=True, is_active=True, concat_granted=True)
+            saved = self.post("/api/clip-extractor/proxy",
+                              {"enabled": True,
+                               "url": "http://u:secret@proxy.example:8080"})
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertNotIn("secret", saved.text)
+            self.assertEqual(saved.json()["masked"],
+                             "http://proxy.example:8080")
+            self.assertEqual(dl.resolve_proxy(),
+                             "http://u:secret@proxy.example:8080")
+            import stat
+            self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o600)
+            # Test button (mocked network) and disable overrides env.
+            from app.modules.clip_extractor import routes as ce_routes
+            with mock.patch.object(ce_routes, "test_proxy",
+                                   return_value="203.0.113.9"):
+                tested = self.post("/api/clip-extractor/proxy/test", {})
+            self.assertEqual(tested.json()["exit_ip"], "203.0.113.9")
+            self.post("/api/clip-extractor/proxy", {"enabled": False, "url": ""})
+            with mock.patch.dict(os.environ,
+                                 {"HTTPS_PROXY": "http://env.example:1"}):
+                self.assertIsNone(dl.resolve_proxy())
+            cleared = self.post("/api/clip-extractor/proxy/clear", {})
+            self.assertEqual(cleared.status_code, 200)
+
     def test_csrf_and_mixed_rejected(self):
         no_csrf = self.client.post("/api/clip-extractor/preview",
                                    json={"json_text": json.dumps(BROLL)})

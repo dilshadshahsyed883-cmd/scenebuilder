@@ -166,3 +166,59 @@ async def download_zip(job_id: str, request: Request,
                         filename=f"{name}.zip",
                         headers={"Cache-Control": "private,no-store",
                                  "X-Content-Type-Options": "nosniff"})
+
+
+# -- Proxy settings popup (admin edits, everyone sees status) -----------
+from app.auth import admin_principal
+from .download import (DownloadError, clear_proxy_config, load_proxy_config,
+                       proxy_status, resolve_proxy, save_proxy_config,
+                       test_proxy, validate_proxy_url)
+
+
+@router.get("/api/clip-extractor/proxy")
+async def get_proxy(principal: Principal = Depends(current_principal)):
+    return {**proxy_status(), "is_admin": principal.is_admin}
+
+
+@router.post("/api/clip-extractor/proxy")
+async def save_proxy(request: Request,
+                     principal: Principal = Depends(admin_principal)):
+    _csrf(request)
+    data = await _body(request)
+    enabled = bool(data.get("enabled"))
+    url = str(data.get("url") or "").strip()
+    if url:
+        try:
+            url = validate_proxy_url(url)
+        except DownloadError as exc:
+            raise HTTPException(400, str(exc)) from None
+    else:
+        saved = load_proxy_config()
+        url = saved["url"] if saved else ""
+    if enabled and not url and not resolve_proxy():
+        raise HTTPException(400, "Enter a proxy URL first, or keep proxy off")
+    await run_in_threadpool(save_proxy_config, enabled, url)
+    return {**proxy_status(), "is_admin": True}
+
+
+@router.post("/api/clip-extractor/proxy/test")
+async def test_proxy_route(request: Request,
+                           principal: Principal = Depends(admin_principal)):
+    _csrf(request)
+    data = await _body(request)
+    url = str(data.get("url") or "").strip() or (resolve_proxy() or "")
+    if not url:
+        raise HTTPException(400, "No proxy configured to test")
+    try:
+        exit_ip = await run_in_threadpool(test_proxy, url)
+    except DownloadError as exc:
+        raise HTTPException(502, str(exc)) from None
+    return {"ok": True, "exit_ip": exit_ip}
+
+
+@router.post("/api/clip-extractor/proxy/clear")
+async def clear_proxy(request: Request,
+                      principal: Principal = Depends(admin_principal)):
+    _csrf(request)
+    await run_in_threadpool(clear_proxy_config)
+    return {**proxy_status(), "is_admin": True}

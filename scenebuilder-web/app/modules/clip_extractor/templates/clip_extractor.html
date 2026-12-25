@@ -17,7 +17,25 @@
 </nav><main id="content" class="content" tabindex="-1">
 <div class="eyebrow">SceneBuilder Web / Clip Extractor</div>
 <h1>Clip Extractor</h1>
-<p class="lead">Import a Supporting or B-Roll JSON. Clips are cut on the VPS at 1080p30, two at a time, and delivered as one ZIP.</p>
+<p class="lead">Import a Supporting or B-Roll JSON. Clips are cut on the VPS at 1080p30, two at a time, and delivered as one ZIP.
+<button class="ce-btn small" id="ce-proxy-open" type="button">Proxy Settings</button></p>
+
+<dialog id="ce-proxy-dialog" class="ce-dialog" aria-labelledby="ce-proxy-title">
+  <h2 id="ce-proxy-title">Proxy Settings</h2>
+  <p class="ce-note" id="ce-proxy-status">Loading…</p>
+  <label class="ce-check"><input type="checkbox" id="ce-proxy-enabled"> Use proxy for YouTube downloads</label>
+  <label class="ce-label" for="ce-proxy-url">Proxy URL</label>
+  <input id="ce-proxy-url" type="password" autocomplete="off" spellcheck="false"
+         placeholder="http://user:pass@host:port">
+  <p class="ce-note">Saved on the server only. The saved value is never shown again — leave blank to keep it.{% if not principal.is_admin %} Only an admin can change proxy settings.{% endif %}</p>
+  <p class="ce-note" id="ce-proxy-message" role="status" aria-live="polite"></p>
+  <div class="ce-row ce-actions">
+    <button class="ce-btn" id="ce-proxy-test" type="button">Test Proxy</button>
+    <button class="ce-btn danger" id="ce-proxy-clear" type="button">Clear</button>
+    <button class="ce-btn" id="ce-proxy-close" type="button">Close</button>
+    <button class="ce-btn primary" id="ce-proxy-save" type="button">Save</button>
+  </div>
+</dialog>
 
 <section class="ce-card" id="ce-import" data-csrf="{{ csrf_token }}">
   <div class="ce-row"><h2>Import JSON</h2>
