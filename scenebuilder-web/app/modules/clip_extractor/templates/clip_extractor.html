@@ -24,7 +24,7 @@
   </div>
   <div class="ce-head-actions">
     <span class="ce-pill ok" id="ce-health">{% if health.yt_dlp and health.ffmpeg %}Worker ready · 1080p · parallel 2{% else %}Worker missing {% if not health.yt_dlp %}yt-dlp {% endif %}{% if not health.ffmpeg %}ffmpeg{% endif %}{% endif %}</span>
-    <span class="ce-pill {% if health.proxy %}ok{% else %}warn{% endif %}" id="ce-proxy-pill">Proxy {% if health.proxy %}on{% else %}not configured{% endif %}</span>
+    <span class="ce-pill {% if health.proxy %}ok{% else %}warn{% endif %}" id="ce-proxy-pill">Proxy {% if health.proxy %}on{% if health.proxy_count and health.proxy_count > 1 %} · {{ health.proxy_count }} rotating{% endif %}{% else %}not configured{% endif %}</span>
     <button class="ce-btn small" id="ce-proxy-open" type="button">Proxy Settings</button>
   </div>
 </div>
@@ -33,10 +33,10 @@
   <h2 id="ce-proxy-title">Proxy Settings</h2>
   <p class="ce-note" id="ce-proxy-status">Loading…</p>
   <label class="ce-check"><input type="checkbox" id="ce-proxy-enabled"> Use proxy for YouTube downloads</label>
-  <label class="ce-label" for="ce-proxy-url">Proxy (host:port:user:pass)</label>
-  <input id="ce-proxy-url" type="password" aria-describedby="ce-proxy-message" autocomplete="off" spellcheck="false"
-         placeholder="http://user:pass@host:port">
-  <p class="ce-note">Saved on the server only. The saved value is never shown again — leave blank to keep it.{% if not principal.is_admin %} Only an admin can change proxy settings.{% endif %}</p>
+  <label class="ce-label" for="ce-proxy-url">Proxies (one per line)</label>
+  <textarea id="ce-proxy-url" rows="4" aria-describedby="ce-proxy-message" autocomplete="off" spellcheck="false"
+         placeholder="host:port:user:pass"></textarea>
+  <p class="ce-note">Decodo rotating endpoint ki ek line kaafi hai. Multiple lines hon to worker har download par rotate karega aur fail honay par aglay proxy par chala jayega (max 20). Saved on the server only, values kabhi wapas nahi dikhtay — blank chhodo to saved list rehti hai.{% if not principal.is_admin %} Only an admin can change proxy settings.{% endif %}</p>
   <p class="ce-note" id="ce-proxy-message" role="status" aria-live="polite"></p>
   <div class="ce-row ce-actions">
     <button class="ce-btn" id="ce-proxy-test" type="button">Test Proxy</button>

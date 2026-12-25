@@ -296,18 +296,47 @@ class RouteTests(unittest.TestCase):
                                "url": "http://u:secret@proxy.example:8080"})
             self.assertEqual(saved.status_code, 200, saved.text)
             self.assertNotIn("secret", saved.text)
-            self.assertEqual(saved.json()["masked"],
-                             "http://proxy.example:8080")
+            self.assertEqual(saved.json()["masked"], "proxy.example:8080")
+            self.assertEqual(saved.json()["count"], 1)
+            self.assertEqual(saved.json()["masked_hosts"],
+                             ["proxy.example:8080"])
             self.assertEqual(dl.resolve_proxy(),
                              "http://u:secret@proxy.example:8080")
             import stat
             self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o600)
             # Test button (mocked network) and disable overrides env.
             from app.modules.clip_extractor import routes as ce_routes
-            with mock.patch.object(ce_routes, "test_proxy",
-                                   return_value="203.0.113.9"):
+            with mock.patch.object(
+                    ce_routes, "test_proxies",
+                    return_value=[{"masked": "proxy.example:8080",
+                                   "ok": True, "exit_ip": "203.0.113.9",
+                                   "error": ""}]):
                 tested = self.post("/api/clip-extractor/proxy/test", {})
             self.assertEqual(tested.json()["exit_ip"], "203.0.113.9")
+            self.assertEqual(tested.json()["working"], 1)
+            self.assertEqual(tested.json()["total"], 1)
+            self.assertNotIn("secret", tested.text)
+            # Multi-line save: dedupe, count + masked hosts, no secret out.
+            multi = self.post("/api/clip-extractor/proxy", {
+                "enabled": True,
+                "proxies": "a.example:10001:u:secret1\n"
+                           "b.example:10002:u:secret2\n"
+                           "a.example:10001:u:secret1\n"})
+            self.assertEqual(multi.status_code, 200, multi.text)
+            self.assertEqual(multi.json()["count"], 2)
+            self.assertEqual(multi.json()["masked_hosts"],
+                             ["a.example:10001", "b.example:10002"])
+            self.assertNotIn("secret", multi.text)
+            self.assertEqual(len(dl.resolve_proxies()), 2)
+            on_disk = json.loads(config.read_text())
+            self.assertEqual(len(on_disk["urls"]), 2)
+            self.assertNotIn("url", on_disk)
+            bad = self.post("/api/clip-extractor/proxy", {
+                "enabled": True,
+                "proxies": "a.example:10001:u:secret1\nnot-a-proxy"})
+            self.assertEqual(bad.status_code, 400)
+            self.assertIn("Line 2", bad.json()["detail"])
+            self.assertNotIn("secret1", bad.text)
             self.post("/api/clip-extractor/proxy", {"enabled": False, "url": ""})
             with mock.patch.dict(os.environ,
                                  {"HTTPS_PROXY": "http://env.example:1"}):
@@ -422,6 +451,105 @@ class ProxyTests(unittest.TestCase):
                               Path(tmp) / "raw.mp4", "default", config)
             self.assertNotIn("secret", " ".join(cmd))
             self.assertIn("--ignore-config", cmd)
+
+    def test_parse_proxy_lines_dedupe_invalid_and_cap(self):
+        urls = dl.parse_proxy_lines(
+            "a.example:10001:u:p1\n\nb.example:10002:u:p2\n"
+            "a.example:10001:u:p1\n")
+        self.assertEqual(urls, ["http://u:p1@a.example:10001",
+                                "http://u:p2@b.example:10002"])
+        with self.assertRaises(dl.DownloadError) as caught:
+            dl.parse_proxy_lines("a.example:10001:u:topsecret\n\nbad:xx")
+        self.assertIn("Line 3", str(caught.exception))
+        self.assertNotIn("topsecret", str(caught.exception))
+        many = "\n".join(f"p{i}.example:8080:u:p" for i in range(21))
+        with self.assertRaises(dl.DownloadError):
+            dl.parse_proxy_lines(many)
+        self.assertEqual(dl.parse_proxy_lines(""), [])
+        self.assertEqual(dl.parse_proxy_lines(None), [])
+
+    def test_old_single_url_config_migrates(self):
+        import json as _json, os, stat
+        from unittest import mock
+        with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
+            config = Path(tmp) / "proxy.json"
+            config.write_text(_json.dumps(
+                {"enabled": True,
+                 "url": "proxy.example:10004:user-name:secretpw"}))
+            with mock.patch.dict(
+                    os.environ,
+                    {"CLIP_EXTRACTOR_PROXY_CONFIG": str(config)},
+                    clear=True):
+                loaded = dl.load_proxy_config()
+                self.assertEqual(len(loaded["urls"]), 1)
+                on_disk = _json.loads(config.read_text())
+                self.assertEqual(
+                    on_disk["urls"],
+                    ["http://user-name:secretpw@proxy.example:10004"])
+                self.assertNotIn("url", on_disk)
+                self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o600)
+                self.assertEqual(dl.proxy_count(), 1)
+                status = dl.proxy_status()
+                self.assertEqual(status["count"], 1)
+                self.assertEqual(status["masked_hosts"],
+                                 ["proxy.example:10004"])
+                self.assertNotIn("secretpw", _json.dumps(status))
+
+    def test_rotation_order_failover_and_attempt_cap(self):
+        from unittest import mock
+        proxies = [f"http://u:pw{i}@{h}.example:1000{i}"
+                   for i, h in enumerate("abc")]
+        dl._reset_proxy_rotation()
+        plan1 = dl._attempt_plan(proxies)
+        plan2 = dl._attempt_plan(proxies)
+        self.assertIn("a.example", plan1[0][0])
+        self.assertIn("b.example", plan2[0][0])  # round-robin start
+        self.assertEqual([c for _, c in plan1],
+                         ["default"] * 3 + ["tv,web_safari"])
+        dl._reset_proxy_rotation()
+        many = [f"http://u:p@p{i}.example:8080" for i in range(20)]
+        capped = dl._attempt_plan(many)
+        self.assertEqual(len(capped), dl.MAX_ATTEMPTS)
+        self.assertEqual(len({p for p, _ in capped}), dl.MAX_ATTEMPTS)
+        self.assertTrue(all(c == "default" for _, c in capped))
+
+        attempts = []
+        with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
+            raw = Path(tmp) / "raw.mp4"
+
+            class FakeProc:
+                def __init__(self, cmd, **kwargs):
+                    self.returncode = 1
+                    config = Path(cmd[cmd.index("--config-locations") + 1])
+                    self.text = config.read_text()
+                    attempts.append(cmd)
+                    assert "pw0" not in " ".join(cmd)  # no secret in argv
+
+                def communicate(self, timeout=None):
+                    if "a.example" in self.text:
+                        return b"", b"tunnel connection failed"
+                    raw.write_bytes(b"clip")
+                    self.returncode = 0
+                    return b"", b""
+
+                def kill(self):
+                    pass
+
+            dl._reset_proxy_rotation()
+            with mock.patch.object(dl, "yt_dlp_path",
+                                   return_value="yt-dlp"), \
+                    mock.patch.object(dl, "resolve_proxies",
+                                      return_value=proxies), \
+                    mock.patch.object(dl.subprocess, "Popen", FakeProc):
+                build = lambda yt, client, config: [  # noqa: E731
+                    yt, "--config-locations", str(config)]
+                dl._download_with_clients(build, raw, set())
+                self.assertEqual(raw.read_bytes(), b"clip")
+                self.assertEqual(len(attempts), 2)  # a failed, b worked
+                raw.unlink()
+                dl._download_with_clients(build, raw, set())
+                # Next download starts at b (round-robin), succeeds at once.
+                self.assertEqual(len(attempts), 3)
 
     def test_sanitized_failure_messages(self):
         self.assertEqual(dl.failure_kind(b"407 proxy authentication required"), "proxy_auth")

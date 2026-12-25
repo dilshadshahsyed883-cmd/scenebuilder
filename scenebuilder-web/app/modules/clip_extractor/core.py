@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 
 from .batch import BatchError, run_auto_select, write_contact_sheet
 from .download import (DownloadError, download_section, proxy_configured,
+                       proxy_count,
                        yt_dlp_path)
 
 MAX_JSON_BYTES = 2 * 1024 * 1024
@@ -706,5 +707,5 @@ def worker_health() -> dict:
     return {"yt_dlp": bool(yt_dlp_path()),
             "ffmpeg": bool(shutil.which("ffmpeg")
                            or Path("/usr/bin/ffmpeg").is_file()),
-            "proxy": proxy_configured(),
+            "proxy": proxy_configured(), "proxy_count": proxy_count(),
             "parallel": PARALLEL, "retries": RETRIES, "height": 1080}

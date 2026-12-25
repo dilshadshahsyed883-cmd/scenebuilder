@@ -240,7 +240,10 @@
       const health = d.health || {};
       const pill = document.getElementById('ce-proxy-pill');
       if (pill) {
-        pill.textContent = health.proxy ? 'Proxy on' : 'Proxy not configured';
+        pill.textContent = health.proxy
+          ? ('Proxy on' + (health.proxy_count > 1
+              ? ' · ' + health.proxy_count + ' rotating' : ''))
+          : 'Proxy not configured';
         pill.className = 'ce-pill ' + (health.proxy ? 'ok' : 'warn');
       }
       clearTimeout(timer);
@@ -272,7 +275,7 @@
   function show(d) {
     enabled.checked = !!d.enabled;
     status.textContent = d.configured
-      ? `Proxy ON · ${d.masked} · source: ${d.source}`
+      ? `Proxy ON · ${d.count || 1} prox${(d.count || 1) > 1 ? 'ies rotating' : 'y'} · ${(d.masked_hosts || [d.masked]).join(', ')} · source: ${d.source}`
       : 'Proxy OFF / not configured — VPS downloads need a proxy.';
     const locked = !d.is_admin;
     [enabled, url, ...buttons].forEach(el => { el.disabled = locked; });
@@ -288,7 +291,7 @@
   document.getElementById('ce-proxy-save').addEventListener('click', async () => {
     try {
       show(await call('/api/clip-extractor/proxy',
-        {enabled: enabled.checked, url: url.value.trim()}));
+        {enabled: enabled.checked, proxies: url.value}));
       url.value = '';
       note.textContent = 'Saved. New downloads will use this setting.';
     } catch (e) { note.textContent = e.message; }
@@ -296,8 +299,13 @@
   document.getElementById('ce-proxy-test').addEventListener('click', async () => {
     note.textContent = 'Testing…';
     try {
-      const d = await call('/api/clip-extractor/proxy/test', {url: url.value.trim()});
-      note.textContent = 'Proxy OK · exit IP ' + d.exit_ip;
+      const d = await call('/api/clip-extractor/proxy/test', {proxies: url.value});
+      const lines = (d.results || []).map(r => r.ok
+        ? `${r.masked} · OK · exit IP ${r.exit_ip}`
+        : `${r.masked} · FAIL`);
+      note.textContent = `${d.working}/${d.total} working` +
+        (lines.length ? '\n' + lines.join('\n') : '') +
+        (d.working ? '\nSave kar sakte ho.' : '\nKoi proxy working nahi, Save se pehle check karo.');
     } catch (e) { note.textContent = e.message; }
   });
   document.getElementById('ce-proxy-clear').addEventListener('click', async () => {
