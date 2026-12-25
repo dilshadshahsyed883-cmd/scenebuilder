@@ -12,11 +12,13 @@
   --ce-auto-bg:#f0fdf4;--ce-shadow:0 5px 20px #18283c0a;
   --ce-dialog-shadow:0 18px 50px #10182833;--ce-backdrop:#10182866;
 }
-.ce-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;max-width:1100px}
+.ce-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap}
 .ce-head h1{margin:4px 0 6px;font-size:30px;letter-spacing:-.02em}
-.ce-head .lead{margin:0;color:var(--sb-muted);line-height:1.6;max-width:640px}
+.ce-head .lead{margin:0;color:var(--sb-muted);line-height:1.6}
 .ce-head-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding-top:8px}
-.ce-card{background:var(--sb-card);border:1px solid var(--sb-border);border-radius:14px;box-shadow:var(--ce-shadow);padding:22px;margin:18px 0 0;max-width:1100px}
+.ce-card{background:var(--sb-card);border:1px solid var(--sb-border);border-radius:14px;box-shadow:var(--ce-shadow);padding:19px;margin:0 0 14px}
+.ce-card[hidden]{display:none!important}
+.ce-tabs{margin:14px 0 18px}
 .ce-card-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:6px}
 .ce-card h2{margin:0;font-size:19px;letter-spacing:-.01em}
 .ce-sub{margin:5px 0 0;color:var(--sb-muted);font-size:13px;line-height:1.55}

@@ -45,29 +45,14 @@
   </div>
 </dialog>
 
-<section class="ce-card" id="ce-import" data-csrf="{{ csrf_token }}" aria-labelledby="ce-import-title">
-  <div class="ce-card-head">
-    <div><h2 id="ce-import-title">Import JSON</h2>
-    <p class="ce-sub">Supporting <code>S#C#</code> ya B-Roll descriptive JSON — dono alag files mein rakho, mixed reject hoga.</p></div>
-    <span class="ce-tag">JSON</span>
-  </div>
-  <div id="ce-drop" class="ce-drop" tabindex="0" role="button" aria-label="Drop JSON file here or click to choose">
-    <strong>Drop JSON file here</strong><span>or click to choose · drag-drop kahin bhi is card par</span>
-    <input id="ce-file" type="file" accept=".json,application/json" hidden>
-  </div>
-  <label class="ce-label" for="ce-json">…or paste JSON</label>
-  <textarea id="ce-json" rows="5" aria-describedby="ce-message" spellcheck="false" placeholder='{"version":1,"videos":[{"url":"https://www.youtube.com/watch?v=…","segments":[{"name":"S1C1","start":"00:28","end":"00:34"}]}]}'></textarea>
-  <div class="ce-row ce-actions">
-    <input id="ce-label" type="text" maxlength="120" placeholder="Job name (optional)" aria-label="Job name">
-    <button class="ce-btn" id="ce-preview" type="button">Check JSON</button>
-    <button class="ce-btn primary" id="ce-start" type="button">Add to Queue &amp; Start</button>
-  </div>
-  <p class="ce-note" id="ce-message" role="status" aria-live="polite">Defaults permanent hain: 1080p30 CFR · parallel 2 · retry 1 · B-Roll Smart · Supporting Accurate · bane hue clips cache se skip.</p>
-</section>
+<nav class="studio-tabs ce-tabs" role="tablist" aria-label="Clip Extractor work">
+  <button type="button" role="tab" id="ce-tab-batch" data-ce-tab="batch" aria-selected="true" aria-controls="ce-batch" class="active">Batch Work</button>
+  <button type="button" role="tab" id="ce-tab-link" data-ce-tab="link" aria-selected="false" aria-controls="ce-import">Link Work</button>
+</nav>
 
-<section class="ce-card" aria-labelledby="ce-batch-title">
+<section class="ce-card" id="ce-batch" data-ce-panel="batch" role="tabpanel" aria-labelledby="ce-tab-batch">
   <div class="ce-card-head">
-    <div><h2 id="ce-batch-title">YouTube Batch</h2>
+    <div><h2 id="ce-batch-title">Batch Work · YouTube Batch</h2>
     <p class="ce-sub">Links with keywords — one per line: <code>link,keyword</code> (keyword optional, max 30 links).</p></div>
     <span class="ce-tag accent">Auto Select</span>
   </div>
@@ -102,6 +87,26 @@
   Audio off = B-Roll mute, on = source audio rakho.</p>
   <p class="ce-note" id="ce-batch-message" role="status" aria-live="polite"></p>
   <div id="ce-auto-result" class="ce-auto-result" hidden></div>
+</section>
+
+<section class="ce-card" id="ce-import" data-ce-panel="link" role="tabpanel" aria-labelledby="ce-tab-link" hidden data-csrf="{{ csrf_token }}" aria-labelledby="ce-import-title">
+  <div class="ce-card-head">
+    <div><h2 id="ce-import-title">Link Work · Import JSON</h2>
+    <p class="ce-sub">Supporting <code>S#C#</code> ya B-Roll descriptive JSON — dono alag files mein rakho, mixed reject hoga.</p></div>
+    <span class="ce-tag">JSON</span>
+  </div>
+  <div id="ce-drop" class="ce-drop" tabindex="0" role="button" aria-label="Drop JSON file here or click to choose">
+    <strong>Drop JSON file here</strong><span>or click to choose · drag-drop kahin bhi is card par</span>
+    <input id="ce-file" type="file" accept=".json,application/json" hidden>
+  </div>
+  <label class="ce-label" for="ce-json">…or paste JSON</label>
+  <textarea id="ce-json" rows="5" aria-describedby="ce-message" spellcheck="false" placeholder='{"version":1,"videos":[{"url":"https://www.youtube.com/watch?v=…","segments":[{"name":"S1C1","start":"00:28","end":"00:34"}]}]}'></textarea>
+  <div class="ce-row ce-actions">
+    <input id="ce-label" type="text" maxlength="120" placeholder="Job name (optional)" aria-label="Job name">
+    <button class="ce-btn" id="ce-preview" type="button">Check JSON</button>
+    <button class="ce-btn primary" id="ce-start" type="button">Add to Queue &amp; Start</button>
+  </div>
+  <p class="ce-note" id="ce-message" role="status" aria-live="polite">Defaults permanent hain: 1080p30 CFR · parallel 2 · retry 1 · B-Roll Smart · Supporting Accurate · bane hue clips cache se skip.</p>
 </section>
 
 <section class="ce-card" aria-labelledby="ce-queue-title">

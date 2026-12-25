@@ -325,11 +325,11 @@ class RouteTests(unittest.TestCase):
                 "stats": bt.selection_stats(selected, 90),
                 "failures": [], "candidates": 5}
         page = self.client.get("/clip-extractor")
-        for marker in ("YouTube Batch", "Auto Select", "Add to Queue",
+        for marker in ("Batch Work", "Link Work", "studio-tabs",
+                       "YouTube Batch", "Auto Select", "Add to Queue",
                        "link,keyword", "Pause after batch" if False else "Extraction Queue",
                        'id="ce-total"', 'id="ce-clips"', 'id="ce-audio"'):
             self.assertIn(marker, page.text)
-        self.assertNotIn("studio-tabs", page.text)
         with mock.patch.object(ce_core, "run_auto_select", return_value=fake), \
                 mock.patch.object(ce_core, "write_contact_sheet",
                                   return_value=None):

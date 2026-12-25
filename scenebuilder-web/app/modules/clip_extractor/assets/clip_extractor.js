@@ -21,6 +21,24 @@
       button.textContent = label;
     }
   }
+  // ---- Batch Work / Link Work sub-tabs (Studio tab style) ----
+  const ceTabs = [...document.querySelectorAll('[data-ce-tab]')];
+  function showCeTab(name) {
+    ceTabs.forEach(t => {
+      const on = t.dataset.ceTab === name;
+      t.classList.toggle('active', on);
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    document.querySelectorAll('[data-ce-panel]').forEach(panel => {
+      panel.hidden = panel.dataset.cePanel !== name;
+    });
+    try { localStorage.setItem('ce-tab', name); } catch (e) {}
+  }
+  ceTabs.forEach(t => t.addEventListener('click', () => showCeTab(t.dataset.ceTab)));
+  let savedTab = 'batch';
+  try { savedTab = localStorage.getItem('ce-tab') || 'batch'; } catch (e) {}
+  showCeTab(savedTab === 'link' ? 'link' : 'batch');
+
   let autoJobId = '';
   let autoSignature = '';
   let lastJobs = [];
