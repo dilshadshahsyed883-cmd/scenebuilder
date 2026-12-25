@@ -432,3 +432,107 @@ class ProxyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ApiTokenTests(unittest.TestCase):
+    def setUp(self):
+        import os
+        self.tmp = tempfile.TemporaryDirectory(dir=Path.home())
+        self._env = os.environ.get("CLIP_EXTRACTOR_DATA_ROOT")
+        os.environ["CLIP_EXTRACTOR_DATA_ROOT"] = self.tmp.name
+        self.app = create_app()
+        self.store = Store(Path(self.tmp.name))
+        self.store._extract = lambda clip, target, procs: target.write_bytes(b"ok")
+        self.app.state.clip_extractor_store = self.store
+        self.user = {"name": "alice", "admin": True}
+        self.app.state.identity_resolver = lambda _: Principal(
+            self.user["name"], is_admin=self.user["admin"],
+            is_active=True, concat_granted=True)
+        self.client = TestClient(self.app, base_url="https://testserver")
+        page = self.client.get("/clip-extractor")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("Muse Access", page.text)
+        self.csrf = page.cookies["clip_csrf"]
+
+    def tearDown(self):
+        import os
+        self.client.close()
+        self.store.pool.shutdown(wait=True)
+        if self._env is None:
+            os.environ.pop("CLIP_EXTRACTOR_DATA_ROOT", None)
+        else:
+            os.environ["CLIP_EXTRACTOR_DATA_ROOT"] = self._env
+        self.tmp.cleanup()
+
+    def post(self, path, body=None, headers=None):
+        return self.client.post(path, json=body or {},
+                                headers=headers or {"X-Clip-CSRF": self.csrf})
+
+    def test_token_lifecycle_and_scope(self):
+        import hashlib
+        import stat
+        status = self.client.get("/api/clip-extractor/api-token").json()
+        self.assertFalse(status["configured"])
+        self.assertNotIn("token", status)
+        # generate needs CSRF
+        self.assertEqual(self.client.post(
+            "/api/clip-extractor/api-token/generate", json={}).status_code, 403)
+        made = self.post("/api/clip-extractor/api-token/generate")
+        self.assertEqual(made.status_code, 200)
+        token = made.json()["token"]
+        self.assertTrue(token.startswith("ce_"))
+        # server stores hash only, 0600, never the full token
+        record_path = Path(self.tmp.name) / "api_token.json"
+        raw = record_path.read_text()
+        self.assertNotIn(token, raw)
+        record = json.loads(raw)
+        self.assertEqual(record["hash"],
+                         hashlib.sha256(token.encode()).hexdigest())
+        self.assertEqual(record["owner"], "alice")
+        self.assertEqual(stat.S_IMODE(record_path.stat().st_mode), 0o600)
+        status = self.client.get("/api/clip-extractor/api-token").json()
+        self.assertTrue(status["configured"])
+        self.assertNotIn(token, json.dumps(status))
+        bearer = {"Authorization": f"Bearer {token}"}
+        # alice makes a job in session; bearer (owner alice) sees it even
+        # when the session user is someone else
+        created = self.post("/api/clip-extractor/jobs",
+                            {"json_text": json.dumps(SUPPORTING),
+                             "label": "TokenJob"})
+        self.assertEqual(created.status_code, 200)
+        self.user["name"] = "bob"
+        jobs = self.client.get("/api/clip-extractor/jobs", headers=bearer)
+        self.assertEqual(jobs.status_code, 200)
+        self.assertEqual(len(jobs.json()["jobs"]), 1)
+        # bearer POST without CSRF works (preview)
+        preview = self.client.post(
+            "/api/clip-extractor/preview",
+            json={"json_text": json.dumps(SUPPORTING)}, headers=bearer)
+        self.assertEqual(preview.status_code, 200)
+        # wrong token 401
+        bad = self.client.get("/api/clip-extractor/jobs",
+                              headers={"Authorization": "Bearer ce_wrong"})
+        self.assertEqual(bad.status_code, 401)
+        # bearer never reaches proxy, page or token management
+        self.assertEqual(self.client.get(
+            "/api/clip-extractor/proxy", headers=bearer).status_code, 403)
+        self.assertEqual(self.client.post(
+            "/api/clip-extractor/proxy", json={}, headers=bearer).status_code, 403)
+        self.assertEqual(self.client.get(
+            "/clip-extractor", headers=bearer).status_code, 403)
+        self.assertEqual(self.client.post(
+            "/api/clip-extractor/api-token/generate", json={},
+            headers=bearer).status_code, 403)
+        # revoke (admin session) then bearer is dead
+        self.user["name"] = "alice"
+        revoked = self.post("/api/clip-extractor/api-token/revoke")
+        self.assertFalse(revoked.json()["configured"])
+        self.assertEqual(self.client.get(
+            "/api/clip-extractor/jobs", headers=bearer).status_code, 401)
+
+    def test_non_admin_cannot_manage_token(self):
+        self.user["admin"] = False
+        self.assertEqual(self.client.get(
+            "/api/clip-extractor/api-token").status_code, 403)
+        self.assertEqual(self.post(
+            "/api/clip-extractor/api-token/generate").status_code, 403)

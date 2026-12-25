@@ -308,3 +308,51 @@
     } catch (e) { note.textContent = e.message; }
   });
 })();
+
+// Muse Access popup: token shown once, server stores hash only.
+(() => {
+  const dialog = document.getElementById('ce-token-dialog');
+  if (!dialog) return;
+  const csrf = document.getElementById('ce-import').dataset.csrf;
+  const status = document.getElementById('ce-token-status');
+  const note = document.getElementById('ce-token-message');
+  const value = document.getElementById('ce-token-value');
+  async function call(path, body) {
+    const res = await fetch(path, body ? {method:'POST',
+      headers:{'Content-Type':'application/json','X-Clip-CSRF':csrf},
+      body:JSON.stringify(body)} : {});
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || ('Request failed ' + res.status));
+    return data;
+  }
+  function show(d) {
+    status.textContent = d.configured
+      ? 'Token ON · bana tha ' + String(d.created || '').slice(0, 10) + ' · full token dobara nahi milega'
+      : 'Token nahi hai — Generate dabao.';
+  }
+  document.getElementById('ce-token-open').addEventListener('click', async () => {
+    value.value = ''; note.textContent = '';
+    dialog.showModal();
+    try { show(await call('/api/clip-extractor/api-token')); }
+    catch (e) { status.textContent = e.message; }
+  });
+  document.getElementById('ce-token-close').addEventListener('click', () => { value.value = ''; dialog.close(); });
+  document.getElementById('ce-token-generate').addEventListener('click', async () => {
+    try {
+      const d = await call('/api/clip-extractor/api-token/generate', {});
+      value.value = d.token; show(d);
+      note.textContent = 'Token copy karke secure vault mein rakho. Purana token ab band hai.';
+    } catch (e) { note.textContent = e.message; }
+  });
+  document.getElementById('ce-token-copy').addEventListener('click', async () => {
+    if (!value.value) { note.textContent = 'Pehle Generate dabao.'; return; }
+    try { await navigator.clipboard.writeText(value.value); note.textContent = 'Copied.'; }
+    catch (e) { value.select(); note.textContent = 'Select kar diya, Ctrl+C dabao.'; }
+  });
+  document.getElementById('ce-token-revoke').addEventListener('click', async () => {
+    try {
+      show(await call('/api/clip-extractor/api-token/revoke', {}));
+      value.value = ''; note.textContent = 'Token revoke ho gaya. API access band hai.';
+    } catch (e) { note.textContent = e.message; }
+  });
+})();

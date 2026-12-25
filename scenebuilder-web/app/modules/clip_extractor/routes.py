@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.auth import Principal, current_principal
 from app.contracts.navigation import CLIP_EXTRACTOR
+from .api_token import generate_token, revoke_token, token_status, verify_token
 from .batch import BatchError, parse_link_keyword, validate_settings
 from .core import (ClipError, MAX_JSON_BYTES, get_store, owner_key,
                    parse_payload, public_job, worker_health)
@@ -25,7 +26,39 @@ _CSRF = re.compile(r"[A-Za-z0-9_-]{43,128}\Z")
 router = APIRouter()
 
 
+def _bearer(request: Request) -> str | None:
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return None
+
+
+async def clip_principal(request: Request) -> Principal:
+    """Session principal, or Muse Access bearer token (owner-scoped).
+
+    Bearer works only on the job/batch API routes that use this
+    dependency. Proxy, token management and the page keep session-only
+    dependencies and reject bearer outright via _no_bearer.
+    """
+    token = _bearer(request)
+    if token is not None:
+        owner = verify_token(token)
+        if owner is None:
+            raise HTTPException(401, "Invalid or revoked API token")
+        request.state.clip_bearer = True
+        return Principal(owner, is_admin=False, is_active=True,
+                         concat_granted=True)
+    return await current_principal(request)
+
+
+def _no_bearer(request: Request):
+    if _bearer(request) is not None:
+        raise HTTPException(403, "API token cannot access this endpoint")
+
+
 def _csrf(request: Request):
+    if getattr(request.state, "clip_bearer", False):
+        return
     actual = request.headers.get("X-Clip-CSRF", "")
     expected = request.cookies.get("clip_csrf", "")
     if not _CSRF.fullmatch(expected or "") or not hmac.compare_digest(actual, expected or ""):
@@ -63,6 +96,7 @@ def _parsed(data: dict) -> dict:
 
 @router.get("/clip-extractor")
 async def page(request: Request, principal: Principal = Depends(current_principal)):
+    _no_bearer(request)
     token = request.cookies.get("clip_csrf", "")
     if not _CSRF.fullmatch(token or ""):
         token = secrets.token_urlsafe(32)
@@ -94,7 +128,7 @@ async def styles(_: Principal = Depends(current_principal)):
 
 
 @router.post("/api/clip-extractor/preview")
-async def preview(request: Request, _: Principal = Depends(current_principal)):
+async def preview(request: Request, _: Principal = Depends(clip_principal)):
     _csrf(request)
     parsed = _parsed(await _body(request))
     return {"kind": parsed["kind"], "count": parsed["count"],
@@ -103,7 +137,7 @@ async def preview(request: Request, _: Principal = Depends(current_principal)):
 
 
 @router.get("/api/clip-extractor/jobs")
-async def list_jobs(request: Request, principal: Principal = Depends(current_principal)):
+async def list_jobs(request: Request, principal: Principal = Depends(clip_principal)):
     store = get_store(request.app)
     owner = owner_key(principal.username)
     jobs = await run_in_threadpool(store.load, owner)
@@ -111,7 +145,7 @@ async def list_jobs(request: Request, principal: Principal = Depends(current_pri
 
 
 @router.post("/api/clip-extractor/jobs")
-async def create_job(request: Request, principal: Principal = Depends(current_principal)):
+async def create_job(request: Request, principal: Principal = Depends(clip_principal)):
     _csrf(request)
     data = await _body(request)
     parsed = _parsed(data)
@@ -127,7 +161,7 @@ async def create_job(request: Request, principal: Principal = Depends(current_pr
 
 @router.post("/api/clip-extractor/jobs/{job_id}/action")
 async def job_action(job_id: str, request: Request,
-                     principal: Principal = Depends(current_principal)):
+                     principal: Principal = Depends(clip_principal)):
     _csrf(request)
     data = await _body(request)
     store = get_store(request.app)
@@ -152,7 +186,7 @@ async def job_action(job_id: str, request: Request,
 
 @router.get("/api/clip-extractor/jobs/{job_id}/zip")
 async def download_zip(job_id: str, request: Request,
-                       principal: Principal = Depends(current_principal)):
+                       principal: Principal = Depends(clip_principal)):
     store = get_store(request.app)
     owner = owner_key(principal.username)
     try:
@@ -181,7 +215,7 @@ def _batch(data: dict):
 
 @router.post("/api/clip-extractor/batch/preview")
 async def batch_preview(request: Request,
-                        _: Principal = Depends(current_principal)):
+                        _: Principal = Depends(clip_principal)):
     _csrf(request)
     rows, warnings, settings = _batch(await _body(request))
     return {"sources": len(rows), "warnings": warnings, "settings": settings,
@@ -190,7 +224,7 @@ async def batch_preview(request: Request,
 
 @router.post("/api/clip-extractor/batch/auto-select")
 async def batch_auto_select(request: Request,
-                            principal: Principal = Depends(current_principal)):
+                            principal: Principal = Depends(clip_principal)):
     _csrf(request)
     rows, warnings, settings = _batch(await _body(request))
     store = get_store(request.app)
@@ -205,7 +239,7 @@ async def batch_auto_select(request: Request,
 
 @router.post("/api/clip-extractor/batch/start")
 async def batch_start(request: Request,
-                      principal: Principal = Depends(current_principal)):
+                      principal: Principal = Depends(clip_principal)):
     _csrf(request)
     data = await _body(request)
     rows, warnings, settings = _batch(data)
@@ -228,7 +262,7 @@ async def batch_start(request: Request,
 
 @router.get("/api/clip-extractor/jobs/{job_id}/json")
 async def download_json(job_id: str, request: Request,
-                        principal: Principal = Depends(current_principal)):
+                        principal: Principal = Depends(clip_principal)):
     store = get_store(request.app)
     job = await run_in_threadpool(
         store.get_job, owner_key(principal.username), job_id)
@@ -245,7 +279,7 @@ async def download_json(job_id: str, request: Request,
 
 @router.get("/api/clip-extractor/jobs/{job_id}/contact-sheet")
 async def download_contact(job_id: str, request: Request,
-                           principal: Principal = Depends(current_principal)):
+                           principal: Principal = Depends(clip_principal)):
     store = get_store(request.app)
     owner = owner_key(principal.username)
     job = await run_in_threadpool(store.get_job, owner, job_id)
@@ -268,13 +302,16 @@ from .download import (DownloadError, clear_proxy_config, load_proxy_config,
 
 
 @router.get("/api/clip-extractor/proxy")
-async def get_proxy(principal: Principal = Depends(current_principal)):
+async def get_proxy(request: Request,
+                    principal: Principal = Depends(current_principal)):
+    _no_bearer(request)
     return {**proxy_status(), "is_admin": principal.is_admin}
 
 
 @router.post("/api/clip-extractor/proxy")
 async def save_proxy(request: Request,
                      principal: Principal = Depends(admin_principal)):
+    _no_bearer(request)
     _csrf(request)
     data = await _body(request)
     enabled = bool(data.get("enabled"))
@@ -296,6 +333,7 @@ async def save_proxy(request: Request,
 @router.post("/api/clip-extractor/proxy/test")
 async def test_proxy_route(request: Request,
                            principal: Principal = Depends(admin_principal)):
+    _no_bearer(request)
     _csrf(request)
     data = await _body(request)
     url = str(data.get("url") or "").strip() or (resolve_proxy() or "")
@@ -311,6 +349,34 @@ async def test_proxy_route(request: Request,
 @router.post("/api/clip-extractor/proxy/clear")
 async def clear_proxy(request: Request,
                       principal: Principal = Depends(admin_principal)):
+    _no_bearer(request)
     _csrf(request)
     await run_in_threadpool(clear_proxy_config)
     return {**proxy_status(), "is_admin": True}
+
+
+# -- Muse Access API token (admin session only, never bearer) ----------
+@router.get("/api/clip-extractor/api-token")
+async def get_api_token(request: Request,
+                        principal: Principal = Depends(admin_principal)):
+    _no_bearer(request)
+    return {**token_status(), "is_admin": True}
+
+
+@router.post("/api/clip-extractor/api-token/generate")
+async def generate_api_token(request: Request,
+                             principal: Principal = Depends(admin_principal)):
+    _no_bearer(request)
+    _csrf(request)
+    token = await run_in_threadpool(generate_token, principal.username)
+    # Full token shown exactly once, in this response only.
+    return {"token": token, **token_status()}
+
+
+@router.post("/api/clip-extractor/api-token/revoke")
+async def revoke_api_token(request: Request,
+                           principal: Principal = Depends(admin_principal)):
+    _no_bearer(request)
+    _csrf(request)
+    await run_in_threadpool(revoke_token)
+    return token_status()

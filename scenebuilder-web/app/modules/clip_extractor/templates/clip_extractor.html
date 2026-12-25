@@ -26,6 +26,7 @@
     <span class="ce-pill ok" id="ce-health">{% if health.yt_dlp and health.ffmpeg %}Worker ready · 1080p · parallel 2{% else %}Worker missing {% if not health.yt_dlp %}yt-dlp {% endif %}{% if not health.ffmpeg %}ffmpeg{% endif %}{% endif %}</span>
     <span class="ce-pill {% if health.proxy %}ok{% else %}warn{% endif %}" id="ce-proxy-pill">Proxy {% if health.proxy %}on{% else %}not configured{% endif %}</span>
     <button class="ce-btn small" id="ce-proxy-open" type="button">Proxy Settings</button>
+    <button class="ce-btn small" id="ce-token-open" type="button">Muse Access</button>
   </div>
 </div>
 
@@ -43,6 +44,21 @@
     <button class="ce-btn danger" id="ce-proxy-clear" type="button">Clear</button>
     <button class="ce-btn" id="ce-proxy-close" type="button">Close</button>
     <button class="ce-btn primary" id="ce-proxy-save" type="button">Save</button>
+  </div>
+</dialog>
+
+<dialog id="ce-token-dialog" class="ce-dialog" aria-labelledby="ce-token-title">
+  <h2 id="ce-token-title">Muse Access</h2>
+  <p class="ce-note" id="ce-token-status">Loading…</p>
+  <p class="ce-note">API token sirf Clip Extractor jobs ke liye hai. Generate karne par token sirf ek dafa dikhega — usay secure vault mein rakho, chat mein kabhi mat bhejo. Proxy aur admin token se band rehte hain.</p>
+  <label class="ce-label" for="ce-token-value">New token (ek dafa)</label>
+  <input id="ce-token-value" type="text" readonly autocomplete="off" spellcheck="false" placeholder="Generate dabane par yahan aayega">
+  <p class="ce-note" id="ce-token-message" role="status" aria-live="polite"></p>
+  <div class="ce-row ce-actions">
+    <button class="ce-btn" id="ce-token-copy" type="button">Copy</button>
+    <button class="ce-btn danger" id="ce-token-revoke" type="button">Revoke</button>
+    <button class="ce-btn" id="ce-token-close" type="button">Close</button>
+    <button class="ce-btn primary" id="ce-token-generate" type="button">Generate / Rotate</button>
   </div>
 </dialog>
 
