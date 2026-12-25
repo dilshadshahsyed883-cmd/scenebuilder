@@ -66,7 +66,7 @@
 <dialog id="ce-webhook-dialog" class="ce-dialog" aria-labelledby="ce-webhook-title">
   <h2 id="ce-webhook-title">Webhook</h2>
   <p class="ce-note" id="ce-webhook-status">Loading…</p>
-  <p class="ce-note">Transcript ya clip job complete/fail honay par is URL par signed khabar jayegi, taake baar baar check na karna paray. Sirf job counts jate hain, proxy ya token kabhi nahi. Saved URL dobara nahi dikhta, blank chhoro to wohi rahega.{% if not principal.is_admin %} Only an admin can change webhook settings.{% endif %}</p>
+  <p class="ce-note">Transcript ya clip job complete/fail honay par is URL par signed khabar jayegi, taake baar baar check na karna paray. Sirf job counts jate hain, proxy ya token kabhi nahi. Saved URL dobara nahi dikhta, blank chhoro to wohi rahega. HyperFame Settings mein inbox URL <code>https://concat.scenebuilder.online/api/clip-extractor/webhook-inbox</code> lagao aur yehi signing secret rakho; Muse events inbox se parh kar report karega.{% if not principal.is_admin %} Only an admin can change webhook settings.{% endif %}</p>
   <label class="ce-check"><input type="checkbox" id="ce-webhook-enabled" checked> Webhook on</label>
   <label class="ce-label" for="ce-webhook-url">Webhook URL (https)</label>
   <input id="ce-webhook-url" type="password" aria-describedby="ce-webhook-message" autocomplete="off" spellcheck="false" placeholder="https://discord.com/api/webhooks/…">

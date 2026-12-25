@@ -442,7 +442,8 @@ async def revoke_api_token(request: Request,
 
 
 # -- Outbound webhook (admin session only, never bearer) ---------------
-from .webhook import (WebhookError, clear_webhook, save_webhook,
+from .webhook import (WebhookError, ack_event, clear_webhook,
+                      list_events, receive_inbox, save_webhook,
                       test_ping, webhook_status)
 
 
@@ -494,3 +495,44 @@ async def clear_webhook_route(request: Request,
     _csrf(request)
     status = await run_in_threadpool(clear_webhook)
     return {**status, "is_admin": True}
+
+
+@router.post("/api/clip-extractor/webhook-inbox")
+async def webhook_inbox(request: Request):
+    """External signed events (e.g. HyperFame on the PC). No session,
+    no bearer: X-HyperFame-Signature with the shared secret is the
+    auth, plus payload cap and replay window in receive_inbox."""
+    if int(request.headers.get("content-length") or 0) > 64 * 1024:
+        raise HTTPException(413, "Event larger than 64 KB")
+    raw = await request.body()
+    try:
+        return await run_in_threadpool(
+            receive_inbox, raw,
+            request.headers.get("X-HyperFame-Signature", ""))
+    except WebhookError as exc:
+        status = 401 if "signature" in str(exc) else 400
+        raise HTTPException(status, str(exc)) from None
+
+
+@router.get("/api/clip-extractor/events")
+async def get_events(request: Request,
+                     principal: Principal = Depends(clip_principal)):
+    """Muse reads here with its bearer token: ?since=<received_at or
+    last event_id>&unacked=1. Owner-scoped like jobs."""
+    since = request.query_params.get("since") or None
+    unacked = request.query_params.get("unacked") in ("1", "true", "yes")
+    events = await run_in_threadpool(
+        list_events, owner_key(principal.username), since, unacked)
+    return {"events": events,
+            "cursor": events[-1]["received_at"] if events else since}
+
+
+@router.post("/api/clip-extractor/events/{event_id}/ack")
+async def ack_event_route(event_id: str, request: Request,
+                          principal: Principal = Depends(clip_principal)):
+    _csrf(request)  # bearer exempt, session needs CSRF
+    found = await run_in_threadpool(
+        ack_event, owner_key(principal.username), event_id)
+    if not found:
+        raise HTTPException(404, "Event not found")
+    return {"acked": event_id}

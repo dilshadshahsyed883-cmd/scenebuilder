@@ -1009,3 +1009,125 @@ class WebhookRouteTests(unittest.TestCase):
         self.user["admin"] = True
         cleared = self.post("/api/clip-extractor/webhook/clear")
         self.assertFalse(cleared.json()["configured"])
+
+
+class WebhookInboxTests(unittest.TestCase):
+    def setUp(self):
+        import os
+        self.tmp = tempfile.TemporaryDirectory(dir=Path.home())
+        self._env = os.environ.get("CLIP_EXTRACTOR_DATA_ROOT")
+        os.environ["CLIP_EXTRACTOR_DATA_ROOT"] = self.tmp.name
+        self.app = create_app()
+        self.user = {"name": "alice", "admin": True}
+        self.app.state.identity_resolver = lambda _: Principal(
+            self.user["name"], is_admin=self.user["admin"],
+            is_active=True, concat_granted=True)
+        self.client = TestClient(self.app, base_url="https://testserver")
+        page = self.client.get("/clip-extractor")
+        self.csrf = page.cookies["clip_csrf"]
+        self.secret = self.client.post(
+            "/api/clip-extractor/webhook",
+            json={"url": "https://hooks.example.com/x", "enabled": True},
+            headers={"X-Clip-CSRF": self.csrf}).json()["secret"]
+        token = self.client.post(
+            "/api/clip-extractor/api-token/generate", json={},
+            headers={"X-Clip-CSRF": self.csrf}).json()["token"]
+        self.bearer = {"Authorization": f"Bearer {token}"}
+
+    def tearDown(self):
+        import os
+        self.client.close()
+        if self._env is None:
+            os.environ.pop("CLIP_EXTRACTOR_DATA_ROOT", None)
+        else:
+            os.environ["CLIP_EXTRACTOR_DATA_ROOT"] = self._env
+        self.tmp.cleanup()
+
+    def _signed(self, payload, secret=None):
+        raw = json.dumps(payload).encode()
+        return raw, {"Content-Type": "application/json",
+                     "X-HyperFame-Signature":
+                     wh.sign(secret or self.secret, raw)}
+
+    def _event(self, event_id="evt1", minutes_ago=0, **extra):
+        from datetime import datetime, timedelta, timezone
+        when = datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)
+        return {"event_id": event_id, "event": "render.completed",
+                "job_id": "job9", "status": "done",
+                "counts": {"total": 1, "succeeded": 1, "failed": 0},
+                "completed_at": when.isoformat(),
+                "download_path": "/api/clip-extractor/jobs/job9/zip",
+                **extra}
+
+    def test_inbox_signature_duplicate_replay_and_limits(self):
+        raw, headers = self._signed(self._event(secret="leak-me",
+                                                 proxy="http://x"))
+        made = self.client.post("/api/clip-extractor/webhook-inbox",
+                                content=raw, headers=headers)
+        self.assertEqual(made.status_code, 200)
+        self.assertFalse(made.json()["duplicate"])
+        # duplicate event_id ignored, not stored twice
+        again = self.client.post("/api/clip-extractor/webhook-inbox",
+                                 content=raw, headers=headers)
+        self.assertTrue(again.json()["duplicate"])
+        # bad signature 401, stale timestamp 400, oversize 413
+        raw2, bad = self._signed(self._event("evt2"), secret="whsec_wrong")
+        self.assertEqual(self.client.post(
+            "/api/clip-extractor/webhook-inbox", content=raw2,
+            headers=bad).status_code, 401)
+        raw3, headers3 = self._signed(self._event("evt3", minutes_ago=60))
+        self.assertEqual(self.client.post(
+            "/api/clip-extractor/webhook-inbox", content=raw3,
+            headers=headers3).status_code, 400)
+        big = b"x" * (64 * 1024 + 1)
+        self.assertEqual(self.client.post(
+            "/api/clip-extractor/webhook-inbox", content=big,
+            headers={"X-HyperFame-Signature":
+                     wh.sign(self.secret, big)}).status_code, 413)
+        # bearer reads owner-scoped, extra fields dropped, no secret leak
+        events = self.client.get("/api/clip-extractor/events?unacked=1",
+                                 headers=self.bearer).json()["events"]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["source"], "inbox")
+        self.assertNotIn("secret", events[0])
+        self.assertNotIn("proxy", events[0])
+        self.assertNotIn(self.secret, json.dumps(events))
+
+    def test_events_ack_since_and_owner_scope(self):
+        for eid in ("a1", "a2"):
+            raw, headers = self._signed(self._event(eid))
+            self.client.post("/api/clip-extractor/webhook-inbox",
+                             content=raw, headers=headers)
+        events = self.client.get("/api/clip-extractor/events",
+                                 headers=self.bearer).json()
+        self.assertEqual([e["event_id"] for e in events["events"]],
+                         ["a1", "a2"])
+        since = self.client.get("/api/clip-extractor/events?since=a1",
+                                headers=self.bearer).json()["events"]
+        self.assertEqual([e["event_id"] for e in since], ["a2"])
+        # ack with bearer (no CSRF), then unacked list shrinks
+        acked = self.client.post("/api/clip-extractor/events/a1/ack",
+                                 json={}, headers=self.bearer)
+        self.assertEqual(acked.status_code, 200)
+        left = self.client.get("/api/clip-extractor/events?unacked=1",
+                               headers=self.bearer).json()["events"]
+        self.assertEqual([e["event_id"] for e in left], ["a2"])
+        self.assertEqual(self.client.post(
+            "/api/clip-extractor/events/nope/ack", json={},
+            headers=self.bearer).status_code, 404)
+        # no auth at all cannot read events
+        self.user["name"] = "mallory"
+        self.assertEqual(
+            wh.list_events(owner_key("mallory")), [])
+
+    def test_web_own_events_land_in_inbox_without_outbound(self):
+        wh.clear_webhook()  # no outbound config at all
+        wh.emit(owner_key("alice"), "transcript.completed", "tjob",
+                "done", {"total": 54, "succeeded": 54, "failed": 0},
+                download_path="/api/clip-extractor/transcripts/tjob/zip")
+        events = self.client.get("/api/clip-extractor/events?unacked=1",
+                                 headers=self.bearer).json()["events"]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["event"], "transcript.completed")
+        self.assertEqual(events[0]["source"], "web")
+        self.assertEqual(events[0]["counts"]["succeeded"], 54)

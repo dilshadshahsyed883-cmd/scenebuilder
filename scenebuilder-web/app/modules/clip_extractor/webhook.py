@@ -243,12 +243,15 @@ def emit(owner_key: str, event: str, job_id: str, status: str,
     """Fire-and-forget from job workers. No-op unless enabled and the
     job belongs to the owner who configured the webhook."""
     try:
+        payload = build_payload(event, job_id, status, counts,
+                                created_at, download_path)
+        # Inbox first: Muse reads web's own events from one place,
+        # whether or not an outbound webhook URL is configured.
+        record_event(owner_key, payload, "web")
         config = _load()
         if not config or not config.get("enabled") \
                 or config.get("owner") != owner_key:
             return
-        payload = build_payload(event, job_id, status, counts,
-                                created_at, download_path)
         threading.Thread(target=deliver, args=(payload, config),
                          daemon=True, name="clip-webhook").start()
     except Exception:  # a webhook problem must never fail a job
@@ -266,3 +269,156 @@ def test_ping() -> dict:
     # Unique per ping so receivers do not dedupe real test clicks.
     payload["event_id"] = secrets.token_hex(16)
     return deliver(payload, config)
+
+
+# -- Event inbox --------------------------------------------------------
+# Muse reads job events from here with its bearer token instead of
+# polling jobs. Web's own transcript/clip events are written directly;
+# external senders (HyperFame on the PC) POST signed events to
+# /api/clip-extractor/webhook-inbox with the same shared secret.
+# Events are owner-scoped, deduped by event_id, acked once reported.
+MAX_INBOX_BYTES = 64 * 1024
+MAX_EVENTS_KEPT = 500
+REPLAY_WINDOW_SECONDS = 600
+
+
+def _events_path(owner_key: str) -> Path:
+    return _data_root() / "owners" / owner_key / "events.json"
+
+
+def _load_events(owner_key: str) -> list[dict]:
+    try:
+        data = json.loads(_events_path(owner_key).read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _save_events(owner_key: str, events: list[dict]) -> None:
+    path = _events_path(owner_key)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(events[-MAX_EVENTS_KEPT:]), encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    os.chmod(path, 0o600)
+
+
+def sanitize_event(payload) -> dict:
+    """Keep only known fields, capped. Anything else (secrets, URLs,
+    owner data a sender stuffed in) is dropped, never stored."""
+    if not isinstance(payload, dict):
+        raise WebhookError("Event must be a JSON object")
+    event_id = str(payload.get("event_id") or "")[:64]
+    event = str(payload.get("event") or "")[:80]
+    if not event_id or not event:
+        raise WebhookError("Event needs event_id and event")
+    counts = payload.get("counts") if isinstance(
+        payload.get("counts"), dict) else {}
+    clean_counts = {}
+    for key in ("total", "succeeded", "failed"):
+        try:
+            clean_counts[key] = max(0, min(int(counts.get(key, 0)), 100000))
+        except (TypeError, ValueError):
+            clean_counts[key] = 0
+    download = payload.get("download_path")
+    return {
+        "event_id": event_id, "event": event,
+        "job_id": str(payload.get("job_id") or "")[:64],
+        "status": str(payload.get("status") or "")[:40],
+        "counts": clean_counts,
+        "created_at": str(payload.get("created_at") or "")[:40] or None,
+        "completed_at": str(payload.get("completed_at")
+                            or payload.get("sent_at") or "")[:40] or None,
+        "download_path": (str(download)[:200]
+                          if isinstance(download, str)
+                          and download.startswith("/") else None),
+    }
+
+
+def record_event(owner_key: str, payload: dict, source: str) -> bool:
+    """Store one event. Returns False when event_id is a duplicate."""
+    clean = sanitize_event(payload)
+    with _LOCK:
+        events = _load_events(owner_key)
+        if any(e.get("event_id") == clean["event_id"] for e in events):
+            return False
+        clean["source"] = source
+        clean["received_at"] = datetime.now(timezone.utc).isoformat()
+        clean["acked"] = False
+        events.append(clean)
+        _save_events(owner_key, events)
+    return True
+
+
+def _parse_time(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def receive_inbox(raw_body: bytes, signature: str) -> dict:
+    """Verify + store an external signed event. Raises WebhookError
+    with a safe message; never echoes secret or payload back."""
+    if len(raw_body) > MAX_INBOX_BYTES:
+        raise WebhookError("Event larger than 64 KB")
+    config = _load()
+    if not config:
+        raise WebhookError("Webhook is not configured on the server")
+    expected = sign(config["secret"], raw_body)
+    if not signature or not hmac.compare_digest(signature, expected):
+        raise WebhookError("Bad webhook signature")
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise WebhookError("Event body must be JSON") from None
+    clean = sanitize_event(payload)
+    with _LOCK:
+        existing = _load_events(config["owner"])
+    if any(e.get("event_id") == clean["event_id"] for e in existing):
+        return {"ok": True, "duplicate": True, "event_id": clean["event_id"]}
+    sent = _parse_time(clean["completed_at"])
+    if sent is None:
+        raise WebhookError(
+            "Event needs a fresh completed_at/sent_at timestamp")
+    skew = abs((datetime.now(timezone.utc) - sent).total_seconds())
+    if skew > REPLAY_WINDOW_SECONDS:
+        raise WebhookError("Event timestamp outside replay window")
+    stored = record_event(config["owner"], clean, "inbox")
+    return {"ok": True, "duplicate": not stored,
+            "event_id": clean["event_id"]}
+
+
+def list_events(owner_key: str, since: str | None = None,
+                unacked_only: bool = False, limit: int = 100) -> list[dict]:
+    events = _load_events(owner_key)
+    if since:
+        since_dt = _parse_time(since)
+        if since_dt is not None:
+            events = [e for e in events
+                      if (_parse_time(e.get("received_at")) or since_dt)
+                      > since_dt]
+        else:  # treat as last seen event_id cursor
+            ids = [e.get("event_id") for e in events]
+            if since in ids:
+                events = events[ids.index(since) + 1:]
+    if unacked_only:
+        events = [e for e in events if not e.get("acked")]
+    return events[-max(1, min(limit, 500)):]
+
+
+def ack_event(owner_key: str, event_id: str) -> bool:
+    with _LOCK:
+        events = _load_events(owner_key)
+        found = False
+        for event in events:
+            if event.get("event_id") == event_id:
+                event["acked"] = True
+                found = True
+        if found:
+            _save_events(owner_key, events)
+    return found
