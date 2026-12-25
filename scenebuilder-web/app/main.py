@@ -12,6 +12,7 @@ from app.modules.dashboard.providers import ConcatDashboardProvider, UploaderDas
 from app.modules.concat.routes import router as concat_router
 from app.modules.uploader.routes import router as uploader_router
 from app.modules.admin.routes import router as admin_router
+from app.modules.clip_extractor.routes import router as clip_extractor_router
 
 def create_app():
     settings = load_settings()
@@ -25,6 +26,7 @@ def create_app():
     app.include_router(concat_router)
     app.include_router(uploader_router)
     app.include_router(admin_router)
+    app.include_router(clip_extractor_router)
 
     @app.middleware("http")
     async def renew_admin_cookie(request: Request, call_next):
@@ -51,7 +53,8 @@ def create_app():
         page = path in {"/", "/dashboard", "/admin", "/concat", "/concat/", "/cloud-render/",
                         "/concat/production", "/concat/media", "/concat/gpu-config",
                         "/concat-uploader", "/concat-uploader/", "/concat-uploader/sheets-sync",
-                        "/concat-uploader/channels", "/concat-uploader/upload-engine", "/concat-uploader/queue"}
+                        "/concat-uploader/channels", "/concat-uploader/upload-engine", "/concat-uploader/queue",
+                        "/clip-extractor"}
         if exc.status_code == 401 and request.method == "GET" and page and (path == "/" or "text/html" in request.headers.get("accept", "")):
             return RedirectResponse("/auth/login", status_code=303, headers={"Cache-Control": "no-store"})
         return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)

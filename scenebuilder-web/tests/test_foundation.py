@@ -29,7 +29,7 @@ class FoundationTests(unittest.TestCase):
         for page in PAGES:
             with self.subTest(page=page.key):
                 res = self.client.get(page.path)
-                allowed = page.key in ("production", "media")
+                allowed = page.key in ("production", "media", "clip-extractor")
                 self.assertEqual(res.status_code, 200 if allowed else 403)
                 if allowed:
                     self.assertIn(page.title, res.text)
@@ -55,8 +55,8 @@ class FoundationTests(unittest.TestCase):
     def test_exact_top_level_navigation_and_mobile_shell(self):
         self.app.state.identity_resolver = lambda _: Principal("alice", is_active=True, is_admin=True, concat_granted=True)
         page = self.client.get("/dashboard").text
-        self.assertEqual(page.count('class="nav-group"'), 3)
-        for name in ("Dashboard", "SceneBuilder Studio", "Admin"):
+        self.assertEqual(page.count('class="nav-group"'), 4)
+        for name in ("Dashboard", "SceneBuilder Studio", "Clip Extractor", "Admin"):
             self.assertIn(name, page)
         sidebar = page.split('<nav id="sidebar"', 1)[1].split('</nav>', 1)[0]
         self.assertNotIn("Sheets Sync", sidebar)

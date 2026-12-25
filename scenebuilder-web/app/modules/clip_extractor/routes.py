@@ -1,0 +1,168 @@
+"""Clip Extractor page + owner-scoped API. Same auth/CSRF pattern as concat."""
+from __future__ import annotations
+
+import hmac
+import re
+import secrets
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse
+from fastapi.templating import Jinja2Templates
+from starlette.concurrency import run_in_threadpool
+
+from app.auth import Principal, current_principal
+from app.contracts.navigation import CLIP_EXTRACTOR
+from .core import (ClipError, MAX_JSON_BYTES, get_store, owner_key,
+                   parse_payload, public_job, worker_health)
+
+_BASE = Path(__file__).resolve().parent
+_TEMPLATES = Jinja2Templates(directory=str(_BASE / "templates"))
+_CSRF = re.compile(r"[A-Za-z0-9_-]{43,128}\Z")
+
+router = APIRouter()
+
+
+def _csrf(request: Request):
+    actual = request.headers.get("X-Clip-CSRF", "")
+    expected = request.cookies.get("clip_csrf", "")
+    if not _CSRF.fullmatch(expected or "") or not hmac.compare_digest(actual, expected or ""):
+        raise HTTPException(403, "Clip Extractor CSRF token required")
+    origin = request.app.state.settings.origin
+    for header in ("origin", "referer"):
+        supplied = request.headers.get(header)
+        if supplied:
+            parsed = urlsplit(supplied)
+            if parsed.scheme + "://" + parsed.netloc != origin:
+                raise HTTPException(403, "Cross-origin request denied")
+
+
+async def _body(request: Request) -> dict:
+    if int(request.headers.get("content-length") or 0) > MAX_JSON_BYTES + 65536:
+        raise HTTPException(413, "JSON larger than 2 MB")
+    try:
+        data = await request.json()
+    except Exception:
+        raise HTTPException(400, "Request body must be JSON") from None
+    if not isinstance(data, dict):
+        raise HTTPException(400, "Request body must be a JSON object")
+    return data
+
+
+def _parsed(data: dict) -> dict:
+    text = data.get("json_text")
+    if not isinstance(text, str) or not text.strip():
+        raise HTTPException(400, "Paste or drop a clips JSON first")
+    try:
+        return parse_payload(text)
+    except ClipError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@router.get("/clip-extractor")
+async def page(request: Request, principal: Principal = Depends(current_principal)):
+    token = request.cookies.get("clip_csrf", "")
+    if not _CSRF.fullmatch(token or ""):
+        token = secrets.token_urlsafe(32)
+    reply = _TEMPLATES.TemplateResponse(
+        request=request, name="clip_extractor.html",
+        context={"principal": principal, "page": CLIP_EXTRACTOR[0],
+                 "csrf_token": token, "health": worker_health()},
+        headers={"Cache-Control": "private,no-store",
+                 "X-Content-Type-Options": "nosniff"})
+    reply.set_cookie("clip_csrf", token, secure=True, httponly=True,
+                     samesite="strict", path="/")
+    return reply
+
+
+@router.get("/clip-extractor/assets/clip_extractor.js")
+async def script(_: Principal = Depends(current_principal)):
+    return FileResponse(_BASE / "assets" / "clip_extractor.js",
+                        media_type="application/javascript",
+                        headers={"Cache-Control": "private,no-store",
+                                 "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/clip-extractor/assets/clip_extractor.css")
+async def styles(_: Principal = Depends(current_principal)):
+    return FileResponse(_BASE / "assets" / "clip_extractor.css",
+                        media_type="text/css",
+                        headers={"Cache-Control": "private,no-store",
+                                 "X-Content-Type-Options": "nosniff"})
+
+
+@router.post("/api/clip-extractor/preview")
+async def preview(request: Request, _: Principal = Depends(current_principal)):
+    _csrf(request)
+    parsed = _parsed(await _body(request))
+    return {"kind": parsed["kind"], "count": parsed["count"],
+            "supporting": parsed["supporting"], "broll": parsed["broll"],
+            "names": [s["name"] for s in parsed["segments"][:10]]}
+
+
+@router.get("/api/clip-extractor/jobs")
+async def list_jobs(request: Request, principal: Principal = Depends(current_principal)):
+    store = get_store(request.app)
+    owner = owner_key(principal.username)
+    jobs = await run_in_threadpool(store.load, owner)
+    return {"health": worker_health(), "jobs": [public_job(j) for j in jobs]}
+
+
+@router.post("/api/clip-extractor/jobs")
+async def create_job(request: Request, principal: Principal = Depends(current_principal)):
+    _csrf(request)
+    data = await _body(request)
+    parsed = _parsed(data)
+    store = get_store(request.app)
+    try:
+        job = await run_in_threadpool(
+            store.create_job, owner_key(principal.username), parsed,
+            str(data.get("label") or "")[:120])
+    except ClipError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return {"job": public_job(job)}
+
+
+@router.post("/api/clip-extractor/jobs/{job_id}/action")
+async def job_action(job_id: str, request: Request,
+                     principal: Principal = Depends(current_principal)):
+    _csrf(request)
+    data = await _body(request)
+    store = get_store(request.app)
+    owner = owner_key(principal.username)
+    action = str(data.get("action") or "")
+    try:
+        if action == "delete_job":
+            if not await run_in_threadpool(store.delete_job, owner, job_id):
+                raise HTTPException(404, "Job not found")
+            return {"deleted": job_id}
+        if action == "remove_completed":
+            removed = await run_in_threadpool(store.remove_completed, owner)
+            return {"removed": removed}
+        clip_ids = data.get("clip_ids") if isinstance(data.get("clip_ids"), list) else []
+        job = await run_in_threadpool(store.action, owner, job_id, action, clip_ids)
+    except ClipError as exc:
+        raise HTTPException(400, str(exc)) from None
+    if job is None:
+        raise HTTPException(404, "Job not found")
+    return {"job": public_job(job)}
+
+
+@router.get("/api/clip-extractor/jobs/{job_id}/zip")
+async def download_zip(job_id: str, request: Request,
+                       principal: Principal = Depends(current_principal)):
+    store = get_store(request.app)
+    owner = owner_key(principal.username)
+    try:
+        path = await run_in_threadpool(store.build_zip, owner, job_id)
+    except ClipError as exc:
+        raise HTTPException(409, str(exc)) from None
+    if path is None:
+        raise HTTPException(404, "Job not found")
+    job = store.get_job(owner, job_id)
+    name = re.sub(r"[^A-Za-z0-9 _-]+", "", job["label"]).strip() or "clips"
+    return FileResponse(path, media_type="application/zip",
+                        filename=f"{name}.zip",
+                        headers={"Cache-Control": "private,no-store",
+                                 "X-Content-Type-Options": "nosniff"})

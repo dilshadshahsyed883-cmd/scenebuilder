@@ -149,3 +149,28 @@ reverts the single Scene Builder file on failed post-cutover checks. It has an e
 for a new, absent Scene Builder virtual host and intentionally refuses the existing
 site. The integration staging archive includes `deploy/` so the existing-site
 adoption utility is present under `/srv/concat-web/current/deploy/`.
+
+## Clip Extractor (Phase 1)
+
+Sidebar tab **Clip Extractor** (`/clip-extractor`) for every signed-in user.
+Import a Supporting (`S#C#`) or B-Roll (descriptive names) JSON — mixed
+files are rejected — and clips are cut on the VPS (1080p30 CFR, parallel 2,
+retry 1, B-Roll Smart / Supporting Accurate), cached per owner, and
+downloaded as one ZIP (`Supporting/` or `B-Roll/` + `extraction-report.json`).
+Jobs and unreferenced cache older than 7 days are cleaned automatically.
+
+YouTube downloads use the ClipCutter VPS pattern: proxy-routed yt-dlp
+(`/opt/clipcutter-ytdlp/bin` runtime + deno when present), private 0600
+yt-dlp config, proxy environment for the subprocess, default then
+`tv,web_safari` client attempts, sanitized failure messages. Configure
+exactly one proxy source in the service environment file (names only,
+never commit values):
+
+- `CLIP_EXTRACTOR_PROXY_URL` — full proxy URL, or
+- `CLIP_EXTRACTOR_PROXY_DB` + `CLIP_EXTRACTOR_PROXY_OWNER` — read the
+  active profile from ClipCutterWeb's `requests.sqlite3` (read-only;
+  the service user needs read permission on that file), or
+- existing `HTTPS_PROXY` in the service environment.
+
+`ffmpeg` must be installed on the VPS (`/usr/bin/ffmpeg`). Optional:
+`CLIP_EXTRACTOR_DATA_ROOT`, `CLIP_EXTRACTOR_MIN_FREE_MB`.

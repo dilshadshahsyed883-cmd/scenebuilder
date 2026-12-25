@@ -1,0 +1,31 @@
+.ce-card{background:var(--sb-card);border:1px solid var(--sb-border);border-radius:14px;box-shadow:0 5px 20px #18283c0a;padding:22px;margin:0 0 18px;max-width:1100px}
+.ce-card h2{margin:0;font-size:19px}
+.ce-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.ce-pill{background:#fef3c7;color:#92400e;border-radius:999px;padding:5px 12px;font-size:12px;font-weight:700}
+.ce-drop{margin-top:16px;border:2px dashed #c7cdf5;border-radius:12px;padding:26px;text-align:center;cursor:pointer;background:#f8f9ff}
+.ce-drop.drag{border-color:var(--sb-accent);background:var(--sb-accent-soft)}
+.ce-drop strong{display:block;font-size:16px}
+.ce-drop span{color:var(--sb-muted);font-size:13px}
+.ce-label{display:block;margin:16px 0 6px;font-size:13px;font-weight:700}
+#ce-json{width:100%;border:1px solid var(--sb-border);border-radius:10px;padding:12px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+.ce-actions{justify-content:flex-start;margin-top:14px}
+.ce-actions input{flex:1 1 220px;border:1px solid var(--sb-border);border-radius:9px;padding:10px 12px}
+.ce-btn{border:1px solid var(--sb-border);background:#fff;border-radius:9px;padding:10px 16px;font-weight:750;font-size:13px}
+.ce-btn.primary{background:var(--sb-accent);border-color:var(--sb-accent);color:#fff}
+.ce-btn.danger{color:#b91c1c}
+.ce-btn.small{padding:6px 10px;font-size:12px}
+.ce-note{color:var(--sb-muted);font-size:13px;line-height:1.6}
+.ce-note.error{color:#b91c1c}
+.ce-job{border:1px solid var(--sb-border);border-radius:12px;padding:16px;margin-top:14px}
+.ce-job h3{margin:0;font-size:16px}
+.ce-meta{color:var(--sb-muted);font-size:12.5px}
+.ce-bar{height:8px;background:#eef0f7;border-radius:99px;overflow:hidden;margin:10px 0}
+.ce-bar i{display:block;height:100%;background:var(--sb-accent)}
+.ce-table{width:100%;border-collapse:collapse;font-size:13px;margin-top:10px}
+.ce-table th{text-align:left;color:var(--sb-muted);font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;padding:6px 8px;border-bottom:1px solid var(--sb-border)}
+.ce-table td{padding:7px 8px;border-bottom:1px solid #f0f2f8;vertical-align:top}
+.ce-state{font-weight:750;text-transform:capitalize}
+.ce-state.done{color:#15803d}.ce-state.failed{color:#b91c1c}.ce-state.running{color:var(--sb-accent)}
+.ce-err{color:#b91c1c;font-size:12px}
+.ce-job-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+@media(max-width:700px){.ce-table th:nth-child(3),.ce-table td:nth-child(3){display:none}}

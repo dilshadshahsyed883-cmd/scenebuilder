@@ -89,7 +89,7 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('id="vps-status"', page.text)
         self.assertIn('id="resource-cpu-bar"', page.text)
         self.assertIn("dashboard/assets/dashboard.js", page.text)
-        self.assertEqual(page.text.count('class="nav-group"'), 3)
+        self.assertEqual(page.text.count('class="nav-group"'), 4)
         self.assertIn('id="nav-toggle"', page.text)
         self.assertIn('name="viewport"', page.text)
 

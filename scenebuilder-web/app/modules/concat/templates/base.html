@@ -10,6 +10,7 @@
 <a class="brand" href="{{ '/dashboard' if principal.is_admin else '/concat/production' }}" aria-label="SceneBuilder Web"><span class="brand-mark" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 64 64" fill="none"><path d="M13 15h38v34H13z" stroke="currentColor" stroke-width="5" stroke-linejoin="round"/><path d="m26 22 17 10-17 10z" fill="currentColor"/></svg></span><span>SceneBuilder <b>Web</b></span></a>
 {% if principal.is_admin %}<div class="nav-group"><a class="nav-top {% if page.area == 'dashboard' %}current{% endif %}" href="/dashboard">Dashboard</a></div>{% endif %}
 <div class="nav-group"><a class="nav-top {% if page.area in ('concat', 'uploader') %}current{% endif %}" href="/concat/production" {% if page.area in ('concat', 'uploader') %}aria-current="page"{% endif %}>SceneBuilder Studio</a></div>
+<div class="nav-group"><a class="nav-top {% if page.area == 'clip-extractor' %}current{% endif %}" href="/clip-extractor" {% if page.area == 'clip-extractor' %}aria-current="page"{% endif %}>Clip Extractor</a></div>
 {% if principal.is_admin %}<div class="nav-group"><a class="nav-top {% if page.area == 'admin' %}current{% endif %}" href="/admin">Admin</a></div>{% endif %}
 <div class="identity"><span>Signed in as</span><strong>{{ principal.username }}</strong><button id="nav-logout" class="sign-out" type="button">Sign out</button><span id="nav-logout-feedback" class="logout-feedback" role="status" hidden></span></div>
 </nav><main id="content" class="content" tabindex="-1">

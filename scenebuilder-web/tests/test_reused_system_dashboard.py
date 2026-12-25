@@ -59,7 +59,7 @@ class SystemDashboardTests(unittest.TestCase):
         page = self.client.get("/dashboard")
         self.assertEqual(page.status_code, 200)
         html = page.text
-        self.assertEqual(html.count('class="nav-group"'), 3)
+        self.assertEqual(html.count('class="nav-group"'), 4)
         for label in ("VPS Status", "CPU Usage", "RAM Usage", "Storage Usage",
                       "Services Health", "System Resources", "Auto Refresh"):
             self.assertIn(label, html)

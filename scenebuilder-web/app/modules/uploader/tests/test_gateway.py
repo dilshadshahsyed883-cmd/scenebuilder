@@ -73,7 +73,7 @@ class GatewayTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertIn('class="uploader-frame"', response.text)
                 self.assertIn('/concat-uploader/app?tab=' + expected_tab, response.text)
-                self.assertEqual(response.text.count('class="nav-group"'), 3)
+                self.assertEqual(response.text.count('class="nav-group"'), 4)
                 # Regression: the live Uploader template must have exactly
                 # three primary entries, not copied Studio/Uploader sublinks.
                 sidebar = response.text.split('<nav id="sidebar"', 1)[1].split('</nav>', 1)[0]
@@ -81,7 +81,7 @@ class GatewayTests(unittest.TestCase):
                     r'<a class="nav-top[^"]*"[^>]*href="([^"]+)"', sidebar
                 )
                 self.assertEqual(primary, [
-                    "/dashboard", "/concat/production", "/admin"
+                    "/dashboard", "/concat/production", "/clip-extractor", "/admin"
                 ])
                 self.assertIn(
                     'href="/concat/production" aria-current="page">SceneBuilder Studio',

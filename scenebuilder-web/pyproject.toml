@@ -23,6 +23,8 @@ dependencies = [
     # Must be installed in the production venv, not only test extras.
     "httpx==0.28.1",
     "Pillow>=11.3,<14",
+    # Clip Extractor worker (VPS). ffmpeg is a system package.
+    "yt-dlp>=2025.1.1,<2027",
 ]
 
 [project.optional-dependencies]
@@ -40,6 +42,8 @@ app = [
     "modules/concat/templates/*.html",
     "modules/concat/assets/*.css", "modules/concat/assets/*.js",
     "modules/uploader/templates/*.html",
+    "modules/clip_extractor/templates/*.html",
+    "modules/clip_extractor/assets/*.css", "modules/clip_extractor/assets/*.js",
 ]
 "reused.uploader.part01" = [
     "templates/*.html", "static/*.css", "static/*.js",

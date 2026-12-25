@@ -53,7 +53,7 @@ class SceneShellUXTests(unittest.TestCase):
         for path in TEMPLATES:
             with self.subTest(path=path):
                 content = (ROOT / path).read_text()
-                self.assertEqual(content.count('class="nav-group"'), 3)
+                self.assertEqual(content.count('class="nav-group"'), 4)
                 if path == "app/modules/concat/templates/base.html":
                     self.assertIn("'/dashboard' if principal.is_admin else '/concat/production'", content)
                 else:
@@ -111,12 +111,12 @@ class SceneShellUXTests(unittest.TestCase):
                     self.assertIn('id="nav-backdrop"', response.text)
                     self.assertIn('id="nav-logout"', response.text)
 
-    def test_only_three_primary_links_and_studio_modules_inside_content(self):
+    def test_only_four_primary_links_and_studio_modules_inside_content(self):
         app = create_app()
         app.state.identity_resolver = lambda _: Principal(
             "alice", is_admin=True, is_active=True, concat_granted=True
         )
-        expected = ("/dashboard", "/concat/production", "/admin")
+        expected = ("/dashboard", "/concat/production", "/clip-extractor", "/admin")
         with TestClient(app) as client:
             for path in (
                 "/dashboard", "/concat/production", "/concat/media",
@@ -130,7 +130,7 @@ class SceneShellUXTests(unittest.TestCase):
                     sidebar = res.text.split('<nav id="sidebar"', 1)[1].split('</nav>', 1)[0]
                     tabs = re.findall(r'<a class="nav-top[^"]*"[^>]*href="([^"]+)"', sidebar)
                     self.assertEqual(tuple(tabs), expected)
-                    self.assertEqual(sidebar.count('class="nav-group"'), 3)
+                    self.assertEqual(sidebar.count('class="nav-group"'), 4)
                     self.assertNotIn('class="nav-link"', sidebar)
                     self.assertNotIn('class="nav-subtitle"', sidebar)
                     self.assertNotIn('href="/concat/media"', sidebar)

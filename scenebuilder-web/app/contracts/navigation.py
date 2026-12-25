@@ -1,4 +1,4 @@
-"""Canonical paths. Exactly three top-level shell sections."""
+"""Canonical paths. Four top-level shell sections."""
 from dataclasses import dataclass
 
 @dataclass(frozen=True)
@@ -21,6 +21,8 @@ UPLOADER = (
     Page("upload-engine", "Upload Engine", "/concat-uploader/upload-engine", "uploader", "Video upload admission"),
     Page("queue", "Queue", "/concat-uploader/queue", "uploader", "Manual upload queue"),
 )
+CLIP_EXTRACTOR = (Page("clip-extractor", "Clip Extractor", "/clip-extractor",
+                        "clip-extractor", "Supporting and B-Roll clip extraction"),)
 ADMIN = (Page("admin", "Admin", "/admin", "admin", "Administration and security"),)
-PAGES = DASHBOARD + CONCAT + UPLOADER + ADMIN
+PAGES = DASHBOARD + CONCAT + UPLOADER + CLIP_EXTRACTOR + ADMIN
 PAGE_BY_KEY = {p.key: p for p in PAGES}

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light"><title>Clip Extractor · SceneBuilder Web</title>
+<link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}?v=20261119-three-tab-1">
+<link rel="stylesheet" href="/clip-extractor/assets/clip_extractor.css"></head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="mobile-bar"><button id="nav-toggle" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar">☰</button><strong>SceneBuilder Web</strong></header>
+<div id="nav-backdrop" class="nav-backdrop" aria-hidden="true"></div>
+<div class="layout"><nav id="sidebar" class="sidebar" aria-label="Main navigation">
+<a class="brand" href="{{ '/dashboard' if principal.is_admin else '/concat/production' }}" aria-label="SceneBuilder Web"><span class="brand-mark" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 64 64" fill="none"><path d="M13 15h38v34H13z" stroke="currentColor" stroke-width="5" stroke-linejoin="round"/><path d="m26 22 17 10-17 10z" fill="currentColor"/></svg></span><span>SceneBuilder <b>Web</b></span></a>
+{% if principal.is_admin %}<div class="nav-group"><a class="nav-top" href="/dashboard">Dashboard</a></div>{% endif %}
+<div class="nav-group"><a class="nav-top" href="/concat/production">SceneBuilder Studio</a></div>
+<div class="nav-group"><a class="nav-top current" href="/clip-extractor" aria-current="page">Clip Extractor</a></div>
+{% if principal.is_admin %}<div class="nav-group"><a class="nav-top" href="/admin">Admin</a></div>{% endif %}
+<div class="identity"><span>Signed in as</span><strong>{{ principal.username }}</strong><button id="nav-logout" class="sign-out" type="button">Sign out</button><span id="nav-logout-feedback" class="logout-feedback" role="status" hidden></span></div>
+</nav><main id="content" class="content" tabindex="-1">
+<div class="eyebrow">SceneBuilder Web / Clip Extractor</div>
+<h1>Clip Extractor</h1>
+<p class="lead">Import a Supporting or B-Roll JSON. Clips are cut on the VPS at 1080p30, two at a time, and delivered as one ZIP.</p>
+
+<section class="ce-card" id="ce-import" data-csrf="{{ csrf_token }}">
+  <div class="ce-row"><h2>Import JSON</h2>
+  <span class="ce-pill" id="ce-health">{% if health.yt_dlp and health.ffmpeg %}Worker ready · 1080p · parallel 2 · proxy {% if health.proxy %}on{% else %}not configured{% endif %}{% else %}Worker missing {% if not health.yt_dlp %}yt-dlp {% endif %}{% if not health.ffmpeg %}ffmpeg{% endif %}{% endif %}</span></div>
+  <div id="ce-drop" class="ce-drop" tabindex="0">
+    <strong>Drop JSON file here</strong><span>or click to choose · Supporting S#C# and B-Roll descriptive names stay in separate JSON files</span>
+    <input id="ce-file" type="file" accept=".json,application/json" hidden>
+  </div>
+  <label class="ce-label" for="ce-json">…or paste JSON</label>
+  <textarea id="ce-json" rows="6" spellcheck="false" placeholder='{"version":1,"videos":[{"url":"https://www.youtube.com/watch?v=…","segments":[{"name":"S1C1","start":"00:28","end":"00:34"}]}]}'></textarea>
+  <div class="ce-row ce-actions">
+    <input id="ce-label" type="text" maxlength="120" placeholder="Job name (optional)">
+    <button class="ce-btn" id="ce-preview" type="button">Check JSON</button>
+    <button class="ce-btn primary" id="ce-start" type="button">Add to Queue &amp; Start</button>
+  </div>
+  <p class="ce-note" id="ce-message" role="status" aria-live="polite">Defaults are permanent: 1080p30 CFR · parallel 2 · retry 1 · B-Roll Smart · Supporting Accurate · finished clips are cached and skipped on re-import.</p>
+</section>
+
+<section class="ce-card">
+  <div class="ce-row"><h2>Queue</h2>
+  <button class="ce-btn" id="ce-remove-completed" type="button">Remove Completed</button></div>
+  <div id="ce-jobs"><p class="ce-note">Loading jobs…</p></div>
+</section>
+</main></div>
+<script defer src="{{ url_for('static', path='/app.js') }}?v=20261119-three-tab-1"></script>
+<script defer src="/clip-extractor/assets/clip_extractor.js"></script>
+</body></html>
