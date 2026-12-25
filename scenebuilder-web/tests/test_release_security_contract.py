@@ -119,7 +119,7 @@ class LocalAdminManualReleaseTests(unittest.TestCase):
             "/usr/local/sbin/vps1-production-deploy",
             "systemctl restart scene-", "systemctl restart vps1",
             "systemctl reload nginx", "nginx -s reload",
-            "apt upgrade", "CONCAT_SCENE_SSO_SECRET",
+            "apt upgrade", "CONCAT_SCENE_SSO_SECRET", "verify-ci.py",
         ):
             self.assertNotIn(forbidden, script)
 
@@ -184,29 +184,14 @@ class LocalAdminManualReleaseTests(unittest.TestCase):
 
 
 
-class ExactMainCIGateTests(unittest.TestCase):
-    def test_rejects_untrusted_or_wrong_commit_runs(self):
-        import importlib.util
-        from pathlib import Path
-        path=Path(__file__).resolve().parents[1]/"deploy"/"verify-ci.py"
-        spec=importlib.util.spec_from_file_location("release_verify_ci",path)
-        verifier=importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(verifier)
-        sha="a"*40
-        repository="dilshadshahsyed883-cmd/scenebuilder"
-        for workflow in ["concat-web-foundation-ci.yml","concat-web-admin-security-ci.yml"]:
-            run={"head_sha":sha,"head_branch":"main","event":"push","status":"completed",
-                 "conclusion":"success","path":".github/workflows/"+workflow,
-                 "repository":{"full_name":repository},"head_repository":{"full_name":repository}}
-            def verify(payload):
-                return verifier.verified(payload,sha,workflow)
-            self.assertTrue(verify({"workflow_runs":[run]}))
-            self.assertFalse(verify({"workflow_runs":[]}))
-            for field, value in (("head_sha","b"*40),("event","pull_request"),
-                                 ("status","in_progress"),("conclusion","failure"),
-                                 ("head_branch","feature"),("path","other.yml"),
-                                 ("head_repository",{"full_name":"other/repo"})):
-                self.assertFalse(verify({"workflow_runs":[dict(run,**{field:value})]}),field)
+class EasyDeployTests(unittest.TestCase):
+    def test_no_ci_gate_and_latest_default(self):
+        script = (ROOT / "deploy/manual-integration-release.sh").read_text()
+        self.assertNotIn("verify-ci", script)
+        self.assertIn('SHA="${1:-latest}"', script)
+        self.assertIn('MODE="${2:-stage}"', script)
+        wrapper = (ROOT / "deploy/deploy-latest.sh").read_text()
+        self.assertIn("manual-integration-release.sh\" latest stage", wrapper)
 
 if __name__ == "__main__":
     unittest.main()

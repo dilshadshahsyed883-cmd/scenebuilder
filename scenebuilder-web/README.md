@@ -83,11 +83,9 @@ the current Salad idle auto-shutdown feature.
 - Open pull requests **into `main`**, run essential and security regression
   checks, and merge reviewed changes. Do not make further release commits
   directly to the legacy integration branch.
-- Release **only an exact reviewed, Web CI-verified first-parent `main` SHA**.
-  Later GPU/EXE-only commits do not invalidate that approval. The entire
-  `scenebuilder-web/` Git tree and root `concat-web-*.yml` workflows must match current
-  `main`; a change to either requires fresh successful Web essential/security CI.
-  Never deploy a feature-branch SHA, legacy integration SHA, or floating label.
+- Deploy latest `main` with one easy command (below). No CI gate.
+  An exact first-parent `main` SHA is still accepted for a pinned release.
+  Never deploy a feature-branch or legacy integration SHA.
 - **GitHub Actions is verification only**: no GitHub SSH/Tailscale deployment,
   service restarts, Nginx cutover or secret provisioning. All Scene Builder Web VPS
   staging remains a separate, authorized, manual terminal operation.
@@ -105,23 +103,18 @@ startup gate, adjustable 8%/20s API image-pull check, bounded reallocation and
 See [Salad idle auto-shutdown](deploy/SALAD_IDLE_AUTOSTOP.md) for the opt-in
 1–60 minute timer (default 5) and required dedicated group identifiers.
 
-## Main-only guarded VPS staging
+## Easy VPS deploy (one command)
 
-After both Web GitHub checks pass on a reviewed `main` commit, use its exact
-40-hex SHA (even if unrelated GPU/EXE commits have advanced `main`) in the VPS terminal. This stages only Scene Builder Web's isolated loopback
-service with a private database/config backup and rollback-aware smoke tests.
-It does **not** modify the public Nginx site, other VPS services or Salad
-GPU image; public HTTPS cutover requires separate checks and authorization.
+On the VPS terminal:
 
 ```bash
-SHA='<exact-reviewed-40-hex-main-SHA>'
-WORK=$(mktemp -d)
-sudo git clone --no-checkout --single-branch --branch main https://github.com/dilshadshahsyed883-cmd/scenebuilder.git "$WORK" &&
-sudo git -C "$WORK" checkout --detach "$SHA" &&
-[ "$(sudo git -C "$WORK" rev-parse HEAD)" = "$SHA" ] &&
-sudo bash "$WORK/scenebuilder-web/deploy/manual-integration-release.sh" "$SHA" preflight
-# Only after preflight is approved, use the same command with stage instead of preflight.
+curl -fsSL https://raw.githubusercontent.com/dilshadshahsyed883-cmd/scenebuilder/main/scenebuilder-web/deploy/deploy-latest.sh | sudo bash
 ```
+
+That clones latest `main` and stages it with private backup, rollback on
+smoke failure, and loopback health checks. No CI check, no SHA to copy.
+Pinned release still works:
+`sudo bash deploy/manual-integration-release.sh <40-hex-main-SHA> stage`.
 
 The private repository requires existing authorized Git read access for the terminal user and root's guarded clone. Never put tokens in command-line URLs or logs.
 

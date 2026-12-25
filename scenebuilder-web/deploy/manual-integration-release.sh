@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Manual only: stage an exact Web CI-verified main-line SHA on Concat's loopback service.
+# Manual only: stage latest main (or an exact main-line SHA) on Concat's loopback service.
+# No CI gate: deployment is one easy command, backup/rollback/health checks stay.
 # The filename is a legacy compatibility alias, but only canonical main is allowed.
 # Never changes Scene, VPS1 deploy helpers, Nginx, Drive Bridge, OAuth or Salad.
 set -Eeuo pipefail
@@ -7,8 +8,7 @@ set +x
 umask 077
 
 fail() { printf 'BLOCKED: %s\n' "$*" >&2; exit 1; }
-# The approved SHA must be a real main-line commit; compare only Web inputs.
-# The terminal release verifies successful Web essential/security CI for that SHA.
+# The SHA must be a real main-line commit; compare only Web inputs.
 verify_web_release() {
   local repo="$1" approved="$2" main_tip="$3" approved_tree main_tree
   [[ "$(git -C "$repo" rev-parse --verify "$approved^{commit}")" == "$approved" ]] ||
@@ -22,10 +22,10 @@ verify_web_release() {
   [[ "$(git -C "$repo" cat-file -t "$approved_tree")" == tree ]] ||
     fail 'Approved Web path is not a tree'
   [[ "$approved_tree" == "$main_tree" ]] ||
-    fail 'Web source changed; approve a fresh Web CI-verified main SHA'
+    fail 'Web source changed since that SHA; deploy latest main instead'
   git -C "$repo" diff --quiet --no-ext-diff "$approved" "$main_tip" -- \
     ':(glob).github/workflows/concat-web-*.yml' ||
-    fail 'Web workflow changed; approve a fresh Web CI-verified main SHA'
+    fail 'Web workflow changed since that SHA; deploy latest main instead'
   printf 'CONCAT_WEB_SOURCE_VERIFIED=PASS\nWEB_TREE=%s\nAPPROVED_SHA=%s\nMAIN_SHA=%s\n' \
     "$approved_tree" "$approved" "$main_tip"
 }
@@ -33,10 +33,10 @@ verify_web_release() {
 # Sourcing exposes only the offline verification function for regression tests.
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return; fi
 
-[[ "$#" -eq 2 ]] || fail 'Usage: sudo bash manual-integration-release.sh <40-hex-SHA> stage|preflight'
-SHA="$1"
-MODE="$2"
-[[ "$SHA" =~ ^[a-f0-9]{40}$ ]] || fail 'Invalid exact main SHA'
+# Easy deploy: no arguments = latest main, stage. Exact SHA still works.
+SHA="${1:-latest}"
+MODE="${2:-stage}"
+[[ "$SHA" == latest || "$SHA" =~ ^[a-f0-9]{40}$ ]] || fail 'Usage: sudo bash manual-integration-release.sh [latest|<40-hex-SHA>] [stage|preflight]'
 [[ "$MODE" == stage || "$MODE" == preflight ]] || fail 'Invalid mode'
 [[ "$EUID" == 0 ]] || fail 'Run only as root in VPS terminal'
 REPO='https://github.com/dilshadshahsyed883-cmd/scenebuilder.git'
@@ -97,6 +97,7 @@ trap cleanup EXIT
 
 git clone --quiet --no-checkout --single-branch --branch "$BRANCH" "$REPO" "$WORK/source"
 REMOTE="$(git -C "$WORK/source" rev-parse --verify "refs/remotes/origin/$BRANCH")"
+if [[ "$SHA" == latest ]]; then SHA="$REMOTE"; printf 'DEPLOYING_LATEST_MAIN=%s\n' "$SHA"; fi
 verify_web_release "$WORK/source" "$SHA" "$REMOTE"
 git -C "$WORK/source" checkout --quiet --detach "$SHA"
 [[ "$(git -C "$WORK/source" rev-parse HEAD)" == "$SHA" ]] ||
@@ -104,13 +105,6 @@ git -C "$WORK/source" checkout --quiet --detach "$SHA"
 [[ -f "$WORK/source/scenebuilder-web/deploy/guarded-release.sh" ]] || fail 'Missing guarded helper'
 [[ -f "$WORK/source/scenebuilder-web/deploy/init-local-admin.py" ]] || fail 'Missing private admin setup'
 bash -n "$WORK/source/scenebuilder-web/deploy/guarded-release.sh" || fail 'Helper shell syntax invalid'
-for workflow in concat-web-foundation-ci.yml concat-web-admin-security-ci.yml; do
-  curl -fsS --proto '=https' --connect-timeout 10 --max-time 25 \
-    -H 'Accept: application/vnd.github+json' \
-    "https://api.github.com/repos/dilshadshahsyed883-cmd/scenebuilder/actions/workflows/$workflow/runs?branch=main&event=push&head_sha=$SHA&per_page=20" \
-    | python3 "$WORK/source/scenebuilder-web/deploy/verify-ci.py" "$SHA" "$workflow"
-done
-
 # Keep rollback copies private. Never display env values or contents.
 cp -p /usr/local/sbin/concat-web-deploy "$BACKUP/previous-helper"
 if [[ -f /etc/concat-web/concat-web.env && ! -L /etc/concat-web/concat-web.env ]]; then
