@@ -33,7 +33,7 @@
   <p class="ce-note" id="ce-proxy-status">Loading…</p>
   <label class="ce-check"><input type="checkbox" id="ce-proxy-enabled"> Use proxy for YouTube downloads</label>
   <label class="ce-label" for="ce-proxy-url">Proxy (host:port:user:pass)</label>
-  <input id="ce-proxy-url" type="password" autocomplete="off" spellcheck="false"
+  <input id="ce-proxy-url" type="password" aria-describedby="ce-proxy-message" autocomplete="off" spellcheck="false"
          placeholder="http://user:pass@host:port">
   <p class="ce-note">Saved on the server only. The saved value is never shown again — leave blank to keep it.{% if not principal.is_admin %} Only an admin can change proxy settings.{% endif %}</p>
   <p class="ce-note" id="ce-proxy-message" role="status" aria-live="polite"></p>
@@ -56,7 +56,7 @@
     <input id="ce-file" type="file" accept=".json,application/json" hidden>
   </div>
   <label class="ce-label" for="ce-json">…or paste JSON</label>
-  <textarea id="ce-json" rows="5" spellcheck="false" placeholder='{"version":1,"videos":[{"url":"https://www.youtube.com/watch?v=…","segments":[{"name":"S1C1","start":"00:28","end":"00:34"}]}]}'></textarea>
+  <textarea id="ce-json" rows="5" aria-describedby="ce-message" spellcheck="false" placeholder='{"version":1,"videos":[{"url":"https://www.youtube.com/watch?v=…","segments":[{"name":"S1C1","start":"00:28","end":"00:34"}]}]}'></textarea>
   <div class="ce-row ce-actions">
     <input id="ce-label" type="text" maxlength="120" placeholder="Job name (optional)" aria-label="Job name">
     <button class="ce-btn" id="ce-preview" type="button">Check JSON</button>
@@ -72,7 +72,7 @@
     <span class="ce-tag accent">Auto Select</span>
   </div>
   <label class="ce-label" for="ce-batch-text">Paste one link,keyword per line</label>
-  <textarea id="ce-batch-text" rows="7" spellcheck="false" placeholder="https://youtu.be/abcdefghijk,Burrow passing"></textarea>
+  <textarea id="ce-batch-text" rows="7" aria-describedby="ce-batch-message" spellcheck="false" placeholder="https://youtu.be/abcdefghijk,Burrow passing"></textarea>
   <div class="ce-controls" role="group" aria-label="Batch settings">
     <button class="ce-btn" id="ce-batch-clear" type="button">Clear</button>
     <label class="ce-field">Total

@@ -10,6 +10,17 @@
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const say = (text, error=false) => { msg.textContent = text; msg.classList.toggle('error', error); };
   const sayBatch = (text, error=false) => { batchMsg.textContent = text; batchMsg.classList.toggle('error', error); };
+  async function busy(button, work) {
+    if (!button) return work();
+    const label = button.textContent;
+    button.disabled = true; button.setAttribute('aria-busy', 'true');
+    button.textContent = 'Working…';
+    try { return await work(); }
+    finally {
+      button.disabled = false; button.removeAttribute('aria-busy');
+      button.textContent = label;
+    }
+  }
   let autoJobId = '';
   let autoSignature = '';
   let lastJobs = [];
@@ -47,14 +58,14 @@
       return true;
     } catch (e) { say(e.message, true); return false; }
   }
-  document.getElementById('ce-preview').addEventListener('click', preview);
-  document.getElementById('ce-start').addEventListener('click', async () => {
+  document.getElementById('ce-preview').addEventListener('click', e => busy(e.currentTarget, preview));
+  document.getElementById('ce-start').addEventListener('click', e => busy(e.currentTarget, async () => {
     try {
       const d = await api('/api/clip-extractor/jobs', {json_text: jsonBox.value, label: labelBox.value});
       say(`Queued "${d.job.label}" — ${d.job.total} clips. Cached clips will skip automatically.`);
       refresh();
     } catch (e) { say(e.message, true); }
-  });
+  }));
 
   // ---- YouTube Batch ----
   const batchText = document.getElementById('ce-batch-text');
@@ -85,7 +96,7 @@
     batchText.value = ''; autoJobId = ''; autoBox.hidden = true;
     sayBatch(''); batchText.focus();
   });
-  document.getElementById('ce-auto-select').addEventListener('click', async () => {
+  document.getElementById('ce-auto-select').addEventListener('click', e => busy(e.currentTarget, async () => {
     try {
       const d = await api('/api/clip-extractor/batch/auto-select', batchPayload());
       autoJobId = d.job.id; autoSignature = signature();
@@ -93,8 +104,8 @@
         (d.warnings.length ? ' ' + d.warnings.join(' ') : ''));
       refresh();
     } catch (e) { sayBatch(e.message, true); }
-  });
-  document.getElementById('ce-batch-start').addEventListener('click', async () => {
+  }));
+  document.getElementById('ce-batch-start').addEventListener('click', e => busy(e.currentTarget, async () => {
     try {
       const payload = batchPayload();
       if (autoJobId && signature() === autoSignature) payload.auto_job_id = autoJobId;
@@ -104,7 +115,7 @@
         : `Queued "${d.job.label}" — pehle Auto Select, phir extraction, aik hi job mein.`);
       refresh();
     } catch (e) { sayBatch(e.message, true); }
-  });
+  }));
 
   function renderAutoResult(job) {
     if (!job || !job.has_json) { if (!autoJobId) autoBox.hidden = true; return; }
@@ -121,7 +132,7 @@
         <a class="ce-btn small" href="/api/clip-extractor/jobs/${job.id}/json">Download selected JSON</a>
         ${job.has_contact ? `<a class="ce-btn small" href="/api/clip-extractor/jobs/${job.id}/contact-sheet">Contact sheet</a>` : ''}
       </div>
-      ${job.has_contact ? `<img src="/api/clip-extractor/jobs/${job.id}/contact-sheet" alt="Auto Select contact sheet">` : ''}`;
+      ${job.has_contact ? `<img loading="lazy" src="/api/clip-extractor/jobs/${job.id}/contact-sheet" alt="Auto Select contact sheet">` : ''}`;
   }
 
   // ---- Queue ----
