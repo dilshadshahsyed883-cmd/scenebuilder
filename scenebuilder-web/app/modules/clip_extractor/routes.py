@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hmac
+import json
 import re
 import secrets
 from pathlib import Path
@@ -18,6 +19,7 @@ from .api_token import generate_token, revoke_token, token_status, verify_token
 from .batch import BatchError, parse_link_keyword, validate_settings
 from .core import (ClipError, MAX_JSON_BYTES, get_store, owner_key,
                    parse_payload, public_job, worker_health)
+from .transcript import TranscriptError, get_transcript_store
 
 _BASE = Path(__file__).resolve().parent
 _TEMPLATES = Jinja2Templates(directory=str(_BASE / "templates"))
@@ -290,6 +292,63 @@ async def download_contact(job_id: str, request: Request,
         raise HTTPException(404, "Contact sheet not ready")
     return FileResponse(path, media_type="image/jpeg",
                         filename="contact-sheet.jpg",
+                        headers={"Cache-Control": "private,no-store",
+                                 "X-Content-Type-Options": "nosniff"})
+
+
+# -- Transcript auto-pull (session UI + Muse Access bearer) ----------
+@router.post("/api/clip-extractor/transcripts")
+async def create_transcripts(request: Request,
+                             principal: Principal = Depends(clip_principal)):
+    _csrf(request)
+    data = await _body(request)
+    store = get_transcript_store(request.app)
+    try:
+        job = await run_in_threadpool(
+            store.create_job, owner_key(principal.username),
+            data.get("urls"), bool(data.get("force")))
+    except TranscriptError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return {"job": job}
+
+
+@router.get("/api/clip-extractor/transcripts/{job_id}")
+async def transcript_status(job_id: str, request: Request,
+                            principal: Principal = Depends(clip_principal)):
+    store = get_transcript_store(request.app)
+    job = await run_in_threadpool(
+        store.get_job, owner_key(principal.username), job_id)
+    if not job:
+        raise HTTPException(404, "Transcript job not found")
+    return {"job": job}
+
+
+@router.get("/api/clip-extractor/transcripts/{job_id}/json")
+async def transcript_json(job_id: str, request: Request,
+                          principal: Principal = Depends(clip_principal)):
+    store = get_transcript_store(request.app)
+    result = await run_in_threadpool(
+        store.result, owner_key(principal.username), job_id)
+    if not result:
+        raise HTTPException(404, "Transcript job not found")
+    return Response(json.dumps(result, indent=2),
+                    media_type="application/json",
+                    headers={"Content-Disposition":
+                             'attachment; filename="transcripts.json"',
+                             "Cache-Control": "private,no-store",
+                             "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/api/clip-extractor/transcripts/{job_id}/zip")
+async def transcript_zip(job_id: str, request: Request,
+                         principal: Principal = Depends(clip_principal)):
+    store = get_transcript_store(request.app)
+    path = await run_in_threadpool(
+        store.build_zip, owner_key(principal.username), job_id)
+    if not path:
+        raise HTTPException(404, "Transcript ZIP not ready")
+    return FileResponse(path, media_type="application/zip",
+                        filename="transcripts.zip",
                         headers={"Cache-Control": "private,no-store",
                                  "X-Content-Type-Options": "nosniff"})
 

@@ -65,6 +65,7 @@
 <nav class="studio-tabs ce-tabs" role="tablist" aria-label="Clip Extractor work">
   <button type="button" role="tab" id="ce-tab-batch" data-ce-tab="batch" aria-selected="true" aria-controls="ce-batch" class="active">Batch Work</button>
   <button type="button" role="tab" id="ce-tab-link" data-ce-tab="link" aria-selected="false" aria-controls="ce-import">JSON Work</button>
+  <button type="button" role="tab" id="ce-tab-transcript" data-ce-tab="transcript" aria-selected="false" aria-controls="ce-transcript">Transcript Pull</button>
 </nav>
 
 <section class="ce-card" id="ce-batch" data-ce-panel="batch" role="tabpanel" aria-labelledby="ce-tab-batch">
@@ -124,6 +125,22 @@
     <button class="ce-btn primary" id="ce-start" type="button">Add to Queue &amp; Start</button>
   </div>
   <p class="ce-note" id="ce-message" role="status" aria-live="polite">Defaults permanent hain: 1080p30 CFR · parallel 2 · retry 1 · B-Roll Smart · Supporting Accurate · bane hue clips cache se skip.</p>
+</section>
+
+<section class="ce-card" id="ce-transcript" data-ce-panel="transcript" role="tabpanel" aria-labelledby="ce-tab-transcript" hidden>
+  <div class="ce-card-head">
+    <div><h2 id="ce-transcript-title">Transcript Pull</h2>
+    <p class="ce-sub">Supporting links paste karo, aik line mein aik link, max 60. Har video proxy rotation se caption track pull hoga, timestamps ke saath ZIP milega. Bane hue transcripts cache se skip.</p></div>
+    <span class="ce-tag accent">Auto</span>
+  </div>
+  <label class="ce-label" for="ce-transcript-text">YouTube links, one per line</label>
+  <textarea id="ce-transcript-text" rows="7" aria-describedby="ce-transcript-message" spellcheck="false" placeholder="https://www.youtube.com/watch?v=…"></textarea>
+  <div class="ce-row ce-actions">
+    <button class="ce-btn primary" id="ce-transcript-start" type="button">Pull Transcripts</button>
+    <a class="ce-btn" id="ce-transcript-zip" href="#" hidden>Download ZIP</a>
+  </div>
+  <p class="ce-note" id="ce-transcript-message" role="status" aria-live="polite"></p>
+  <div id="ce-transcript-result" class="ce-auto-result" hidden></div>
 </section>
 
 <section class="ce-card" aria-labelledby="ce-queue-title">

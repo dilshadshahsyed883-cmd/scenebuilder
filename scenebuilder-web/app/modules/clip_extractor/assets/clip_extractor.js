@@ -37,7 +37,7 @@
   ceTabs.forEach(t => t.addEventListener('click', () => showCeTab(t.dataset.ceTab)));
   let savedTab = 'batch';
   try { savedTab = localStorage.getItem('ce-tab') || 'batch'; } catch (e) {}
-  showCeTab(savedTab === 'link' ? 'link' : 'batch');
+  showCeTab(['link','transcript'].includes(savedTab) ? savedTab : 'batch');
 
   let autoJobId = '';
   let autoSignature = '';
@@ -355,4 +355,37 @@
       value.value = ''; note.textContent = 'Token revoke ho gaya. API access band hai.';
     } catch (e) { note.textContent = e.message; }
   });
+  // ---- Transcript Pull ----
+  const trText = document.getElementById('ce-transcript-text');
+  const trMsg = document.getElementById('ce-transcript-message');
+  const trBox = document.getElementById('ce-transcript-result');
+  const trZip = document.getElementById('ce-transcript-zip');
+  const sayTr = (text, error=false) => { trMsg.textContent = text; trMsg.classList.toggle('error', error); };
+  async function pollTranscript(id) {
+    const d = await api('/api/clip-extractor/transcripts/' + id);
+    const j = d.job;
+    sayTr(`Transcript job ${j.state}: ${j.done}/${j.total} done` +
+          (j.failed ? `, ${j.failed} failed` : '') + '.');
+    trBox.hidden = false;
+    trBox.innerHTML = j.items.map(i =>
+      `<div class="ce-meta">${esc(i.video_id)} · ${esc(i.status)}` +
+      (i.title ? ' · ' + esc(i.title) : '') +
+      (i.cached ? ' · cached' : '') +
+      (i.error ? ' · ' + esc(i.error) : '') + '</div>').join('');
+    if (['done','partial','failed'].includes(j.state)) {
+      if (j.done) { trZip.href = '/api/clip-extractor/transcripts/' + id + '/zip'; trZip.hidden = false; }
+      return;
+    }
+    setTimeout(() => pollTranscript(id).catch(e => sayTr(e.message, true)), 2000);
+  }
+  document.getElementById('ce-transcript-start').addEventListener('click', e => busy(e.currentTarget, async () => {
+    try {
+      trZip.hidden = true;
+      const urls = trText.value.split(/\n+/).map(x => x.trim()).filter(Boolean);
+      const d = await api('/api/clip-extractor/transcripts', {urls});
+      sayTr(`Queued ${d.job.total} transcripts — proxy rotation se pull ho rahe hain.`);
+      pollTranscript(d.job.id);
+    } catch (err) { sayTr(err.message, true); }
+  }));
+
 })();

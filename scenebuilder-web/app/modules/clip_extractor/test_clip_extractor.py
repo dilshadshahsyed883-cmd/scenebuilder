@@ -536,3 +536,251 @@ class ApiTokenTests(unittest.TestCase):
             "/api/clip-extractor/api-token").status_code, 403)
         self.assertEqual(self.post(
             "/api/clip-extractor/api-token/generate").status_code, 403)
+
+
+from app.modules.clip_extractor import transcript as tr
+
+
+def _record(vid, title="Title"):
+    return {"video_id": vid, "title": title,
+            "url": f"https://www.youtube.com/watch?v={vid}",
+            "language": "en", "kind": "auto",
+            "text": "[00:01] hello world", "fetched_at": 1}
+
+
+def _wait_job(store, owner, job_id):
+    for _ in range(200):
+        job = store.get_job(owner, job_id)
+        if job and job["state"] in ("done", "partial", "failed"):
+            return job
+        time.sleep(0.02)
+    raise AssertionError("transcript job did not finish")
+
+
+class TranscriptParseTests(unittest.TestCase):
+    def test_json3_rolling_dedupe_and_hour_stamp(self):
+        raw = json.dumps({"events": [
+            {"tStartMs": 1000, "segs": [{"utf8": "hello"}]},
+            {"tStartMs": 2000, "segs": [{"utf8": "hello world"}]},
+            {"tStartMs": 3000, "segs": [{"utf8": "hello world"}]},
+            {"tStartMs": 3723000, "segs": [{"utf8": "late &amp; great"}]},
+        ]})
+        self.assertEqual(
+            tr.parse_json3(raw),
+            "[00:01] hello\n[00:02] world\n[1:02:03] late & great")
+
+    def test_vtt_tags_entities_and_dedupe(self):
+        raw = ("WEBVTT\nKind: captions\nLanguage: en\n\n"
+               "00:00:01.000 --> 00:00:03.000\n"
+               "<c>hello</c> &amp; welcome\n\n"
+               "00:00:03.000 --> 00:00:05.000\n"
+               "hello &amp; welcome back\n\n"
+               "01:02:03.000 --> 01:02:05.000\nfinal line\n")
+        self.assertEqual(
+            tr.parse_vtt(raw),
+            "[00:01] hello & welcome\n[00:03] back\n[1:02:03] final line")
+
+    def test_parse_urls_dedupe_forms_and_limits(self):
+        rows = tr.parse_urls([
+            "https://youtu.be/abcdefghijk?t=5",
+            "https://www.youtube.com/shorts/12345678901",
+            "youtube.com/watch?v=abcdefghijk",
+        ])
+        self.assertEqual([r["video_id"] for r in rows],
+                         ["abcdefghijk", "12345678901"])
+        for bad in ([], ["https://example.com/watch?v=abcdefghijk"],
+                    ["https://www.youtube.com/watch?v=short"],
+                    [f"https://youtu.be/vid{i:08d}" for i in range(61)]):
+            with self.assertRaises(tr.TranscriptError):
+                tr.parse_urls(bad)
+
+
+class TranscriptStoreTests(unittest.TestCase):
+    def test_batch_retry_fail_continue_cache_force_isolation_zip(self):
+        with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
+            store = tr.TranscriptStore(Path(tmp))
+            calls = []
+
+            def fake_fetch(url, attempt=0):
+                vid = tr.video_id(url)
+                calls.append((vid, attempt))
+                if vid == "12345678901" and attempt == 0:
+                    raise tr.TranscriptError("YouTube proxy connection failed")
+                if vid == "ABCDEFGHIJK":
+                    raise tr.TranscriptError(
+                        "No English captions available for this video")
+                return _record(vid)
+
+            store._fetch = fake_fetch
+            urls = [f"https://youtu.be/{v}" for v in
+                    ("abcdefghijk", "12345678901", "ABCDEFGHIJK")]
+            job = _wait_job(store, "owner-a",
+                            store.create_job("owner-a", urls)["id"])
+            self.assertEqual(job["state"], "partial")
+            self.assertEqual((job["done"], job["failed"]), (2, 1))
+            # failed video retried once on a fresh attempt, batch continued
+            self.assertIn(("12345678901", 1), calls)
+            self.assertEqual(
+                [c for c in calls if c[0] == "ABCDEFGHIJK"],
+                [("ABCDEFGHIJK", 0), ("ABCDEFGHIJK", 1)])
+            result = store.result("owner-a", job["id"])
+            self.assertEqual(len(result["transcripts"]), 2)
+            self.assertEqual(len(result["failed_items"]), 1)
+            # owner isolation
+            self.assertIsNone(store.get_job("owner-b", job["id"]))
+            self.assertIsNone(store.result("owner-b", job["id"]))
+            # ZIP holds txt per video + index.json
+            archive = zipfile.ZipFile(store.build_zip("owner-a", job["id"]))
+            self.assertEqual(sorted(archive.namelist()),
+                             ["12345678901.txt", "abcdefghijk.txt",
+                              "index.json"])
+            self.assertIn("[00:01] hello world",
+                          archive.read("abcdefghijk.txt").decode())
+            # cache: same owner re-pull does not fetch the cached video
+            before = len(calls)
+            job2 = _wait_job(store, "owner-a", store.create_job(
+                "owner-a", ["https://youtu.be/abcdefghijk"])["id"])
+            self.assertEqual(len(calls), before)
+            self.assertTrue(job2["items"][0]["cached"])
+            # force bypasses cache
+            _wait_job(store, "owner-a", store.create_job(
+                "owner-a", ["https://youtu.be/abcdefghijk"],
+                force=True)["id"])
+            self.assertEqual(len(calls), before + 1)
+            # other owner has its own cache
+            _wait_job(store, "owner-b", store.create_job(
+                "owner-b", ["https://youtu.be/abcdefghijk"])["id"])
+            self.assertEqual(len(calls), before + 2)
+
+    def test_proxy_never_in_argv_or_errors(self):
+        import subprocess
+        from unittest import mock
+        secret_proxy = "http://user:SECRETVALUE@proxy.example:8080"
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            seen["cmd"] = cmd
+            work = Path(cmd[cmd.index("-o") + 1]).parent
+            (work / "abcdefghijk.en.json3").write_text(json.dumps(
+                {"events": [{"tStartMs": 0,
+                             "segs": [{"utf8": "hello"}]}]}))
+            (work / "abcdefghijk.info.json").write_text(json.dumps(
+                {"title": "T", "automatic_captions": {"en": []}}))
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+        with mock.patch.object(tr, "resolve_proxy",
+                               return_value=secret_proxy), \
+                mock.patch.object(tr, "yt_dlp_path",
+                                  return_value="yt-dlp"), \
+                mock.patch.object(tr.subprocess, "run", fake_run):
+            record = tr.fetch_transcript("https://youtu.be/abcdefghijk")
+        self.assertNotIn("SECRETVALUE", " ".join(seen["cmd"]))
+        self.assertNotIn("SECRETVALUE", json.dumps(record))
+        self.assertIn("--skip-download", seen["cmd"])
+
+        def fail_run(cmd, **kwargs):
+            return subprocess.CompletedProcess(
+                cmd, 1, b"",
+                b"407 proxy authentication required " +
+                secret_proxy.encode())
+
+        with mock.patch.object(tr, "resolve_proxy",
+                               return_value=secret_proxy), \
+                mock.patch.object(tr, "yt_dlp_path",
+                                  return_value="yt-dlp"), \
+                mock.patch.object(tr.subprocess, "run", fail_run):
+            with self.assertRaises(tr.TranscriptError) as caught:
+                tr.fetch_transcript("https://youtu.be/abcdefghijk")
+        self.assertNotIn("SECRETVALUE", str(caught.exception))
+
+
+class TranscriptApiTests(unittest.TestCase):
+    def setUp(self):
+        import os
+        self.tmp = tempfile.TemporaryDirectory(dir=Path.home())
+        self._env = os.environ.get("CLIP_EXTRACTOR_DATA_ROOT")
+        os.environ["CLIP_EXTRACTOR_DATA_ROOT"] = self.tmp.name
+        self.app = create_app()
+        self.store = Store(Path(self.tmp.name))
+        self.store._extract = lambda clip, target, procs: \
+            target.write_bytes(b"ok")
+        self.app.state.clip_extractor_store = self.store
+        self.tr_store = tr.TranscriptStore(Path(self.tmp.name))
+        self.tr_store._fetch = lambda url, attempt=0: _record(
+            tr.video_id(url))
+        self.app.state.transcript_store = self.tr_store
+        self.user = {"name": "alice", "admin": True}
+        self.app.state.identity_resolver = lambda _: Principal(
+            self.user["name"], is_admin=self.user["admin"],
+            is_active=True, concat_granted=True)
+        self.client = TestClient(self.app, base_url="https://testserver")
+        page = self.client.get("/clip-extractor")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("Transcript Pull", page.text)
+        self.csrf = page.cookies["clip_csrf"]
+
+    def tearDown(self):
+        import os
+        self.client.close()
+        self.store.pool.shutdown(wait=True)
+        if self._env is None:
+            os.environ.pop("CLIP_EXTRACTOR_DATA_ROOT", None)
+        else:
+            os.environ["CLIP_EXTRACTOR_DATA_ROOT"] = self._env
+        self.tmp.cleanup()
+
+    def test_session_csrf_bearer_scope_and_owner_isolation(self):
+        # session POST needs CSRF
+        self.assertEqual(self.client.post(
+            "/api/clip-extractor/transcripts",
+            json={"urls": ["https://youtu.be/abcdefghijk"]}
+        ).status_code, 403)
+        # invalid URL rejected with CSRF
+        bad = self.client.post(
+            "/api/clip-extractor/transcripts",
+            json={"urls": ["https://example.com/x"]},
+            headers={"X-Clip-CSRF": self.csrf})
+        self.assertEqual(bad.status_code, 400)
+        # generate Muse Access token (admin session + CSRF)
+        made = self.client.post(
+            "/api/clip-extractor/api-token/generate", json={},
+            headers={"X-Clip-CSRF": self.csrf})
+        self.assertEqual(made.status_code, 200)
+        bearer = {"Authorization": "Bearer " + made.json()["token"]}
+        # bearer creates without CSRF, polls, downloads ZIP + JSON
+        created = self.client.post(
+            "/api/clip-extractor/transcripts",
+            json={"urls": ["https://youtu.be/abcdefghijk",
+                           "https://www.youtube.com/watch?v=abcdefghijk"]},
+            headers=bearer)
+        self.assertEqual(created.status_code, 200)
+        job_id = created.json()["job"]["id"]
+        self.assertEqual(created.json()["job"]["total"], 1)  # dedupe
+        for _ in range(200):
+            status = self.client.get(
+                f"/api/clip-extractor/transcripts/{job_id}",
+                headers=bearer)
+            if status.json()["job"]["state"] == "done":
+                break
+            time.sleep(0.02)
+        self.assertEqual(status.json()["job"]["done"], 1)
+        archive = zipfile.ZipFile(io.BytesIO(self.client.get(
+            f"/api/clip-extractor/transcripts/{job_id}/zip",
+            headers=bearer).content))
+        self.assertIn("abcdefghijk.txt", archive.namelist())
+        payload = self.client.get(
+            f"/api/clip-extractor/transcripts/{job_id}/json",
+            headers=bearer).json()
+        self.assertEqual(payload["transcripts"][0]["video_id"],
+                         "abcdefghijk")
+        # bearer still cannot reach proxy/token management
+        self.assertEqual(self.client.get(
+            "/api/clip-extractor/proxy", headers=bearer).status_code, 403)
+        self.assertEqual(self.client.post(
+            "/api/clip-extractor/api-token/revoke", json={},
+            headers=bearer).status_code, 403)
+        # another session user cannot see alice's transcript job
+        self.user["name"] = "bob"
+        self.assertEqual(self.client.get(
+            f"/api/clip-extractor/transcripts/{job_id}"
+        ).status_code, 404)
