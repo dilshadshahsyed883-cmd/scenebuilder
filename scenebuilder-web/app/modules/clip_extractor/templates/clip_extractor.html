@@ -15,10 +15,18 @@
 {% if principal.is_admin %}<div class="nav-group"><a class="nav-top" href="/admin">Admin</a></div>{% endif %}
 <div class="identity"><span>Signed in as</span><strong>{{ principal.username }}</strong><button id="nav-logout" class="sign-out" type="button">Sign out</button><span id="nav-logout-feedback" class="logout-feedback" role="status" hidden></span></div>
 </nav><main id="content" class="content" tabindex="-1">
-<div class="eyebrow">SceneBuilder Web / Clip Extractor</div>
-<h1>Clip Extractor</h1>
-<p class="lead">Import a Supporting or B-Roll JSON. Clips are cut on the VPS at 1080p30, two at a time, and delivered as one ZIP.
-<button class="ce-btn small" id="ce-proxy-open" type="button">Proxy Settings</button></p>
+<div class="ce-head">
+  <div>
+    <div class="eyebrow">SceneBuilder Web / Clip Extractor</div>
+    <h1>Clip Extractor</h1>
+    <p class="lead">Supporting aur B-Roll clips VPS par 1080p30 cut hote hain, do aik saath, aur aik ZIP mein milte hain.</p>
+  </div>
+  <div class="ce-head-actions">
+    <span class="ce-pill ok" id="ce-health">{% if health.yt_dlp and health.ffmpeg %}Worker ready · 1080p · parallel 2{% else %}Worker missing {% if not health.yt_dlp %}yt-dlp {% endif %}{% if not health.ffmpeg %}ffmpeg{% endif %}{% endif %}</span>
+    <span class="ce-pill {% if health.proxy %}ok{% else %}warn{% endif %}" id="ce-proxy-pill">Proxy {% if health.proxy %}on{% else %}not configured{% endif %}</span>
+    <button class="ce-btn small" id="ce-proxy-open" type="button">Proxy Settings</button>
+  </div>
+</div>
 
 <dialog id="ce-proxy-dialog" class="ce-dialog" aria-labelledby="ce-proxy-title">
   <h2 id="ce-proxy-title">Proxy Settings</h2>
@@ -37,27 +45,72 @@
   </div>
 </dialog>
 
-<section class="ce-card" id="ce-import" data-csrf="{{ csrf_token }}">
-  <div class="ce-row"><h2>Import JSON</h2>
-  <span class="ce-pill" id="ce-health">{% if health.yt_dlp and health.ffmpeg %}Worker ready · 1080p · parallel 2 · proxy {% if health.proxy %}on{% else %}not configured{% endif %}{% else %}Worker missing {% if not health.yt_dlp %}yt-dlp {% endif %}{% if not health.ffmpeg %}ffmpeg{% endif %}{% endif %}</span></div>
-  <div id="ce-drop" class="ce-drop" tabindex="0">
-    <strong>Drop JSON file here</strong><span>or click to choose · Supporting S#C# and B-Roll descriptive names stay in separate JSON files</span>
+<section class="ce-card" id="ce-import" data-csrf="{{ csrf_token }}" aria-labelledby="ce-import-title">
+  <div class="ce-card-head">
+    <div><h2 id="ce-import-title">Import JSON</h2>
+    <p class="ce-sub">Supporting <code>S#C#</code> ya B-Roll descriptive JSON — dono alag files mein rakho, mixed reject hoga.</p></div>
+    <span class="ce-tag">JSON</span>
+  </div>
+  <div id="ce-drop" class="ce-drop" tabindex="0" role="button" aria-label="Drop JSON file here or click to choose">
+    <strong>Drop JSON file here</strong><span>or click to choose · drag-drop kahin bhi is card par</span>
     <input id="ce-file" type="file" accept=".json,application/json" hidden>
   </div>
   <label class="ce-label" for="ce-json">…or paste JSON</label>
-  <textarea id="ce-json" rows="6" spellcheck="false" placeholder='{"version":1,"videos":[{"url":"https://www.youtube.com/watch?v=…","segments":[{"name":"S1C1","start":"00:28","end":"00:34"}]}]}'></textarea>
+  <textarea id="ce-json" rows="5" spellcheck="false" placeholder='{"version":1,"videos":[{"url":"https://www.youtube.com/watch?v=…","segments":[{"name":"S1C1","start":"00:28","end":"00:34"}]}]}'></textarea>
   <div class="ce-row ce-actions">
-    <input id="ce-label" type="text" maxlength="120" placeholder="Job name (optional)">
+    <input id="ce-label" type="text" maxlength="120" placeholder="Job name (optional)" aria-label="Job name">
     <button class="ce-btn" id="ce-preview" type="button">Check JSON</button>
     <button class="ce-btn primary" id="ce-start" type="button">Add to Queue &amp; Start</button>
   </div>
-  <p class="ce-note" id="ce-message" role="status" aria-live="polite">Defaults are permanent: 1080p30 CFR · parallel 2 · retry 1 · B-Roll Smart · Supporting Accurate · finished clips are cached and skipped on re-import.</p>
+  <p class="ce-note" id="ce-message" role="status" aria-live="polite">Defaults permanent hain: 1080p30 CFR · parallel 2 · retry 1 · B-Roll Smart · Supporting Accurate · bane hue clips cache se skip.</p>
 </section>
 
-<section class="ce-card">
-  <div class="ce-row"><h2>Queue</h2>
-  <button class="ce-btn" id="ce-remove-completed" type="button">Remove Completed</button></div>
-  <div id="ce-jobs"><p class="ce-note">Loading jobs…</p></div>
+<section class="ce-card" aria-labelledby="ce-batch-title">
+  <div class="ce-card-head">
+    <div><h2 id="ce-batch-title">YouTube Batch</h2>
+    <p class="ce-sub">Links with keywords — one per line: <code>link,keyword</code> (keyword optional, max 30 links).</p></div>
+    <span class="ce-tag accent">Auto Select</span>
+  </div>
+  <label class="ce-label" for="ce-batch-text">Paste one link,keyword per line</label>
+  <textarea id="ce-batch-text" rows="7" spellcheck="false" placeholder="https://youtu.be/abcdefghijk,Burrow passing"></textarea>
+  <div class="ce-controls" role="group" aria-label="Batch settings">
+    <button class="ce-btn" id="ce-batch-clear" type="button">Clear</button>
+    <label class="ce-field">Total
+      <input id="ce-total" type="number" min="15" max="1800" step="5" value="100">
+      <span class="ce-unit">sec/source analyzed</span></label>
+    <label class="ce-field">Min
+      <input id="ce-min" type="number" min="1" max="15" step="0.5" value="2">
+      <span class="ce-unit">s</span></label>
+    <label class="ce-field">Max
+      <input id="ce-max" type="number" min="1" max="15" step="0.5" value="6">
+      <span class="ce-unit">s</span></label>
+    <label class="ce-field">Cut
+      <select id="ce-cut">
+        <option value="smart" selected>smart</option>
+        <option value="accurate">accurate</option>
+      </select></label>
+    <label class="ce-check-inline"><input type="checkbox" id="ce-audio"> Audio</label>
+    <span class="ce-spacer"></span>
+    <label class="ce-field">Clips
+      <input id="ce-clips" type="number" min="1" max="200" step="1" value="90"></label>
+    <button class="ce-btn" id="ce-auto-select" type="button">Auto Select</button>
+    <button class="ce-btn primary" id="ce-batch-start" type="button">Add to Queue &amp; Start</button>
+  </div>
+  <p class="ce-note">Auto Select pehle behtareen segments chun kar JSON + contact sheet deta hai, extract nahi karta.
+  Add to Queue &amp; Start tayyar selection use karega, warna pehle Auto Select phir extraction aik hi job mein.
+  Quota: Closeup 50% · Action 22% · Sideline 14% · Crowd 8% · Stadium 6%, max 4 clips/source, score floor se neeche wala clip kabhi nahi — kam clips milen to sources barhao.
+  Audio off = B-Roll mute, on = source audio rakho.</p>
+  <p class="ce-note" id="ce-batch-message" role="status" aria-live="polite"></p>
+  <div id="ce-auto-result" class="ce-auto-result" hidden></div>
+</section>
+
+<section class="ce-card" aria-labelledby="ce-queue-title">
+  <div class="ce-card-head">
+    <div><h2 id="ce-queue-title">Extraction Queue</h2>
+    <p class="ce-sub" id="ce-queue-summary">Jobs yahan batch ki surat mein dikhte hain — status, progress aur result ke saath.</p></div>
+    <button class="ce-btn" id="ce-remove-completed" type="button">Remove Completed</button>
+  </div>
+  <div id="ce-jobs"><div class="ce-empty">Loading jobs…</div></div>
 </section>
 </main></div>
 <script defer src="{{ url_for('static', path='/app.js') }}?v=20261119-three-tab-1"></script>

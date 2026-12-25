@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .batch import BatchError, run_auto_select, write_contact_sheet
 from .download import (DownloadError, download_section, proxy_configured,
                        yt_dlp_path)
 
@@ -214,6 +215,11 @@ class Store:
                 "id": uuid.uuid4().hex[:16],
                 "label": (label or f"{parsed['kind']} x{parsed['count']}")[:120],
                 "kind": parsed["kind"], "state": "queued",
+                "source_type": "json", "stage": "Extracting", "settings": {},
+                "sources": len({seg["url"] for seg in parsed["segments"]}),
+                "selected_json": None, "selection": None, "failures": [],
+                "contact_sheet": "", "error": "", "analysis_done": True,
+                "auto_only": False, "analysis_progress": 100,
                 "created": now, "updated": now, "paused": False, "cancelled": False,
                 "clips": [dict(s, id=uuid.uuid4().hex[:12], state="pending",
                                progress=0, error="", cached=False, attempts=0)
@@ -224,6 +230,65 @@ class Store:
             self.save(owner, jobs)
         self.pool.submit(self._run_job, owner, job["id"])
         return job
+
+    def _check_quota(self, owner: str) -> None:
+        self.cleanup(owner)
+        used = sum(p.stat().st_size
+                   for p in (self.owner_dir(owner) / "cache").glob("*.mp4"))
+        if used > USER_QUOTA_BYTES:
+            raise ClipError("Storage quota full (5 GB). Delete old jobs first.")
+        if shutil.disk_usage(self.root).free < MIN_FREE_BYTES:
+            raise ClipError("Server disk almost full. Try again later.")
+
+    def create_batch_job(self, owner: str, rows: list, settings: dict,
+                         auto_only: bool, preset: dict | None = None) -> dict:
+        """YouTube Batch job. preset = finished Auto Select job to reuse."""
+        with self.lock:
+            self._check_quota(owner)
+            now = time.time()
+            label = (f"{rows[0]['keyword']} · {len(rows)} sources · "
+                     f"{settings['clips']} clips")[:120]
+            job = {
+                "id": uuid.uuid4().hex[:16], "label": label,
+                "kind": "broll", "state": "queued", "source_type": "batch",
+                "stage": "Analyzing" if not preset else "Extracting",
+                "settings": settings, "batch_rows": rows,
+                "sources": len(rows), "created": now, "updated": now,
+                "paused": False, "cancelled": False, "clips": [],
+                "selected_json": None, "selection": None, "failures": [],
+                "contact_sheet": "", "error": "",
+                "analysis_done": bool(preset), "auto_only": auto_only,
+                "analysis_progress": 100 if preset else 0,
+            }
+            if preset:
+                job["selected_json"] = preset.get("selected_json")
+                job["selection"] = preset.get("selection")
+                job["failures"] = preset.get("failures", [])
+                job["clips"] = [dict(c, id=uuid.uuid4().hex[:12],
+                                     state="pending", progress=0, error="",
+                                     cached=False, attempts=0)
+                                for c in preset.get("clips", [])
+                                if c.get("state") in ("selected", "done",
+                                                      "pending", "failed")]
+                for clip in job["clips"]:
+                    clip["audio"] = settings["audio"]
+                    clip["mode"] = settings["cut"].title()
+                if preset.get("contact_sheet"):
+                    src = self.owner_dir(owner) / preset["contact_sheet"]
+                    if src.is_file():
+                        name = f"{job['id']}-contact.jpg"
+                        shutil.copyfile(src, self.owner_dir(owner) / name)
+                        job["contact_sheet"] = name
+            jobs = self.load(owner)
+            jobs.insert(0, job)
+            self.save(owner, jobs)
+        self.pool.submit(self._run_job, owner, job["id"])
+        return job
+
+    def analysis_dir(self, owner: str) -> Path:
+        path = self.owner_dir(owner) / "analysis"
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return path
 
     def get_job(self, owner: str, job_id: str) -> dict | None:
         return next((j for j in self.load(owner) if j["id"] == job_id), None)
@@ -269,6 +334,11 @@ class Store:
                           and (not clip_ids or c["id"] in clip_ids)]
                 for clip in picked:
                     clip.update(state="pending", progress=0, error="", attempts=0)
+                if not picked and job.get("source_type") == "batch" \
+                        and (not job.get("analysis_done") or not job["clips"]):
+                    job["error"] = ""
+                    job["analysis_done"] = False
+                    picked = [1]  # rerun analysis stage
                 if picked:
                     job["cancelled"] = False
                     job["paused"] = False
@@ -314,7 +384,16 @@ class Store:
         cutoff = time.time() - RETENTION_SECONDS
         jobs = [j for j in self.load(owner) if j.get("updated", 0) >= cutoff]
         self.save(owner, jobs)
-        referenced = {c["cache_key"] for j in jobs for c in j["clips"]}
+        referenced = {c.get("cache_key") for j in jobs for c in j["clips"]}
+        analysis = self.owner_dir(owner) / "analysis"
+        if analysis.is_dir():
+            for path in analysis.iterdir():
+                try:
+                    if path.stat().st_mtime < cutoff:
+                        shutil.rmtree(path, ignore_errors=True) \
+                            if path.is_dir() else path.unlink(missing_ok=True)
+                except OSError:
+                    pass
         cache = self.owner_dir(owner) / "cache"
         for path in cache.iterdir():
             if path.suffix == ".part" or (path.suffix == ".mp4" and path.stem not in referenced):
@@ -329,6 +408,14 @@ class Store:
             return True
         if self._mutate(owner, job_id, begin) is not True:
             return
+        job = self.get_job(owner, job_id)
+        if job and job.get("source_type") == "batch" \
+                and not job.get("analysis_done"):
+            if not self._run_analysis(owner, job_id):
+                return
+            job = self.get_job(owner, job_id)
+            if job and job.get("auto_only"):
+                return
         while True:
             job = self.get_job(owner, job_id)
             if job is None or job["cancelled"] or job["paused"]:
@@ -344,9 +431,93 @@ class Store:
                 job["state"] = "paused"
             else:
                 done = sum(c["state"] == "done" for c in job["clips"])
-                job["state"] = "done" if done == len(job["clips"]) else "partial"
+                job["state"] = "done" if done == len(job["clips"]) and done else "partial"
+                job["stage"] = "Completed" if job["state"] == "done" else "Partial"
             return job
         self._mutate(owner, job_id, finish)
+
+    def _run_analysis(self, owner: str, job_id: str) -> bool:
+        job = self.get_job(owner, job_id)
+        settings = job["settings"]
+        cache_dir = self.analysis_dir(owner)
+
+        def progress(done, total, stage):
+            def apply(current):
+                current["stage"] = stage
+                current["analysis_progress"] = (
+                    round(100 * done / total) if total else 100)
+                return current
+            self._mutate(owner, job_id, apply)
+
+        def should_stop():
+            current = self.get_job(owner, job_id)
+            return bool(not current or current["cancelled"] or current["paused"])
+
+        try:
+            result = run_auto_select(
+                job["batch_rows"], settings, cache_dir,
+                self.procs.setdefault(job_id, set()),
+                progress=progress, should_stop=should_stop)
+        except (BatchError, ClipError) as exc:
+            def fail(current):
+                if current["cancelled"]:
+                    current["state"] = "cancelled"
+                elif current["paused"]:
+                    current["state"] = "paused"
+                else:
+                    current["state"] = "partial"
+                    current["stage"] = "Analyzing"
+                    current["error"] = str(exc)[:300]
+                return current
+            self._mutate(owner, job_id, fail)
+            return False
+        selected = result["selected"]
+        contact_name = ""
+        if selected:
+            contact_name = f"{job_id}-contact.jpg"
+            written = write_contact_sheet(
+                selected, cache_dir, self.owner_dir(owner) / contact_name)
+            if not written:
+                contact_name = ""
+        auto_only = bool(job.get("auto_only"))
+
+        def finish(current):
+            current["analysis_done"] = True
+            current["analysis_progress"] = 100
+            current["selected_json"] = result["plan"]
+            current["selection"] = result["stats"]
+            current["failures"] = result["failures"]
+            current["contact_sheet"] = contact_name
+            current["clips"] = [{
+                "id": uuid.uuid4().hex[:12], "name": c["name"],
+                "url": c["url"], "start": round(c["start"], 2),
+                "end": round(c["end"], 2), "kind": "broll",
+                "mode": settings["cut"].title(),
+                "audio": settings["audio"],
+                "category": c["category"], "score": c["score"],
+                "cache_key": hashlib.sha256(
+                    f"{c['url']}|{round(c['start'], 2)}|{round(c['end'], 2)}|"
+                    f"{c['name']}|audio={settings['audio']}".encode()
+                ).hexdigest(),
+                "state": "selected" if auto_only else "pending",
+                "progress": 100 if auto_only else 0, "error": "",
+                "cached": False, "attempts": 0} for c in selected]
+            if auto_only:
+                current["stage"] = "Selected"
+                current["state"] = "done" if selected else "partial"
+                if not selected:
+                    current["error"] = (
+                        "Auto Select: no segment above the score floor — "
+                        "add more sources or raise Total seconds")
+            else:
+                current["stage"] = "Extracting"
+                if not selected:
+                    current["state"] = "partial"
+                    current["error"] = (
+                        "Auto Select found no segment above the score floor")
+            return current
+        self._mutate(owner, job_id, finish)
+        return bool(selected) or auto_only
 
     def _set_clip(self, owner, job_id, clip_id, **fields):
         def apply(job):
@@ -388,7 +559,7 @@ class Store:
         folder = "Supporting" if job["kind"] == "supporting" else "B-Roll"
         done = [c for c in job["clips"] if c["state"] == "done"
                 and self.cache_file(owner, c["cache_key"]).is_file()]
-        if not done:
+        if not done and not job.get("selected_json"):
             raise ClipError("No finished clips yet to download")
         report = {
             "job": job["label"], "kind": job["kind"], "state": job["state"],
@@ -398,7 +569,10 @@ class Store:
             "cached": [c["name"] for c in done if c.get("cached")],
             "settings": {"height": 1080, "fps": 30, "parallel": PARALLEL,
                          "retries": RETRIES,
-                         "mode": "Accurate" if job["kind"] == "supporting" else "Smart"},
+                         "mode": "Accurate" if job["kind"] == "supporting" else "Smart",
+                         **(job.get("settings") or {})},
+            "selection": job.get("selection"),
+            "source_failures": job.get("failures", []),
         }
         out = self.owner_dir(owner) / f"{job_id}.zip"
         tmp = out.with_suffix(".zip.part")
@@ -406,6 +580,13 @@ class Store:
             for clip in done:
                 archive.write(self.cache_file(owner, clip["cache_key"]),
                               f"{folder}/{clip['name']}.mp4")
+            if job.get("selected_json"):
+                archive.writestr("selected-broll.json",
+                                 json.dumps(job["selected_json"], indent=2))
+            contact = job.get("contact_sheet")
+            if contact and (self.owner_dir(owner) / contact).is_file():
+                archive.write(self.owner_dir(owner) / contact,
+                              "contact-sheet.jpg")
             archive.writestr("extraction-report.json", json.dumps(report, indent=2))
         tmp.replace(out)
         return out
@@ -414,16 +595,34 @@ class Store:
 def public_job(job: dict) -> dict:
     clips = job["clips"]
     done = sum(c["state"] == "done" for c in clips)
+    selected = sum(c["state"] == "selected" for c in clips)
+    if job.get("source_type") == "batch" and not job.get("analysis_done"):
+        progress = job.get("analysis_progress", 0)
+    elif clips:
+        progress = round(100 * (done + selected) / len(clips))
+    else:
+        progress = 100 if job["state"] in ("done", "partial") else 0
     return {
         "id": job["id"], "label": job["label"], "kind": job["kind"],
         "state": job["state"], "created": job["created"], "updated": job["updated"],
+        "source_type": job.get("source_type", "json"),
+        "stage": job.get("stage", "Extracting"),
+        "settings": job.get("settings", {}),
+        "sources": job.get("sources", len({c["url"] for c in clips})),
+        "selection": job.get("selection"),
+        "failures": job.get("failures", []),
+        "error": job.get("error", ""),
+        "has_json": bool(job.get("selected_json")),
+        "has_contact": bool(job.get("contact_sheet")),
+        "auto_only": bool(job.get("auto_only")),
         "total": len(clips), "done": done,
         "failed": sum(c["state"] == "failed" for c in clips),
-        "progress": round(100 * done / len(clips)) if clips else 100,
+        "progress": progress,
         "clips": [{"id": c["id"], "name": c["name"], "url": c["url"],
                    "start": c["start"], "end": c["end"], "mode": c["mode"],
                    "state": c["state"], "progress": c["progress"],
-                   "error": c["error"], "cached": c.get("cached", False)}
+                   "error": c["error"], "cached": c.get("cached", False),
+                   "category": c.get("category", ""), "score": c.get("score")}
                   for c in clips],
     }
 
@@ -444,6 +643,22 @@ def _run(cmd: list[str], procs: set, timeout: int = 900) -> None:
         raise ClipError(tail or f"{cmd[0]} failed")
 
 
+def extract_command(ffmpeg: str, clip: dict, raw: Path, part: Path) -> list[str]:
+    """1080p30 CFR encode; Audio off = no audio track at all."""
+    duration = clip["end"] - clip["start"]
+    cmd = [ffmpeg, "-y", "-v", "error", "-i", str(raw),
+           "-map", "0:v:0", "-t", f"{duration:.3f}",
+           "-vf", "scale=1920:1080:force_original_aspect_ratio=decrease,"
+                  "pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
+    if clip.get("audio", True):
+        cmd += ["-map", "0:a?", "-c:a", "aac", "-b:a", "160k"]
+    else:
+        cmd += ["-an"]
+    cmd += ["-movflags", "+faststart", "-f", "mp4", str(part)]
+    return cmd
+
+
 def extract_clip(clip: dict, target: Path, procs: set) -> None:
     """Proxy-routed section download (ClipCutter pattern), then exact
     1080p30 CFR H.264/AAC re-encode. Smart and Accurate share the precise
@@ -462,12 +677,7 @@ def extract_clip(clip: dict, target: Path, procs: set) -> None:
             download_section(clip, raw, procs)
         except DownloadError as exc:
             raise ClipError(str(exc)) from None
-        _run([ffmpeg, "-y", "-v", "error", "-i", str(raw), "-t", f"{duration:.3f}",
-              "-vf", "scale=1920:1080:force_original_aspect_ratio=decrease,"
-                     "pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
-              "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
-              "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
-              "-f", "mp4", str(part)], procs)
+        _run(extract_command(ffmpeg, clip, raw, part), procs)
         if not part.is_file() or part.stat().st_size == 0:
             raise ClipError("Encode produced no file")
         part.replace(target)

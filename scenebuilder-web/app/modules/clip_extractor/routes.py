@@ -8,12 +8,13 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
 from app.auth import Principal, current_principal
 from app.contracts.navigation import CLIP_EXTRACTOR
+from .batch import BatchError, parse_link_keyword, validate_settings
 from .core import (ClipError, MAX_JSON_BYTES, get_store, owner_key,
                    parse_payload, public_job, worker_health)
 
@@ -164,6 +165,97 @@ async def download_zip(job_id: str, request: Request,
     name = re.sub(r"[^A-Za-z0-9 _-]+", "", job["label"]).strip() or "clips"
     return FileResponse(path, media_type="application/zip",
                         filename=f"{name}.zip",
+                        headers={"Cache-Control": "private,no-store",
+                                 "X-Content-Type-Options": "nosniff"})
+
+
+# -- YouTube Batch + Auto Select ---------------------------------------
+def _batch(data: dict):
+    try:
+        rows, warnings = parse_link_keyword(data.get("text") or "")
+        settings = validate_settings(data.get("settings") or {})
+    except BatchError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return rows, warnings, settings
+
+
+@router.post("/api/clip-extractor/batch/preview")
+async def batch_preview(request: Request,
+                        _: Principal = Depends(current_principal)):
+    _csrf(request)
+    rows, warnings, settings = _batch(await _body(request))
+    return {"sources": len(rows), "warnings": warnings, "settings": settings,
+            "rows": [{"url": r["url"], "keyword": r["keyword"]} for r in rows]}
+
+
+@router.post("/api/clip-extractor/batch/auto-select")
+async def batch_auto_select(request: Request,
+                            principal: Principal = Depends(current_principal)):
+    _csrf(request)
+    rows, warnings, settings = _batch(await _body(request))
+    store = get_store(request.app)
+    try:
+        job = await run_in_threadpool(
+            store.create_batch_job, owner_key(principal.username),
+            rows, settings, True)
+    except ClipError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return {"job": public_job(job), "warnings": warnings}
+
+
+@router.post("/api/clip-extractor/batch/start")
+async def batch_start(request: Request,
+                      principal: Principal = Depends(current_principal)):
+    _csrf(request)
+    data = await _body(request)
+    rows, warnings, settings = _batch(data)
+    store = get_store(request.app)
+    owner = owner_key(principal.username)
+    preset = None
+    auto_job_id = str(data.get("auto_job_id") or "")
+    if auto_job_id:
+        preset = await run_in_threadpool(store.get_job, owner, auto_job_id)
+        if not preset or not preset.get("selected_json"):
+            raise HTTPException(400, "Auto Select result not ready; "
+                                     "run Auto Select again")
+    try:
+        job = await run_in_threadpool(
+            store.create_batch_job, owner, rows, settings, False, preset)
+    except ClipError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return {"job": public_job(job), "warnings": warnings}
+
+
+@router.get("/api/clip-extractor/jobs/{job_id}/json")
+async def download_json(job_id: str, request: Request,
+                        principal: Principal = Depends(current_principal)):
+    store = get_store(request.app)
+    job = await run_in_threadpool(
+        store.get_job, owner_key(principal.username), job_id)
+    if not job or not job.get("selected_json"):
+        raise HTTPException(404, "Selected JSON not ready")
+    import json as _json
+    return Response(_json.dumps(job["selected_json"], indent=2),
+                    media_type="application/json",
+                    headers={"Content-Disposition":
+                             'attachment; filename="selected-broll.json"',
+                             "Cache-Control": "private,no-store",
+                             "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/api/clip-extractor/jobs/{job_id}/contact-sheet")
+async def download_contact(job_id: str, request: Request,
+                           principal: Principal = Depends(current_principal)):
+    store = get_store(request.app)
+    owner = owner_key(principal.username)
+    job = await run_in_threadpool(store.get_job, owner, job_id)
+    if not job or not job.get("contact_sheet"):
+        raise HTTPException(404, "Contact sheet not ready")
+    path = store.owner_dir(owner) / job["contact_sheet"]
+    if not path.is_file():
+        raise HTTPException(404, "Contact sheet not ready")
+    return FileResponse(path, media_type="image/jpeg",
+                        filename="contact-sheet.jpg",
                         headers={"Cache-Control": "private,no-store",
                                  "X-Content-Type-Options": "nosniff"})
 

@@ -188,7 +188,36 @@ def _command(yt_dlp: str, clip: dict, raw: Path, client: str,
     return cmd
 
 
-def download_section(clip: dict, raw: Path, procs: set) -> None:
+def _analysis_command(yt_dlp: str, url: str, raw: Path, seconds: int,
+                      client: str, config: Path | None) -> list[str]:
+    cmd = [yt_dlp, "--ignore-config"]
+    if config is not None:
+        cmd += ["--config-locations", str(config)]
+    if client != "default":
+        cmd += ["--extractor-args", "youtube:player_client=" + client]
+    deno = deno_path()
+    if deno:
+        cmd += ["--js-runtimes", "deno:" + deno]
+    cmd += ["--no-playlist", "--no-cache-dir", "--no-progress",
+            "--no-warnings", "--no-mtime", "--no-remote-components",
+            "--no-plugin-dirs", "--socket-timeout", "30",
+            "--retries", "2", "--fragment-retries", "2",
+            "--match-filter", "!is_live",
+            "-f", "bv*[height<=360]/b[height<=360]/bv*/b",
+            "--download-sections", f"*0-{int(seconds)}",
+            "--force-keyframes-at-cuts", "--merge-output-format", "mp4",
+            "-o", str(raw), "--", url]
+    return cmd
+
+
+def download_analysis(url: str, raw: Path, seconds: int, procs: set) -> None:
+    """Low-res (360p, no audio) analysis copy via the same proxy route."""
+    _download_with_clients(
+        lambda yt, client, config: _analysis_command(
+            yt, url, raw, seconds, client, config), raw, procs)
+
+
+def _download_with_clients(build_cmd, raw: Path, procs: set) -> None:
     """Download one clip section to `raw` through the VPS proxy route.
 
     Attempts mirror ClipCutter: default client, then tv,web_safari.
@@ -215,7 +244,7 @@ def download_section(clip: dict, raw: Path, procs: set) -> None:
         for client in ("default", "tv,web_safari"):
             raw.unlink(missing_ok=True)
             proc = subprocess.Popen(
-                _command(yt_dlp, clip, raw, client, config),
+                build_cmd(yt_dlp, client, config),
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE, env=env)
             procs.add(proc)
@@ -233,6 +262,13 @@ def download_section(clip: dict, raw: Path, procs: set) -> None:
             if last_kind in ("proxy_auth", "transport", "rate"):
                 break  # route problem: second client will not help
     raise DownloadError(ERROR_MESSAGES[last_kind])
+
+
+def download_section(clip: dict, raw: Path, procs: set) -> None:
+    """Proxy-routed exact section download (ClipCutter pattern)."""
+    _download_with_clients(
+        lambda yt, client, config: _command(yt, clip, raw, client, config),
+        raw, procs)
 
 
 # -- Proxy settings popup storage ---------------------------------------

@@ -10,7 +10,10 @@ from fastapi.testclient import TestClient
 
 from app.auth import Principal
 from app.main import create_app
-from app.modules.clip_extractor.core import ClipError, Store, parse_payload
+from app.modules.clip_extractor import batch as bt
+from app.modules.clip_extractor import core as ce_core
+from app.modules.clip_extractor.core import (ClipError, Store, extract_command,
+                                            parse_payload)
 from app.modules.clip_extractor import download as dl
 
 YT = "https://www.youtube.com/watch?v=zx3_Jc9DfX0"
@@ -50,6 +53,96 @@ class ParseTests(unittest.TestCase):
         parsed = parse_payload([{"url": YT, "name": "..\\..\\Cook Play", "start": 0, "end": 4}])
         self.assertNotIn("/", parsed["segments"][0]["name"])
         self.assertNotIn("\\", parsed["segments"][0]["name"])
+
+
+class BatchParseTests(unittest.TestCase):
+    def test_link_keyword_optional_and_dedupe(self):
+        rows, warnings = bt.parse_link_keyword(
+            "https://youtu.be/zx3_Jc9DfX0,Burrow passing\n"
+            "youtube.com/watch?v=abcdefghijk\n"
+            "https://www.youtube.com/watch?v=zx3_Jc9DfX0,again\n")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["keyword"], "Burrow passing")
+        self.assertEqual(rows[1]["keyword"], "B-Roll")
+        self.assertEqual(len(warnings), 1)
+
+    def test_bad_link_and_limits(self):
+        with self.assertRaisesRegex(bt.BatchError, "Line 2"):
+            bt.parse_link_keyword(
+                "https://youtu.be/zx3_Jc9DfX0,ok\nhttps://example.com/x,no")
+        many = "\n".join(
+            f"https://youtu.be/vid{i:08d},k" for i in range(31))
+        with self.assertRaisesRegex(bt.BatchError, "max 30"):
+            bt.parse_link_keyword(many)
+
+    def test_settings_validation(self):
+        settings = bt.validate_settings({})
+        self.assertEqual((settings["total"], settings["min_seconds"],
+                          settings["max_seconds"], settings["cut"],
+                          settings["audio"], settings["clips"]),
+                         (100, 2, 6, "smart", False, 90))
+        with self.assertRaises(bt.BatchError):
+            bt.validate_settings({"min_seconds": 7, "max_seconds": 6})
+        with self.assertRaises(bt.BatchError):
+            bt.validate_settings({"cut": "fast"})
+
+    def _cand(self, source, start, score, category, keyword="Cook"):
+        return {"source_index": source, "url": YT, "keyword": keyword,
+                "start": start, "end": start + 4, "score": score,
+                "category": category}
+
+    def test_selection_quota_floor_max_per_source_no_overlap(self):
+        cands = []
+        for source in range(6):
+            for i, category in enumerate(
+                    ("face", "action", "bench", "crowd", "stadium", "face")):
+                cands.append(self._cand(source, i * 10, 90 - i, category))
+        cands.append(self._cand(0, 200, 43.9, "face"))       # below floor
+        cands.append(self._cand(0, 1, 99, "action"))          # overlaps pick
+        picked = bt.select_candidates(cands, 20)
+        self.assertLessEqual(len(picked), 20)
+        self.assertTrue(all(c["score"] >= bt.SCORE_FLOOR for c in picked))
+        per_source = {}
+        for cand in picked:
+            per_source[cand["source_index"]] = \
+                per_source.get(cand["source_index"], 0) + 1
+            self.assertTrue(2 <= cand["end"] - cand["start"] <= 6)
+            self.assertIn("Cook", cand["name"])
+        self.assertTrue(all(v <= 4 for v in per_source.values()))
+        stats = bt.selection_stats(picked, 20)
+        self.assertEqual(stats["selected"], len(picked))
+        self.assertGreaterEqual(stats["by_category"]["face"],
+                                stats["by_category"]["stadium"])
+        plan = bt.build_plan(picked)
+        self.assertEqual(plan["version"], 1)
+        self.assertEqual(sum(len(v["segments"]) for v in plan["videos"]),
+                         len(picked))
+
+    def test_selection_fewer_rather_than_weak_fill(self):
+        picked = bt.select_candidates(
+            [self._cand(0, 0, 80, "face"), self._cand(0, 10, 30, "action")], 90)
+        self.assertEqual(len(picked), 1)
+
+    def test_score_stats_categories(self):
+        score, category = bt.score_stats(
+            {"motion": 6, "sharpness": 900, "brightness": 120, "skin": 0.05,
+             "skin_frames": 1, "colour": 35, "edge": 0.05, "graphics": 0})
+        self.assertEqual(category, "face")
+        self.assertGreaterEqual(score, bt.SCORE_FLOOR)
+        dark, _ = bt.score_stats(
+            {"motion": 0, "sharpness": 1, "brightness": 4, "skin": 0,
+             "skin_frames": 0, "colour": 0, "edge": 0, "graphics": 1})
+        self.assertLess(dark, bt.SCORE_FLOOR)
+
+    def test_audio_flag_in_ffmpeg_command(self):
+        clip = {"start": 0, "end": 4, "audio": False}
+        muted = extract_command("ffmpeg", clip, Path("raw.mp4"), Path("p.part"))
+        self.assertIn("-an", muted)
+        self.assertNotIn("aac", muted)
+        clip["audio"] = True
+        audible = extract_command("ffmpeg", clip, Path("raw.mp4"), Path("p.part"))
+        self.assertIn("aac", audible)
+        self.assertNotIn("-an", audible)
 
 
 class StoreTests(unittest.TestCase):
@@ -221,6 +314,60 @@ class RouteTests(unittest.TestCase):
                 self.assertIsNone(dl.resolve_proxy())
             cleared = self.post("/api/clip-extractor/proxy/clear", {})
             self.assertEqual(cleared.status_code, 200)
+
+    def test_youtube_batch_auto_select_then_extract(self):
+        from unittest import mock
+        selected = [{"source_index": 0, "url": YT, "keyword": "Cook",
+                     "start": 10, "end": 14, "score": 80, "category": "face",
+                     "name": "Cook Closeup 1", "thumb_second": 12,
+                     "frames_key": "fake"}]
+        fake = {"selected": selected, "plan": bt.build_plan(selected),
+                "stats": bt.selection_stats(selected, 90),
+                "failures": [], "candidates": 5}
+        page = self.client.get("/clip-extractor")
+        for marker in ("YouTube Batch", "Auto Select", "Add to Queue",
+                       "link,keyword", "Pause after batch" if False else "Extraction Queue",
+                       'id="ce-total"', 'id="ce-clips"', 'id="ce-audio"'):
+            self.assertIn(marker, page.text)
+        self.assertNotIn("studio-tabs", page.text)
+        with mock.patch.object(ce_core, "run_auto_select", return_value=fake), \
+                mock.patch.object(ce_core, "write_contact_sheet",
+                                  return_value=None):
+            auto = self.post("/api/clip-extractor/batch/auto-select", {
+                "text": f"{YT},Cook", "settings": {"clips": 90}})
+            self.assertEqual(auto.status_code, 200, auto.text)
+            auto_id = auto.json()["job"]["id"]
+            for _ in range(100):
+                jobs = self.client.get("/api/clip-extractor/jobs").json()["jobs"]
+                job = next(j for j in jobs if j["id"] == auto_id)
+                if job["state"] in ("done", "partial"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(job["state"], "done")
+            self.assertTrue(job["has_json"])
+            plan = self.client.get(
+                f"/api/clip-extractor/jobs/{auto_id}/json").json()
+            self.assertEqual(plan["videos"][0]["segments"][0]["name"],
+                             "Cook Closeup 1")
+            started = self.post("/api/clip-extractor/batch/start", {
+                "text": f"{YT},Cook", "settings": {"clips": 90},
+                "auto_job_id": auto_id})
+            self.assertEqual(started.status_code, 200, started.text)
+            job_id = started.json()["job"]["id"]
+            for _ in range(100):
+                jobs = self.client.get("/api/clip-extractor/jobs").json()["jobs"]
+                job = next(j for j in jobs if j["id"] == job_id)
+                if job["state"] in ("done", "partial"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(job["state"], "done")
+            download = self.client.get(f"/api/clip-extractor/jobs/{job_id}/zip")
+            with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
+                self.assertIn("B-Roll/Cook Closeup 1.mp4", archive.namelist())
+                self.assertIn("selected-broll.json", archive.namelist())
+        bad = self.post("/api/clip-extractor/batch/preview",
+                        {"text": "https://example.com/x,no", "settings": {}})
+        self.assertEqual(bad.status_code, 400)
 
     def test_csrf_and_mixed_rejected(self):
         no_csrf = self.client.post("/api/clip-extractor/preview",
