@@ -46,6 +46,9 @@ pub const CHARS_PER_SECOND: f32 = 14.0;
 #[derive(Clone, Debug)]
 pub enum CaptionsMsg {
     GroqGenerate(Option<String>),
+    /// Inspector Sources control: generate for narration and/or supporting clips.
+    GroqSources { narration: bool, supporting: bool },
+    GroqCancel,
     GroqSections { retry_failed: bool },
     GroqAdvance(String),
     ImportNarrationJson,
@@ -191,6 +194,39 @@ impl CaptionsPane {
             }
             CaptionsMsg::GroqSections { retry_failed } => {
                 if let Err(error)=self.start_section_captions(studio,retry_failed){studio.notify(&error,true);}
+            }
+            CaptionsMsg::GroqCancel => {
+                if self.caption_batch_busy() {
+                    if let Some(batch)=self.groq_batch.as_mut(){batch.cancel();}
+                    self.cancel_groq(&studio.host.transcriber);
+                    studio.notify("Cancelling caption generation…", false);
+                }
+            }
+            CaptionsMsg::GroqSources { narration, supporting } => {
+                if self.caption_batch_busy() || self.running || studio.host.transcriber.is_busy() {
+                    studio.notify("Finish or cancel the active transcription first", true);
+                } else {
+                    let (sources,narration_found,supporting_found)=
+                        caption_batch::caption_sources(studio.project(),narration,supporting);
+                    if sources.is_empty() {
+                        let what=match (narration,supporting){
+                            (true,true)=>"No narration or supporting clips (S#C#) found in this timeline",
+                            (true,false)=>"No narration clips found — tag the narration track or clips first",
+                            _=>"No supporting clips found — supporting clips are named S#C# or sit on a Supporting track",
+                        };
+                        studio.notify(what,true);
+                    } else {
+                        studio.notify(&format!("Generating captions: {narration_found} narration, {supporting_found} supporting clips"),false);
+                        if sources.len()>1 {
+                            let project=studio.session.as_ref().map(|session|session.path().to_owned()).unwrap_or_default();
+                            self.groq_batch=Some(GroqBatch::select(self.groq_batch.take(),project,sources));
+                            self.advance_groq_batch(studio);
+                        } else {
+                            self.groq_batch=None;
+                            if let Err(error)=self.start_groq(studio,sources.into_iter().next(),true){studio.notify(&error,true);}
+                        }
+                    }
+                }
             }
             CaptionsMsg::GroqGenerate(explicit) => {
                 if explicit.is_none() && !self.caption_batch_busy() && !caption_batch::narration_sources(studio.project()).is_empty(){

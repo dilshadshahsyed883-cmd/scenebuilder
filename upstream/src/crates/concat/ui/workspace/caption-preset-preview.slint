@@ -55,6 +55,14 @@ export global CaptionPresetPreview {
     in property <bool> can-capture;
     in-out property <string> custom-name;
     callback custom-action(mode: string, name: string);
+    // Inspector Sources control, mirroring HyperFame SB Controller Captions.
+    in-out property <bool> source-none: false;
+    in-out property <bool> source-narration: false;
+    in-out property <bool> source-supporting: true;
+    in property <bool> generating: false;
+    in property <string> generate-status;
+    callback generate(none: bool, narration: bool, supporting: bool);
+    callback cancel-generate();
 }
 
 export component CaptionPresetPreviewPanel inherits VerticalLayout {
@@ -62,6 +70,95 @@ export component CaptionPresetPreviewPanel inherits VerticalLayout {
     in property <bool> inspector-only: false;
     property <bool> manage-custom-presets: false;
     spacing: 8px;
+    if root.inspector-only: VerticalLayout {
+        spacing: 6px;
+        Text { text: "Sources"; color: Theme.fg; font-size: Theme.fs; font-weight: Theme.weight-title; }
+        HorizontalLayout {
+            spacing: 8px;
+            Check {
+                checked: CaptionPresetPreview.source-none;
+                toggled(on) => {
+                    CaptionPresetPreview.source-none = on;
+                    if on {
+                        CaptionPresetPreview.source-narration = false;
+                        CaptionPresetPreview.source-supporting = false;
+                    }
+                }
+            }
+            Text {
+                text: "None"; color: Theme.fg; font-size: Theme.fs-sm; vertical-alignment: center;
+                TouchArea { mouse-cursor: pointer; clicked => {
+                    CaptionPresetPreview.source-none = !CaptionPresetPreview.source-none;
+                    if CaptionPresetPreview.source-none {
+                        CaptionPresetPreview.source-narration = false;
+                        CaptionPresetPreview.source-supporting = false;
+                    }
+                } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Check {
+                checked: CaptionPresetPreview.source-narration;
+                toggled(on) => {
+                    CaptionPresetPreview.source-narration = on;
+                    if on { CaptionPresetPreview.source-none = false; }
+                }
+            }
+            Text {
+                text: "Narration"; color: Theme.fg; font-size: Theme.fs-sm; vertical-alignment: center;
+                TouchArea { mouse-cursor: pointer; clicked => {
+                    CaptionPresetPreview.source-narration = !CaptionPresetPreview.source-narration;
+                    if CaptionPresetPreview.source-narration { CaptionPresetPreview.source-none = false; }
+                } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Check {
+                checked: CaptionPresetPreview.source-supporting;
+                toggled(on) => {
+                    CaptionPresetPreview.source-supporting = on;
+                    if on { CaptionPresetPreview.source-none = false; }
+                }
+            }
+            Text {
+                text: "Supporting Clips"; color: Theme.fg; font-size: Theme.fs-sm; vertical-alignment: center;
+                TouchArea { mouse-cursor: pointer; clicked => {
+                    CaptionPresetPreview.source-supporting = !CaptionPresetPreview.source-supporting;
+                    if CaptionPresetPreview.source-supporting { CaptionPresetPreview.source-none = false; }
+                } }
+            }
+        }
+        if !CaptionPresetPreview.source-none && !CaptionPresetPreview.source-narration
+            && !CaptionPresetPreview.source-supporting: Text {
+            text: "Choose Narration, Supporting Clips, or None.";
+            color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
+        }
+        if CaptionPresetPreview.source-none: Text {
+            text: "None hides captions without deleting them. Generate a source to show captions again.";
+            color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
+        }
+        if !CaptionPresetPreview.generating: Button {
+            label: CaptionPresetPreview.source-none ? "Hide Captions" : "Generate Captions";
+            primary: true;
+            enabled: CaptionPresetPreview.source-none || CaptionPresetPreview.source-narration
+                || CaptionPresetPreview.source-supporting;
+            clicked => { CaptionPresetPreview.generate(
+                CaptionPresetPreview.source-none,
+                CaptionPresetPreview.source-narration,
+                CaptionPresetPreview.source-supporting); }
+        }
+        if CaptionPresetPreview.generating: Button {
+            label: "Cancel Generation";
+            clicked => { CaptionPresetPreview.cancel-generate(); }
+        }
+        if CaptionPresetPreview.generate-status != "": Text {
+            text: CaptionPresetPreview.generate-status;
+            color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+    }
     // Routine sample information already appears on the main monitor.
     if !root.library-only && (CaptionPresetPreview.chosen == "" ||
         (CaptionPresetPreview.status != "" &&

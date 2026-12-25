@@ -409,6 +409,10 @@ impl Studio {
             }
         } else { "" };
         ui.set_status(status.into());
+        ui.set_generating(self.captions.caption_batch_busy());
+        ui.set_generate_status(if self.captions.caption_batch_busy() {
+            self.captions.section_progress()
+        } else { String::new() }.into());
         ui.set_sample(self.caption_preview.preset.is_some() && rendered.sample);
         ui.set_demo_playing(self.caption_preview.demo_playing);
         let (min, max) = self.caption_group_range().unwrap_or((3, 7));
@@ -781,6 +785,47 @@ pub(crate) fn install(app: &App) {
                     if field.as_str() == "text" { style.color = hex.to_string(); }
                     else if field.as_str() == "background" { style.background = hex.to_string(); }
                 });
+            }
+            shell.studio.borrow().publish(&app, &shell.models);
+        })
+    });
+    ui.on_generate(|none, narration, supporting| {
+        crate::host::Shell::with(|shell, app| {
+            {
+                let mut studio = shell.studio.borrow_mut();
+                studio.flush_commit();
+                if none {
+                    // None hides captions without deleting them.
+                    studio.apply_caption_preset(NO_CAPTION_PRESET, true);
+                    studio.caption_preview.clear();
+                } else if narration || supporting {
+                    // Chosen look first: a built-in preset becomes the project
+                    // caption preset, which generated captions are styled with.
+                    if let Some(id) = studio.caption_preview.preset.clone()
+                        .or_else(|| studio.applied_caption_id().map(str::to_owned))
+                    {
+                        if id != NO_CAPTION_PRESET {
+                            if concat_api::caption_presets::is_custom(&id) {
+                                studio.notify("Custom look applies to existing captions; generated captions use the project preset, then Apply the custom look", false);
+                            }
+                            studio.apply_caption_preset(&id, true);
+                            studio.caption_preview.clear();
+                        }
+                    }
+                    studio.handle(crate::panes::Msg::Captions(
+                        crate::panes::captions::CaptionsMsg::GroqSources { narration, supporting }));
+                }
+                studio.request_preview();
+            }
+            shell.studio.borrow().publish(&app, &shell.models);
+        })
+    });
+    ui.on_cancel_generate(|| {
+        crate::host::Shell::with(|shell, app| {
+            {
+                let mut studio = shell.studio.borrow_mut();
+                studio.handle(crate::panes::Msg::Captions(
+                    crate::panes::captions::CaptionsMsg::GroqCancel));
             }
             shell.studio.borrow().publish(&app, &shell.models);
         })

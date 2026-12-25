@@ -30,6 +30,52 @@ pub(crate) fn narration_sources(project:&Project)->Vec<String>{
     clips.sort_by(|a,b|a.start.total_cmp(&b.start).then(a.id.cmp(&b.id)));
     clips.into_iter().map(|c|c.id.clone()).collect()
 }
+fn track_hint(project:&Project,track_id:&str)->String{
+    let mut hint=track_id.to_lowercase();
+    if let Some(track)=project.active().tracks.iter().find(|t|t.id==track_id){
+        for key in ["name","label","role","title"]{
+            if let Some(value)=track.extra.get(key).and_then(Value::as_str){
+                hint.push(' ');hint.push_str(&value.to_lowercase());
+            }
+        }
+    }
+    hint
+}
+/// S#C# supporting clip name, with or without a file extension.
+pub(crate) fn is_supporting_name(name:&str)->bool{
+    let stem=name.trim().rsplit(|c|c=='/'||c=='\\').next().unwrap_or(name);
+    let stem=stem.rsplit_once('.').map_or(stem,|(stem,_)|stem);
+    let Some(rest)=stem.strip_prefix(|c|c=='S'||c=='s') else{return false;};
+    let Some((scene,clip))=rest.split_once(|c|c=='C'||c=='c') else{return false;};
+    !scene.is_empty()&&!clip.is_empty()
+        &&scene.bytes().all(|b|b.is_ascii_digit())
+        &&clip.bytes().all(|b|b.is_ascii_digit())
+}
+/// Inspector Sources control: narration audio and/or supporting video clips.
+/// Returns (clip ids in timeline order, narration found, supporting found).
+/// B-Roll descriptive names never classify as supporting; music/SFX audio
+/// never classifies as narration.
+pub(crate) fn caption_sources(project:&Project,narration:bool,supporting:bool)->(Vec<String>,usize,usize){
+    let mut picked:Vec<(f64,String,bool)>=Vec::new();
+    for clip in &project.active().clips{
+        if clip.extra.contains_key("canvasOwner"){continue;}
+        let hint=track_hint(project,&clip.track_id);
+        let is_narration=clip.kind==ClipKind::Audio
+            &&!hint.contains("music")&&!hint.contains("sfx")&&!hint.contains("sound effect")
+            &&(clip.extra.get("captionRole").and_then(Value::as_str)==Some("narration")
+                ||clip.media_id.strip_prefix("cb-section-").is_some_and(|n|!n.is_empty()&&n.bytes().all(|b|b.is_ascii_digit()))
+                ||hint.contains("narration")||hint.contains("voiceover")||hint.contains("voice-over"));
+        let is_supporting=clip.kind==ClipKind::Video
+            &&(is_supporting_name(&clip.name)||hint.contains("supporting"));
+        if narration&&is_narration{picked.push((clip.start,clip.id.clone(),false));}
+        else if supporting&&is_supporting{picked.push((clip.start,clip.id.clone(),true));}
+    }
+    picked.sort_by(|a,b|a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    picked.dedup_by(|a,b|a.1==b.1);
+    let narration_found=picked.iter().filter(|p|!p.2).count();
+    let supporting_found=picked.iter().filter(|p|p.2).count();
+    (picked.into_iter().map(|p|p.1).collect(),narration_found,supporting_found)
+}
 fn source_binding(project:&Project,dir:&Path,id:&str)->Value{
     let Some(c)=project.active().clip(id) else{return Value::Null;};
     let media=project.media_by_id(&c.media_id);
@@ -60,7 +106,7 @@ impl GroqBatch {
             "retryFailedAvailable":!self.failed.is_empty(),"state":if self.current.is_some()||!self.pending.is_empty(){"running"}else if !self.failed.is_empty(){"failed"}else{"ready"}})
     }
     pub fn progress(&self)->String{
-        format!("{} of {} sections completed — {} failed{}",self.completed.len(),self.sources.len(),self.failed.len(),
+        format!("{} of {} clips completed — {} failed{}",self.completed.len(),self.sources.len(),self.failed.len(),
             self.current.as_ref().map(|_|" — processing next section").unwrap_or(""))
     }
     pub fn project_matches(&self,dir:&Path)->bool{
@@ -178,6 +224,42 @@ mod tests {
         assert_eq!(batch.failed.len(),1);
         let index=p.active().clips.iter().position(|c|c.id==one).unwrap();p.active_mut().clip_at_mut(index).source_start=0.5;
         let retry=GroqBatch::plan(&dir,&p,true).unwrap();assert_eq!(retry.pending.len(),2);std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn caption_sources_classify_supporting_narration_and_exclude_broll_music(){
+        let(dir,mut p)=fixture();
+        for (id,name,track,kind,start) in [
+            ("sup1","S1C1.mp4","T1",ClipKind::Video,22.0),
+            ("sup2","S12C3","T1",ClipKind::Video,40.0),
+            ("broll","cook-touchdown-celebration.mp4","T1",ClipKind::Video,24.0),
+            ("scene","Scene1Clip2.mp4","T1",ClipKind::Video,26.0),
+        ]{
+            let mut c=Clip::blank(id,track,kind,name,start,2.0);c.media_id=id.into();
+            p.active_mut().clips.push(c.into());
+        }
+        // Music/intro sit on another lane in a real project.
+        for index in 0..p.active().clips.len(){
+            if matches!(p.active().clips[index].id.as_str(),"music"|"intro"){
+                p.active_mut().clip_at_mut(index).track_id="T4".into();
+            }
+        }
+        // Narration by track label, no captionRole tag.
+        let track=p.active_mut().tracks.iter_mut().find(|t|t.id=="T3").unwrap();
+        track.extra.insert("name".into(),json!("Narration"));
+        let mut voice=Clip::blank("voice3","T3",ClipKind::Audio,"take3.mp3",50.0,2.0);
+        voice.media_id="voice3".into();p.active_mut().clips.push(voice.into());
+        let (both,n,s)=caption_sources(&p,true,true);
+        assert_eq!((n,s),(3,2));
+        assert!(both.contains(&"sup1".to_string())&&both.contains(&"sup2".to_string()));
+        assert!(!both.contains(&"broll".to_string())&&!both.contains(&"scene".to_string()));
+        assert!(!both.contains(&"music".to_string()));
+        let (only_sup,n,s)=caption_sources(&p,false,true);
+        assert_eq!((n,s),(0,2));assert_eq!(only_sup.len(),2);
+        let (only_nar,n,s)=caption_sources(&p,true,false);
+        assert_eq!((n,s),(3,0));assert_eq!(only_nar.len(),3);
+        assert!(is_supporting_name("S1C1.mp4")&&is_supporting_name("s2c10"));
+        assert!(!is_supporting_name("cook-celebration.mp4")&&!is_supporting_name("S1.mp4"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn stale_builder_audio_or_playback_window_is_rejected(){
