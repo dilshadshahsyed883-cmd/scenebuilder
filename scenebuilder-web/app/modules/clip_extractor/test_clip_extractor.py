@@ -1131,3 +1131,11 @@ class WebhookInboxTests(unittest.TestCase):
         self.assertEqual(events[0]["event"], "transcript.completed")
         self.assertEqual(events[0]["source"], "web")
         self.assertEqual(events[0]["counts"]["succeeded"], 54)
+
+
+class TextareaWidthTests(unittest.TestCase):
+    def test_all_tab_textareas_full_width(self):
+        css = (Path(__file__).parent / "assets" / "clip_extractor.css").read_text()
+        for selector in ("#ce-json", "#ce-batch-text", "#ce-transcript-text"):
+            self.assertIn(selector, css.split("{width:100%")[0].rsplit("\n", 1)[-1])
+        self.assertIn("box-sizing:border-box", css)
