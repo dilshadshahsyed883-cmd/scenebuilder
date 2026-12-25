@@ -1519,12 +1519,12 @@ impl Studio {
     }
 
     pub fn apply_adjustment_bulk(&mut self, page:i32, images:bool, videos:bool, supporting:bool, selected_only:bool,
-        scale:f32,x:f32,y:f32,rotation:f32,opacity:f32,flip_h:bool,flip_v:bool) {
+        scale:f32,x:f32,y:f32,rotation:f32,opacity:f32,flip_h:bool,flip_v:bool,mirror_percent:f32) {
         if !images && !videos {self.notify("Choose Images or Video Clips first.",true);return;}
         if !matches!(page,0|1|3) || ![scale,x,y,rotation,opacity].iter().all(|v|v.is_finite())
             || !(0.05..=8.0).contains(&scale) || !(-1.0..=1.0).contains(&x)
             || !(-1.0..=1.0).contains(&y) || !(-180.0..=180.0).contains(&rotation)
-            || !(0.0..=1.0).contains(&opacity) {self.notify("Invalid adjustment settings.",true);return;}
+            || !(0.0..=1.0).contains(&opacity) || !mirror_percent.is_finite() || !(0.0..=100.0).contains(&mirror_percent) {self.notify("Invalid adjustment settings.",true);return;}
         if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
             if page!=0 {self.notify("This adjustment is child-only; open the compound first.",true);return;}
             // Rotation/Opacity controls are hidden in the Transform panel:
@@ -1536,6 +1536,20 @@ impl Studio {
         self.flush_commit();
         let selected:HashSet<_>=self.selection.iter().cloned().collect();
         if selected_only && selected.is_empty() {self.notify("Select eligible timeline media first.",true);return;}
+        // Mirror percentage: pick that share of targeted clips evenly
+        // across the timeline; the rest stay untouched.
+        let (mirror_total,mirror_pick):(usize,HashSet<String>)=if page==1 {
+            let targeted:Vec<String>=self.timeline().clips.iter()
+                .filter(|clip|self.bulk_visible_child(clip)&&self.transform_target(clip,images,videos,supporting)
+                    &&(!selected_only||selected.contains(&clip.id))
+                    &&!self.locked(&clip.track_id)&&self.timeline().track(&clip.track_id).is_some_and(|t|t.visible)
+                    &&!self.project().media_by_id(&clip.media_id).is_some_and(|m|m.placeholder))
+                .map(|clip|clip.id.clone()).collect();
+            let total=targeted.len();
+            let want=((total as f64)*(mirror_percent as f64)/100.0).round() as usize;
+            let pick=(0..want).map(|i|targeted[i*total/want.max(1)].clone()).collect();
+            (total,pick)
+        } else {(0,HashSet::new())};
         let mut commands=Vec::new();
         for clip in &self.timeline().clips {
             if !self.bulk_visible_child(clip) || !self.transform_target(clip,images,videos,supporting) || (selected_only && !selected.contains(&clip.id))
@@ -1547,12 +1561,18 @@ impl Studio {
             } else if page==0 {
                 // Preserve rotation and opacity per clip (controls hidden).
                 if let Some(command)=bulk_transform_command(clip,3,f64::from(scale),f64::from(x),f64::from(y),clip.rotation) {commands.push(command);}
-            } else if clip.flip_h!=flip_h || clip.flip_v!=flip_v {
+            } else if mirror_pick.contains(&clip.id) && (clip.flip_h!=flip_h || clip.flip_v!=flip_v) {
                 commands.push(Command::UpdateClip {clip_id:clip.id.clone(),patch:ClipPatch {flip_h:Some(flip_h),flip_v:Some(flip_v),..Default::default()}});
             }
         }
-        if commands.is_empty() {self.notify("No eligible changes; check targets and authored keyframes.",false);return;}
+        if commands.is_empty() {
+            if page==1 {self.notify(&format!("{} of {} targeted clips mirrored ({}%). Nothing new to change.",mirror_pick.len(),mirror_total,mirror_percent.round() as i32),false);}
+            else {self.notify("No eligible changes; check targets and authored keyframes.",false);}
+            return;
+        }
+        let changed=commands.len();
         self.apply(Command::Batch {commands});
+        if page==1 {self.notify(&format!("{} of {} targeted clips mirrored ({}%), {} changed now.",mirror_pick.len(),mirror_total,mirror_percent.round() as i32,changed),false);}
     }
 
     pub fn apply_bulk_gpu_transform(

@@ -36,6 +36,7 @@ export global Adjustment {
     in-out property <float> opacity: 1;
     in-out property <bool> flip-h: false;
     in-out property <bool> flip-v: false;
+    in-out property <float> mirror-percent: 100;
     in-out property <bool> live-selected: false;
     // A GUI-only targeting mode; both modes reuse the existing transform draft.
     in-out property <bool> canvas-content-only: false;
@@ -94,6 +95,8 @@ export component MediaLayoutPanel inherits VerticalLayout {
         spacing: 8px;
         HorizontalLayout { Check { checked: Adjustment.flip-h; toggled(on) => { Adjustment.flip-h = on; } } Text { text: "Horizontal Mirror"; color: Theme.fg; } }
         HorizontalLayout { Check { checked: Adjustment.flip-v; toggled(on) => { Adjustment.flip-v = on; } } Text { text: "Vertical Flip"; color: Theme.fg; } }
+        Param { label: "Mirror percentage"; value <=> Adjustment.mirror-percent; minimum: 0; maximum: 100; step: 5; default-value: 100; unit: "%"; fmt: ParamFormat.percent; }
+        Text { text: "Apply mirrors this share of the targeted clips, picked evenly across the timeline. The rest stay untouched. Result message tells how many clips mirrored."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
     }
     if root.page == 2: VerticalLayout {
         spacing: 8px;
@@ -115,12 +118,12 @@ export component MediaLayoutApplyBar inherits VerticalLayout {
     in property <int> page;
     property <int> effective-page: root.page == 0 && Adjustment.canvas-content-only ? 3 : root.page;
     function apply(selected: bool) {
-        if root.page == 2 { Backdrop.apply-bulk(Adjustment.background-mode,Adjustment.blur,Adjustment.colour,Keyframes.animation-images,Keyframes.animation-videos,selected); }
-        else { Keyframes.apply-adjustment(root.effective-page,Keyframes.animation-images,Keyframes.animation-videos,root.page == 0 ? Keyframes.animation-supporting : false,selected,Adjustment.scale,Adjustment.position-x,Adjustment.position-y,Adjustment.rotation,Adjustment.opacity,Adjustment.flip-h,Adjustment.flip-v); }
+        if root.page == 2 { Backdrop.apply-bulk(Adjustment.background-mode,Adjustment.blur,Adjustment.colour,Keyframes.animation-images,Keyframes.animation-videos,Keyframes.animation-supporting,selected); }
+        else { Keyframes.apply-adjustment(root.effective-page,Keyframes.animation-images,Keyframes.animation-videos,Keyframes.animation-supporting,selected,Adjustment.scale,Adjustment.position-x,Adjustment.position-y,Adjustment.rotation,Adjustment.opacity,Adjustment.flip-h,Adjustment.flip-v,Adjustment.mirror-percent); }
     }
     padding: 8px; spacing: 8px;
-    Button { label: "Apply Selected"; primary: true; enabled: (root.effective-page != 3 && Keyframes.animation-images) || Keyframes.animation-videos || (root.page == 0 && Keyframes.animation-supporting); clicked => { root.apply(true); } }
-    Button { label: "Apply All"; enabled: (root.effective-page != 3 && Keyframes.animation-images) || Keyframes.animation-videos || (root.page == 0 && Keyframes.animation-supporting); clicked => { root.apply(false); } }
+    Button { label: "Apply Selected"; primary: true; enabled: (root.effective-page != 3 && Keyframes.animation-images) || Keyframes.animation-videos || Keyframes.animation-supporting; clicked => { root.apply(true); } }
+    Button { label: "Apply All"; enabled: (root.effective-page != 3 && Keyframes.animation-images) || Keyframes.animation-videos || Keyframes.animation-supporting; clicked => { root.apply(false); } }
     if root.effective-page == 3: Button { label:"Reset Fit"; enabled:Keyframes.animation-videos || Keyframes.animation-supporting;
-        clicked => {Keyframes.apply-adjustment(3,false,Keyframes.animation-videos,Keyframes.animation-supporting,Keyframes.animation-scope == 1,1,0,0,Adjustment.rotation,Adjustment.opacity,Adjustment.flip-h,Adjustment.flip-v);} }
+        clicked => {Keyframes.apply-adjustment(3,false,Keyframes.animation-videos,Keyframes.animation-supporting,Keyframes.animation-scope == 1,1,0,0,Adjustment.rotation,Adjustment.opacity,Adjustment.flip-h,Adjustment.flip-v,100);} }
 }

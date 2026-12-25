@@ -2100,8 +2100,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         }));
         keys.on_layout_frame(on_lanes!(|state,fill:bool| {state.layout_frame(fill);}));
         keys.on_apply_adjustment(on_lanes!(|state, page:i32, images:bool, videos:bool, supporting:bool, selected:bool,
-            scale:f32,x:f32,y:f32,rotation:f32,opacity:f32,flip_h:bool,flip_v:bool| {
-            state.apply_adjustment_bulk(page,images,videos,supporting,selected,scale,x,y,rotation,opacity,flip_h,flip_v);
+            scale:f32,x:f32,y:f32,rotation:f32,opacity:f32,flip_h:bool,flip_v:bool,mirror_percent:f32| {
+            state.apply_adjustment_bulk(page,images,videos,supporting,selected,scale,x,y,rotation,opacity,flip_h,flip_v,mirror_percent);
         }));
         keys.on_apply_bulk_transform(on_lanes!(|state, mode: i32, images: bool,
             video_clips: bool, supporting: bool, selected_only: bool, scale: f32, x: f32, y: f32, rotation: f32| {
@@ -2137,8 +2137,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         backdrop.on_set_still(on_lanes!(|state, clip: bool, row: i32| {
             state.backdrop_set_still(clip, row);
         }));
-        backdrop.on_apply_bulk(on_lanes!(|state, mode:i32, amount:f32, colour:slint::Color, images:bool, videos:bool, selected_only:bool| {
-            state.apply_bulk_canvas_background(mode,amount,colour,images,videos,selected_only);
+        backdrop.on_apply_bulk(on_lanes!(|state, mode:i32, amount:f32, colour:slint::Color, images:bool, videos:bool, supporting:bool, selected_only:bool| {
+            state.apply_bulk_canvas_background(mode,amount,colour,images,videos,supporting,selected_only);
         }));
         backdrop.on_apply_to_all(on_lanes!(|state| {
             state.backdrop_apply_to_all();

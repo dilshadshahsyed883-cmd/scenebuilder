@@ -395,7 +395,7 @@ export global Keyframes {
     callback toggle-physics-favourite(preset: int);
     // mode: 0 scale, 1 position X/Y, 2 rotation, 3 combined, 4 fit, 5 fill; native units.
     callback apply-adjustment(page: int, images: bool, videos: bool, supporting: bool, selected: bool,
-        scale: float, x: float, y: float, rotation: float, opacity: float, flip-h: bool, flip-v: bool);
+        scale: float, x: float, y: float, rotation: float, opacity: float, flip-h: bool, flip-v: bool, mirror-percent: float);
     callback apply-bulk-transform(mode: int, images: bool, video-clips: bool, supporting: bool,
         selected-only: bool, scale: float, position-x: float, position-y: float, rotation: float);
 
@@ -479,7 +479,7 @@ export global Backdrop {
     callback set-still(clip: bool, row: int);
     /// The selected clip's background for every picture on the main lane.
     callback apply-to-all();
-    callback apply-bulk(mode: int, amount: float, colour: color, images: bool, videos: bool, selected-only: bool);
+    callback apply-bulk(mode: int, amount: float, colour: color, images: bool, videos: bool, supporting: bool, selected-only: bool);
     /// Sizes the selected picture to the frame: whole inside it, or
     /// covering it.
     callback frame(fill: bool);

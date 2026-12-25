@@ -779,7 +779,7 @@ export component ConfigPane inherits Rectangle {
                     }
                     if LibraryFocus.page >= 10 && LibraryFocus.page <= 13: VerticalLayout {
                         spacing: 8px;
-                        MediaTargetControls { show-supporting: LibraryFocus.page == 10; }
+                        MediaTargetControls { show-supporting: LibraryFocus.page >= 10 && LibraryFocus.page <= 12; }
                         MediaLayoutPanel { page: LibraryFocus.page - 10; }
                     }
                     if LibraryFocus.page == 1: TransitionTargetControls { }

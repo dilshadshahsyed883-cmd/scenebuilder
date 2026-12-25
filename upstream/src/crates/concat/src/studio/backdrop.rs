@@ -42,8 +42,8 @@ impl Studio {
     }
 
     /// Apply backgrounds only to explicitly chosen editable media, without changing timeline defaults.
-    pub fn apply_bulk_canvas_background(&mut self, mode:i32, amount:f32, colour:slint::Color, images:bool, videos:bool, selected_only:bool) {
-        if !images && !videos {self.notify("Choose Images, Video Clips, or both",true);return;}
+    pub fn apply_bulk_canvas_background(&mut self, mode:i32, amount:f32, colour:slint::Color, images:bool, videos:bool, supporting:bool, selected_only:bool) {
+        if !images && !videos && !supporting {self.notify("Choose Images, Video Clips, or Supporting Clips",true);return;}
         if !amount.is_finite() || !(0.0..=1.0).contains(&amount) {self.notify("Invalid background softness",true);return;}
         let background=match mode {
             0=>Background::None,1=>Background::Blur {amount:amount as f64},2=>Background::Color {color:hex_of(colour)},
@@ -55,11 +55,12 @@ impl Studio {
             self.notify("Canvas backgrounds are child-only; open the compound first.",true);return;
         }
         let selected:std::collections::HashSet<_>=self.timeline().clips.iter()
-            .filter(|c|self.scoped_clip(c)&&self.scoped_collapsed(c).is_none()&&(!selected_only||self.selection.contains(&c.id)))
+            .filter(|c|self.scoped_clip(c)&&self.scoped_collapsed(c).is_none()&&(!selected_only||self.selection.contains(&c.id))
+                &&self.transform_target(c,images,videos,supporting))
             .map(|c|c.id.clone()).collect();
         let compounds_skipped=self.timeline().clips.iter().any(|c|self.scoped_clip(c)&&self.scoped_collapsed(c).is_some());
         let locked:std::collections::HashSet<_>=self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
-        let (commands,skipped)=canvas_background_commands(self.timeline(), &locked, &selected, images,videos,true, &background);
+        let (commands,skipped)=canvas_background_commands(self.timeline(), &locked, &selected, true,true,true, &background);
         let count=commands.len();
         if count>0 {
             if let Err(error)=self.apply_result(Command::Batch {commands}) {self.notify(&error,true);return;}
