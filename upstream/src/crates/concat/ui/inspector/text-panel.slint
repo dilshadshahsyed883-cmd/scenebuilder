@@ -37,37 +37,46 @@ import {
 // fraction is what is stored, still.
 /// One feature choice for Apply to Track: a real checkbox, label and
 /// all, so what will be applied is visible before it happens.
-component FeatureCheck inherits HorizontalLayout {
+component FeatureCheck inherits Rectangle {
     in property <string> label;
     in-out property <bool> checked;
-    spacing: 6px;
-    min-height: 22px;
-    VerticalLayout {
-        alignment: center;
-        Rectangle {
-            width: 16px;
-            height: 16px;
-            border-radius: Theme.r-xs;
-            border-width: 1px;
-            border-color: root.checked ? Theme.accent : Theme.line-strong;
-            background: root.checked ? Theme.accent : Theme.field;
-            if root.checked: Text {
-                text: "✓";
-                color: Theme.on-accent;
-                font-size: 11px;
-                font-weight: Theme.weight-title;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+    height: 22px;
+    HorizontalLayout {
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: Theme.r-xs;
+                border-width: 1px;
+                border-color: root.checked ? Theme.accent : Theme.line-strong;
+                background: root.checked ? Theme.accent : Theme.field;
+                if root.checked: Text {
+                    text: "✓";
+                    color: Theme.on-accent;
+                    font-size: 11px;
+                    font-weight: Theme.weight-title;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
         }
+        Text {
+            text: root.label;
+            color: Theme.fg;
+            font-size: Theme.fs;
+            vertical-alignment: center;
+        }
     }
-    Text {
-        text: root.label;
-        color: Theme.fg;
-        font-size: Theme.fs;
-        vertical-alignment: center;
-    }
+    // Overlay the whole row (box and label). As a layout sibling the
+    // TouchArea got its own zero-width cell after the label, so the
+    // checkbox could not be clicked at all.
     TouchArea {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
         mouse-cursor: pointer;
         clicked => { root.checked = !root.checked; }
     }
