@@ -94,8 +94,7 @@
 .ce-dialog::backdrop{background:var(--ce-backdrop)}
 .ce-dialog h2{margin:0 0 8px;font-size:19px}
 .ce-check{display:flex;gap:8px;align-items:center;font-weight:700;font-size:14px;margin:12px 0 4px;min-height:44px;cursor:pointer}
-#ce-proxy-url{width:100%;border:1px solid var(--sb-border);border-radius:9px;padding:10px 12px;min-height:44px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px;line-height:1.55;resize:vertical}
-#ce-proxy-message{white-space:pre-line}
+#ce-proxy-url{width:100%;border:1px solid var(--sb-border);border-radius:9px;padding:10px 12px;min-height:44px}
 @media(max-width:760px){
   .ce-card{padding:16px}
   .ce-head h1{font-size:25px}
