@@ -44,9 +44,9 @@ export global CanvasPresets {
     in property <color> mat-color: #ffffff;
     in-out property <string> profile;
     callback choose(preset: int);
-    callback apply(profile: string, all: bool, images: bool, videos: bool);
-    callback random-favourites(images: bool, videos: bool, selected: bool);
-    callback clear(selected: bool, images: bool, videos: bool);
+    callback apply(profile: string, all: bool, images: bool, videos: bool, supporting: bool);
+    callback random-favourites(images: bool, videos: bool, supporting: bool, selected: bool);
+    callback clear(selected: bool, images: bool, videos: bool, supporting: bool);
     callback save-default(profile: string);
     callback reset-default();
     in-out property <string> default-status;
@@ -176,25 +176,27 @@ export component CanvasPresetPanel inherits VerticalLayout {
 export component CanvasPresetApplyBar inherits VerticalLayout {
     in property <bool> images: true;
     in property <bool> videos: true;
+    in property <bool> supporting: false;
     spacing: 5px;
     padding: 8px;
-    Button { label: "Apply Canvas Preset"; primary: true; enabled: root.images || root.videos;
-        clicked => { CanvasPresets.apply(CanvasPresets.profile, Keyframes.animation-scope != 1, root.images, root.videos); } }
-    Button { label: "Apply Favorites Randomly"; enabled: root.images || root.videos;
-        clicked => { CanvasPresets.random-favourites(root.images,root.videos,Keyframes.animation-scope == 1); } }
+    Button { label: "Apply Canvas Preset"; primary: true; enabled: root.images || root.videos || root.supporting;
+        clicked => { CanvasPresets.apply(CanvasPresets.profile, Keyframes.animation-scope != 1, root.images, root.videos, root.supporting); } }
+    Button { label: "Apply Favorites Randomly"; enabled: root.images || root.videos || root.supporting;
+        clicked => { CanvasPresets.random-favourites(root.images,root.videos,root.supporting,Keyframes.animation-scope == 1); } }
 }
 
 export component CanvasPresetClearBar inherits VerticalLayout {
     in property <bool> images: true;
     in property <bool> videos: true;
+    in property <bool> supporting: false;
     vertical-stretch: 0;
     spacing: 6px;
     padding: 8px;
     Button {
         label: "Clear Canvas Presets";
         primary: true;
-        enabled: root.images || root.videos;
-        clicked => { CanvasPresets.clear(Keyframes.animation-scope == 1, root.images, root.videos); }
+        enabled: root.images || root.videos || root.supporting;
+        clicked => { CanvasPresets.clear(Keyframes.animation-scope == 1, root.images, root.videos, root.supporting); }
     }
 }
 

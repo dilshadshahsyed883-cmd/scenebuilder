@@ -8,6 +8,9 @@ import { Keyframes, Backdrop, LayoutSelectionData, BackdropData, ClipKind, ClipF
 // One targeting state across all applicable media functions. Changing scope
 // never applies anything. Explicit Selected/All actions retain their labels.
 export component MediaTargetControls inherits VerticalLayout {
+    /// Canvas presets show a third selector so Floating Card can target
+    /// supporting clips without touching B-Roll. Other panels keep two.
+    in property <bool> show-supporting: false;
     spacing: 8px;
     HorizontalLayout {
         spacing: 8px;
@@ -15,6 +18,8 @@ export component MediaTargetControls inherits VerticalLayout {
         Text { text: "Images"; color: Theme.fg; vertical-alignment: center; }
         Check { checked: Keyframes.animation-videos; toggled(on) => { Keyframes.animation-videos = on; } }
         Text { text: "Video Clips"; color: Theme.fg; vertical-alignment: center; }
+        if root.show-supporting: Check { checked: Keyframes.animation-supporting; toggled(on) => { Keyframes.animation-supporting = on; } }
+        if root.show-supporting: Text { text: "Supporting Clips"; color: Theme.fg; vertical-alignment: center; }
     }
     HorizontalLayout {
         Text { text: "Bulk scope"; color: Theme.fg-muted; vertical-alignment: center; }

@@ -704,7 +704,7 @@ export component ConfigPane inherits Rectangle {
                     }
                     if LibraryFocus.page == 8 && CanvasPresets.selected != 0: VerticalLayout {
                         spacing: 8px;
-                        MediaTargetControls { }
+                        MediaTargetControls { show-supporting: true; }
                         CanvasPresetPanel {
                             images: Keyframes.animation-images;
                             videos: Keyframes.animation-videos;
@@ -712,7 +712,7 @@ export component ConfigPane inherits Rectangle {
                     }
                     if LibraryFocus.page == 8 && CanvasPresets.selected == 0: VerticalLayout {
                         spacing: 8px;
-                        MediaTargetControls { }
+                        MediaTargetControls { show-supporting: true; }
                         Text {
                             text: "None / No Canvas Preset";
                             color: Theme.fg;
@@ -1046,10 +1046,12 @@ export component ConfigPane inherits Rectangle {
             if LibraryFocus.page == 8 && CanvasPresets.selected != 0: CanvasPresetApplyBar {
                 images: Keyframes.animation-images;
                 videos: Keyframes.animation-videos;
+                supporting: Keyframes.animation-supporting;
             }
             if LibraryFocus.page == 8 && CanvasPresets.selected == 0: CanvasPresetClearBar {
                 images: Keyframes.animation-images;
                 videos: Keyframes.animation-videos;
+                supporting: Keyframes.animation-supporting;
             }
             // Footer actions are pinned below PaneScroll, including at high DPI.
             if LibraryFocus.page == 14 && OverlayControls.smart-template-mode: TypographyApplyBar { }

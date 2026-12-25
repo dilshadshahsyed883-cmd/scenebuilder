@@ -1175,14 +1175,14 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             }
         });
     });
-    app.global::<CanvasPresets>().on_clear(on_window!(|state,selected:bool,images:bool,videos:bool| {
-        state.clear_canvas_presets(selected,images,videos);
+    app.global::<CanvasPresets>().on_clear(on_window!(|state,selected:bool,images:bool,videos:bool,supporting:bool| {
+        state.clear_canvas_presets(selected,images,videos,supporting);
     }));
-    app.global::<CanvasPresets>().on_random_favourites(on_window!(|state,images:bool,videos:bool,selected:bool| {
-        state.apply_canvas_favourites_randomly(images,videos,selected);
+    app.global::<CanvasPresets>().on_random_favourites(on_window!(|state,images:bool,videos:bool,supporting:bool,selected:bool| {
+        state.apply_canvas_favourites_randomly(images,videos,supporting,selected);
     }));
-    app.global::<CanvasPresets>().on_apply(on_window!(|state, json: SharedString, all: bool, images:bool, videos:bool| {
-        state.apply_canvas_preset(&json, all, images, videos);
+    app.global::<CanvasPresets>().on_apply(on_window!(|state, json: SharedString, all: bool, images:bool, videos:bool, supporting:bool| {
+        state.apply_canvas_preset(&json, all, images, videos, supporting);
     }));
     app.global::<CanvasPresets>().on_toggle_favourite(move |preset| {
         Shell::with(|shell, app| {

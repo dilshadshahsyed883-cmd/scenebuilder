@@ -365,6 +365,10 @@ export global Keyframes {
     in-out property <float> animation-out-seconds: 0.6;
     in-out property <bool> animation-images: true;
     in-out property <bool> animation-videos: true;
+    /// Canvas presets only: supporting clips (S#C#) are their own target,
+    /// separate from B-Roll video clips. Default off keeps old behaviour
+    /// only when Video Clips is also on.
+    in-out property <bool> animation-supporting: false;
     in-out property <int> animation-scope: 0;
     /// One shared rate multiplier for Basic, Physics and Canvas animations.
     in-out property <float> animation-speed: 1.0;

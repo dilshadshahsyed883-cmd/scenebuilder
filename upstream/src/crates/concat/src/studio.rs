@@ -4839,7 +4839,34 @@ impl Studio {
     }
 
     /// Compose a canvas from native editable media, rectangle and title clips.
-    pub fn apply_canvas_preset(&mut self, json: &str, all: bool, images:bool, videos:bool) {
+    /// Supporting clips are their own canvas target: an S#C# clip name, or
+    /// a track whose name/label/role/title says supporting. B-Roll names
+    /// are descriptive, so they never match. Video Clips therefore means
+    /// B-Roll only in the canvas panel; both on restores the old scope.
+    fn canvas_is_supporting(&self, clip:&model::Clip)->bool{
+        let name=clip.name.trim().trim_end_matches(".mp4").trim_end_matches(".MP4");
+        let bytes=name.as_bytes();
+        if bytes.len()>=4 && (bytes[0]==b'S'||bytes[0]==b's'){
+            let rest=&name[1..];
+            if let Some((scene,clip_no))=rest.split_once(['C','c']){
+                if !scene.is_empty()&&!clip_no.is_empty()
+                    &&scene.bytes().all(|b|b.is_ascii_digit())
+                    &&clip_no.bytes().all(|b|b.is_ascii_digit()){return true;}
+            }
+        }
+        self.timeline().track(&clip.track_id).is_some_and(|track|
+            ["name","label","role","title"].iter().any(|key|
+                track.extra.get(*key).and_then(serde_json::Value::as_str)
+                    .is_some_and(|value|value.to_ascii_lowercase().contains("supporting"))))
+    }
+    fn canvas_target(&self, clip:&model::Clip, images:bool, videos:bool, supporting:bool)->bool{
+        match clip.kind{
+            model::ClipKind::Image=>images,
+            model::ClipKind::Video=>if self.canvas_is_supporting(clip){supporting}else{videos},
+            _=>false,
+        }
+    }
+    pub fn apply_canvas_preset(&mut self, json: &str, all: bool, images:bool, videos:bool, supporting:bool) {
         if !self.production_transaction && (self.compound_edit_scope.is_some() || (!all && self.selection.iter().any(|id|self.clip(id).is_some_and(|c|concat_project::drag_edit::group_of(c).is_some())))) {
             self.notify("Canvas layout presets need ungrouped media; use parent Canvas Motion for a compound.",true);return;
         }
@@ -4850,8 +4877,9 @@ impl Studio {
             self.notify("This Canvas preset is retired. Choose an available preset.",true);
             return;
         }
+        if !images && !videos && !supporting {self.notify("Choose Images, Video Clips or Supporting Clips first.",true);return;}
         let targets: Vec<String> = self.timeline().clips.iter().filter(|c|
-            ((c.kind==model::ClipKind::Image && images)||(c.kind==model::ClipKind::Video && videos)) && !c.extra.contains_key("canvasOwner")
+            self.canvas_target(c,images,videos,supporting) && !c.extra.contains_key("canvasOwner")
             && !self.locked(&c.track_id)
             && self.timeline().track(&c.track_id).is_some_and(|t| t.visible)
             && concat_project::drag_edit::group_of(c).is_none()
@@ -4859,17 +4887,17 @@ impl Studio {
         self.stage_canvas_plans(vec![(config,targets)]);
     }
 
-    pub fn apply_canvas_favourites_randomly(&mut self, images:bool,videos:bool,selected_only:bool) {
+    pub fn apply_canvas_favourites_randomly(&mut self, images:bool,videos:bool,supporting:bool,selected_only:bool) {
         if !self.production_transaction && (self.compound_edit_scope.is_some() || (selected_only && self.selection.iter().any(|id|self.clip(id).is_some_and(|c|concat_project::drag_edit::group_of(c).is_some())))) {
             self.notify("Canvas layout presets need ungrouped media; use parent Canvas Motion for a compound.",true);return;
         }
-        if !images && !videos {self.notify("Choose Images or Video Clips first.",true);return;}
+        if !images && !videos && !supporting {self.notify("Choose Images, Video Clips or Supporting Clips first.",true);return;}
         let pool:Vec<_>=concat_project::canvas_preset::ACTIVE_PRESETS.into_iter().filter(|preset|self.prefs.canvas_preset_favourites.contains(&format!("canvas:{preset}")))
             .filter_map(concat_project::canvas_preset::Config::editor_default).collect();
         if pool.is_empty() {self.notify("Star at least one Canvas preset first.",true);return;}
         let mut draw=bulk_presets::fresh_draw();
         let plans:Vec<_>=self.timeline().clips.iter().filter(|c|
-            ((c.kind==model::ClipKind::Image && images)||(c.kind==model::ClipKind::Video && videos))
+            self.canvas_target(c,images,videos,supporting)
             && !c.extra.contains_key("canvasOwner") && !self.locked(&c.track_id)
             && self.timeline().track(&c.track_id).is_some_and(|t|t.visible)
             && concat_project::drag_edit::group_of(c).is_none()
@@ -4879,17 +4907,17 @@ impl Studio {
         self.stage_canvas_plans(plans);
     }
 
-    pub fn clear_canvas_presets(&mut self, selected_only:bool, images:bool, videos:bool) {
+    pub fn clear_canvas_presets(&mut self, selected_only:bool, images:bool, videos:bool, supporting:bool) {
         if !self.production_transaction && (self.compound_edit_scope.is_some() || (selected_only && self.selection.iter().any(|id|self.clip(id).is_some_and(|c|concat_project::drag_edit::group_of(c).is_some())))) {
             self.notify("Ungroup media before clearing owned Canvas layout layers.",true);return;
         }
-        if !images && !videos { self.notify("Choose Images or Video Clips first.",true);return; }
+        if !images && !videos && !supporting { self.notify("Choose Images, Video Clips or Supporting Clips first.",true);return; }
         self.flush_commit();
         let locked_tracks:Vec<_>=self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
         let mut targets=Vec::new();
         let mut skipped=0;
         for clip in &self.timeline().clips {
-            if !((clip.kind==model::ClipKind::Image && images)||(clip.kind==model::ClipKind::Video && videos))
+            if !self.canvas_target(clip,images,videos,supporting)
                 || clip.extra.contains_key("canvasOwner")
                 || (selected_only && !self.selection.contains(&clip.id))
                 || !concat_project::motion_preset::has_canvas_preset(clip) {continue;}

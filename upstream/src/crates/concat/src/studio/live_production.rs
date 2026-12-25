@@ -3040,7 +3040,7 @@ impl Studio {
                 }
                 ("bulk_effects", "remove") => self.clear_visual_effects_scoped(true, true, true),
                 ("bulk_effects", "remove_particles") => self.clear_particles_selected(),
-                ("bulk_canvas", "remove") => self.clear_canvas_presets(true, true, true),
+                ("bulk_canvas", "remove") => self.clear_canvas_presets(true, true, true, true),
                 ("bulk_adjustment", "set" | "canvas") => self.apply_scoped_adjustment(
                     adjustment.as_ref().expect("validated adjustment"),
                     mode == "canvas",
