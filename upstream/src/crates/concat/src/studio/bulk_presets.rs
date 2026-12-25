@@ -1515,7 +1515,10 @@ impl Studio {
             || !(0.0..=1.0).contains(&opacity) {self.notify("Invalid adjustment settings.",true);return;}
         if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
             if page!=0 {self.notify("This adjustment is child-only; open the compound first.",true);return;}
-            self.apply_scoped_adjustment(&ScopedAdjustment{scale:Some(scale.into()),x:Some(x.into()),y:Some(y.into()),rotation:Some(rotation.into()),opacity:Some(opacity.into()),..Default::default()},false);
+            // Rotation/Opacity controls are hidden in the Transform panel:
+            // bulk scale/position must preserve each clip's own values, so
+            // a stale draft can never black out the timeline again.
+            self.apply_scoped_adjustment(&ScopedAdjustment{scale:Some(scale.into()),x:Some(x.into()),y:Some(y.into()),..Default::default()},false);
             return;
         }
         self.flush_commit();
@@ -1530,10 +1533,8 @@ impl Studio {
                 if clip.kind!=ClipKind::Video || concat_project::canvas_viewport::Viewport::of(clip).is_none() {continue;}
                 if let Some(command)=bulk_transform_command(clip,3,f64::from(scale),f64::from(x),f64::from(y),clip.rotation) {commands.push(command);}
             } else if page==0 {
-                if let Some(command)=bulk_transform_command(clip,3,f64::from(scale),f64::from(x),f64::from(y),f64::from(rotation)) {commands.push(command);}
-                if !clip.is_keyed(KeyProperty::Opacity) && clip.opacity!=f64::from(opacity) {
-                    commands.push(Command::UpdateClip {clip_id:clip.id.clone(),patch:ClipPatch {opacity:Some(f64::from(opacity)),..Default::default()}});
-                }
+                // Preserve rotation and opacity per clip (controls hidden).
+                if let Some(command)=bulk_transform_command(clip,3,f64::from(scale),f64::from(x),f64::from(y),clip.rotation) {commands.push(command);}
             } else if clip.flip_h!=flip_h || clip.flip_v!=flip_v {
                 commands.push(Command::UpdateClip {clip_id:clip.id.clone(),patch:ClipPatch {flip_h:Some(flip_h),flip_v:Some(flip_v),..Default::default()}});
             }

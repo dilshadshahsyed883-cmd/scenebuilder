@@ -83,8 +83,6 @@ export component MediaLayoutPanel inherits VerticalLayout {
         Param { label: "Scale"; keyable: Adjustment.live-selected && root.can-edit; field: ClipField.scale; changed(v) => { root.edit(ClipField.scale,v); } value <=> Adjustment.scale; minimum: 0.05; maximum: 8; step: 0.01; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; }
         Param { label: "Position X"; keyable: Adjustment.live-selected && root.can-edit; field: ClipField.offset-x; changed(v) => { root.edit(ClipField.offset-x,v); } value <=> Adjustment.position-x; minimum: -1; maximum: 1; step: 0.005; unit: "%"; unit-scale: 100; fmt: ParamFormat.centred; }
         Param { label: "Position Y"; keyable: Adjustment.live-selected && root.can-edit; field: ClipField.offset-y; changed(v) => { root.edit(ClipField.offset-y,v); } value <=> Adjustment.position-y; minimum: -1; maximum: 1; step: 0.005; unit: "%"; unit-scale: 100; fmt: ParamFormat.centred; }
-        Param { label: "Rotation"; keyable: Adjustment.live-selected && root.can-edit; field: ClipField.rotation; changed(v) => { root.edit(ClipField.rotation,v); } value <=> Adjustment.rotation; minimum: -180; maximum: 180; step: 1; unit: "°"; fmt: ParamFormat.degrees; }
-        Param { label: "Opacity"; keyable: Adjustment.live-selected && root.can-edit; field: ClipField.opacity; changed(v) => { root.edit(ClipField.opacity,v); } value <=> Adjustment.opacity; minimum: 0; maximum: 1; step: 0.01; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; }
         Select { options: ["Framing…", "Fit", "Fill"]; changed(index) => {
             if index > 0 {
                 if Adjustment.live-selected && root.can-edit { Keyframes.layout-frame(index == 2); }
