@@ -257,16 +257,15 @@ pub struct SettingsPane {
 /// a ChatGPT connection. A disabled or non-loopback server cannot have a live
 /// grant; reconnect must never create permission that was not saved.
 fn restore_automation_preferences(prefs: &mut prefs::Preferences, saved_headless: bool) -> bool {
-    // One master switch: server, local live access and live edits are
-    // all on or all off. Saved partial states (the old three toggles)
-    // migrate to off; all three on stays on.
+    // One master switch, persisted as the user left it: on stays on
+    // across restarts, off stays off. The saved server flag is the
+    // single source of truth; live access/edit derive from it on
+    // loopback instead of a partial saved state forcing all off.
     let previous = (prefs.server.enabled, prefs.remember_live_access,
         prefs.remember_live_edit, prefs.reconnect_chatgpt_live);
     let local = prefs.server.listen.trim()
         .parse::<std::net::SocketAddr>().is_ok_and(|address| address.ip().is_loopback());
-    let master = prefs.server.enabled && local
-        && prefs.remember_live_access && prefs.remember_live_edit;
-    prefs.server.enabled = master;
+    let master = prefs.server.enabled && local;
     prefs.remember_live_access = master;
     prefs.remember_live_edit = master;
     prefs.reconnect_chatgpt_live &= master && !saved_headless;
@@ -945,8 +944,9 @@ impl SettingsPane {
                 if let Some(grant) = self.live_grant.take() {
                     crate::host::set_live_access(&grant, crate::host::LIVE_REVOKED);
                 }
-                studio.prefs.server.enabled = false;
-                studio.prefs.save(&studio.host.dirs);
+                // A failed start (port busy, duplicate instance) must
+                // not persist the master switch off: the user's saved
+                // on/off choice survives to the next restart.
                 self.server_error = error.clone();
                 studio.notify(&error, true);
             }
@@ -1392,7 +1392,8 @@ mod listen_tests {
         prefs.remember_live_edit = true;
         assert!(!restore_automation_preferences(&mut prefs, false));
         assert!(prefs.server.enabled && prefs.remember_live_access && prefs.remember_live_edit);
-        // Any partial state migrates to all off.
+        // The saved master flag wins: on stays on (live grant derives
+        // from it), off stays off, whatever partial state was saved.
         for (enabled, access, edit) in [(true, false, false), (true, true, false),
                                         (false, true, true), (true, false, true)] {
             let mut prefs = prefs::Preferences::default();
@@ -1400,9 +1401,11 @@ mod listen_tests {
             prefs.remember_live_access = access;
             prefs.remember_live_edit = edit;
             prefs.reconnect_chatgpt_live = true;
-            assert!(restore_automation_preferences(&mut prefs, false));
-            assert!(!prefs.server.enabled && !prefs.remember_live_access
-                && !prefs.remember_live_edit && !prefs.reconnect_chatgpt_live);
+            restore_automation_preferences(&mut prefs, false);
+            assert_eq!(prefs.server.enabled, enabled);
+            assert_eq!(prefs.remember_live_access, enabled);
+            assert_eq!(prefs.remember_live_edit, enabled);
+            assert_eq!(prefs.reconnect_chatgpt_live, enabled);
         }
     }
 
@@ -1429,7 +1432,8 @@ mod listen_tests {
         prefs.remember_live_edit = true;
         prefs.reconnect_chatgpt_live = true;
         assert!(restore_automation_preferences(&mut prefs, false));
-        assert!(!prefs.server.enabled && !prefs.remember_live_access
+        // Non-loopback keeps the saved server choice but no live grant.
+        assert!(prefs.server.enabled && !prefs.remember_live_access
             && !prefs.remember_live_edit && !prefs.reconnect_chatgpt_live);
     }
 
