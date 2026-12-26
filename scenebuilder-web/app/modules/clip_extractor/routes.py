@@ -8,7 +8,7 @@ import secrets
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
@@ -20,6 +20,7 @@ from .batch import BatchError, parse_link_keyword, validate_settings
 from .core import (ClipError, MAX_JSON_BYTES, get_store, owner_key,
                    parse_payload, public_job, worker_health)
 from .transcript import TranscriptError, get_transcript_store
+from . import file_inbox
 
 _BASE = Path(__file__).resolve().parent
 _TEMPLATES = Jinja2Templates(directory=str(_BASE / "templates"))
@@ -295,6 +296,53 @@ async def download_contact(job_id: str, request: Request,
                         headers={"Cache-Control": "private,no-store",
                                  "X-Content-Type-Options": "nosniff"})
 
+
+
+# -- VPS file inbox (Muse uploads, PC downloads signed link) ----------
+@router.post("/api/clip-extractor/files")
+async def inbox_upload(request: Request, file: UploadFile = File(...),
+                       principal: Principal = Depends(clip_principal)):
+    _csrf(request)
+    data = await file.read(file_inbox.MAX_BYTES + 1)
+    if len(data) > file_inbox.MAX_BYTES:
+        raise HTTPException(413, "File exceeds 500 MB")
+    meta = await run_in_threadpool(file_inbox.save, principal.username,
+                                   file.filename or "file", data)
+    origin = request.app.state.settings.origin.rstrip("/")
+    return {**meta, "download_url": origin + meta["download_path"]}
+
+
+@router.get("/api/clip-extractor/files")
+async def inbox_list(principal: Principal = Depends(clip_principal)):
+    return {"files": await run_in_threadpool(file_inbox.list_files, principal.username)}
+
+
+@router.get("/api/clip-extractor/files/{file_id}/download")
+async def inbox_download(file_id: str, request: Request):
+    meta = await run_in_threadpool(file_inbox.get, file_id)
+    if not meta:
+        raise HTTPException(404, "File not found or expired")
+    token = _bearer(request)
+    if token is not None:
+        owner = verify_token(token)
+        if owner is None or owner_key(owner) != meta.get("owner"):
+            raise HTTPException(401, "Invalid or revoked API token")
+    elif not file_inbox.verify_signed(file_id, request.query_params.get("exp", ""),
+                                      request.query_params.get("sig", "")):
+        raise HTTPException(401, "Signed download link required")
+    return FileResponse(file_inbox.file_path(file_id),
+                        filename=meta.get("filename") or "file",
+                        media_type="application/octet-stream")
+
+
+@router.delete("/api/clip-extractor/files/{file_id}")
+async def inbox_delete(file_id: str, request: Request,
+                       principal: Principal = Depends(clip_principal)):
+    _csrf(request)
+    ok = await run_in_threadpool(file_inbox.delete, principal.username, file_id)
+    if not ok:
+        raise HTTPException(404, "File not found")
+    return {"deleted": True, "id": file_id}
 
 # -- Transcript auto-pull (session UI + Muse Access bearer) ----------
 @router.post("/api/clip-extractor/transcripts")

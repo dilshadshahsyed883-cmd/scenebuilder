@@ -1015,7 +1015,7 @@
           {% else %}
           <div><span>Channel</span><strong>{{ p.bound_channel_name or 'Legacy profile' }}</strong></div>
           <div><span>Channel ID</span><strong>{{ p.bound_channel_id or '—' }}</strong></div>
-          <div><span>Auto Sync</span><strong>{{ p.sync_interval_minutes or 15 }} min</strong></div>
+          <div><span>Auto Sync</span><strong>{{ p.sync_interval_minutes or 10 }} min</strong></div>
           {% endif %}
           <div><span>Indexed assets</span><strong>{{ ae.videos|length }} videos · {{ ae.drive_thumbnails_index|length if ae.drive_thumbnails_index is defined else 0 }} thumbnails</strong></div>
         </div>
@@ -1044,7 +1044,7 @@
             {% if pr.channel_db_id %}
             <div class="lum-ae-profile-card-meta"><span>{{ pr.bound_channel_name or 'Channel' }}</span><span>{{ pr.bound_channel_id or 'Channel ID pending' }}</span></div>
             <div class="lum-ae-profile-card-chips">
-              <span>Auto Sync · {{ pr.sync_interval_minutes or 15 }} min</span>
+              <span>Auto Sync · {{ pr.sync_interval_minutes or 10 }} min</span>
               <span data-ae-profile-counts="{{ pr.id }}">{{ pr.v6_video_count or 0 }} videos · {{ pr.drive_thumbnail_count or pr.v6_thumb_count or 0 }} thumbs</span>
               <span>{{ 'Paused' if pr.channel_paused else 'Channel ready' }}</span>
               <span>Per-video Sheet schedule</span>
@@ -1141,7 +1141,7 @@
               <td><code>{{ pr.bound_channel_id or 'Legacy' }}</code></td>
               <td data-ae-profile-videos="{{ pr.id }}">{{ pr.v6_video_count or 0 }}</td>
               <td data-ae-profile-thumbs="{{ pr.id }}">{{ pr.v6_thumb_count or 0 }}</td>
-              <td>{{ pr.sync_interval_minutes or 15 }} min</td>
+              <td>{{ pr.sync_interval_minutes or 10 }} min</td>
               <td>{{ pr.last_sync_at or '—' }}</td>
               {% endif %}
               <td>{% if engine_instance == 'shortstudio' and not pr.enabled %}PAUSED{% elif pr.channel_paused %}PAUSED{% else %}READY{% endif %}</td>
@@ -1331,7 +1331,7 @@
             <label class="lum-switch"><span><strong>Profile enabled</strong><small>OFF prevents automatic sync/queue creation.</small></span><input type="hidden" name="enabled" value="0"><input type="checkbox" name="enabled" value="1" {% if not p or p.enabled %}checked{% endif %}></label>
             {% if not short_group %}
             <label class="lum-field" {% if engine_instance == 'song' %}data-ae-single-choice {% if group_profile %}hidden{% endif %}{% endif %}><span>Channel Timezone</span><input name="timezone_name" value="{{ p.timezone_name if p and p.timezone_name else 'Asia/Karachi' }}" placeholder="Asia/Karachi"></label>
-            <label class="lum-field" {% if engine_instance == 'song' %}data-ae-single-choice {% if group_profile %}hidden{% endif %}{% endif %}><span>Auto Sync Interval (minutes)</span><input type="number" name="sync_interval_minutes" min="1" max="1440" value="{{ p.sync_interval_minutes if p and p.sync_interval_minutes else 15 }}"></label>
+            <label class="lum-field" {% if engine_instance == 'song' %}data-ae-single-choice {% if group_profile %}hidden{% endif %}{% endif %}><span>Auto Sync Interval (minutes)</span><input type="number" name="sync_interval_minutes" min="1" max="1440" value="{{ p.sync_interval_minutes if p and p.sync_interval_minutes else 10 }}"></label>
             {% endif %}
           </div>
           {% if engine_instance == 'song' or short_group %}

@@ -21,6 +21,7 @@ from app.auth import Principal, current_principal, admin_principal
 from app.contracts.navigation import CONCAT, UPLOADER
 from .engine.cloud_render import CHUNK_MAX
 from .tenant import get_registry, owner_key
+from .auto_sync import AutoSyncThread
 
 _BASE = Path(__file__).resolve().parent
 _TEMPLATES = Jinja2Templates(directory=str(_BASE / "templates"))
@@ -31,9 +32,13 @@ _CSRF = re.compile(r"[A-Za-z0-9_-]{43,128}\Z")
 async def _lifespan(app):
     registry = get_registry(app)
     registry.start_existing()
+    auto_sync = AutoSyncThread(registry)
+    auto_sync.start()
+    app.state.auto_drive_sync = auto_sync
     try:
         yield
     finally:
+        auto_sync.stop()
         registry.close()
 
 

@@ -1723,7 +1723,7 @@ def _channel_init_schema(self: V6Store) -> None:
             profile_id INTEGER PRIMARY KEY,
             channel_db_id INTEGER NOT NULL UNIQUE,
             timezone_name TEXT NOT NULL DEFAULT 'Asia/Karachi',
-            sync_interval_minutes INTEGER NOT NULL DEFAULT 15,
+            sync_interval_minutes INTEGER NOT NULL DEFAULT 10,
             paused INTEGER NOT NULL DEFAULT 0,
             pause_reason TEXT NOT NULL DEFAULT '',
             last_sync_at TEXT,
@@ -1733,6 +1733,8 @@ def _channel_init_schema(self: V6Store) -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_channel_profile_sync
             ON channel_profile_bindings(paused,next_sync_at,profile_id);
+        UPDATE channel_profile_bindings SET sync_interval_minutes=10
+            WHERE sync_interval_minutes=15;
 
         CREATE TABLE IF NOT EXISTS channel_metadata_rows(
             profile_id INTEGER NOT NULL,
@@ -1841,10 +1843,10 @@ def _channel_binding_for_channel(self: V6Store, channel_db_id: int) -> Dict[str,
         return dict(row) if row else {}
 
 
-def _channel_save_binding(self: V6Store, profile_id: int, channel_db_id: int, *, timezone_name: str="Asia/Karachi", sync_interval_minutes: int=15,
+def _channel_save_binding(self: V6Store, profile_id: int, channel_db_id: int, *, timezone_name: str="Asia/Karachi", sync_interval_minutes: int=10,
                           metadata_source: str="sheet", manual_title: str="", manual_description: str="",
                           manual_category_id: str="10", manual_upload_date: str="", manual_upload_time: str="") -> None:
-    interval = max(1, min(1440, int(sync_interval_minutes or 15)))
+    interval = max(1, min(1440, int(sync_interval_minutes or 10)))
     tz_name = clean(timezone_name) or "Asia/Karachi"
     try:
         ZoneInfo(tz_name)
@@ -1893,7 +1895,7 @@ def _channel_sync_due(self: V6Store, profile_id: int) -> bool:
 
 def _channel_mark_synced(self: V6Store, profile_id: int) -> None:
     b = self.channel_binding(profile_id)
-    interval = max(1, int(b.get("sync_interval_minutes") or 15))
+    interval = max(1, int(b.get("sync_interval_minutes") or 10))
     now = datetime.now(timezone.utc).replace(microsecond=0)
     nxt = now + timedelta(minutes=interval)
     with self.connect() as con:
@@ -2205,7 +2207,7 @@ def save_profile_from_form(pc_db: Any, store: V6Store, form: Dict[str, Any], pro
         store.save_channel_binding(
             pid,channel_db_id,
             timezone_name=clean(form.get("timezone_name")) or "Asia/Karachi",
-            sync_interval_minutes=max(1,int(form.get("sync_interval_minutes") or 15)),
+            sync_interval_minutes=max(1,int(form.get("sync_interval_minutes") or 10)),
             metadata_source=metadata_source,manual_title=manual_title if metadata_source=="manual" else "",
             manual_description=manual_description if metadata_source=="manual" else "",
             manual_category_id=manual_category_id,manual_upload_date=upload_date if metadata_source=="manual" else "",
@@ -2560,7 +2562,7 @@ def profile_context(pc_db: Any, store: V6Store, profile_id:int=0, *, owner:str="
             pr["v6_thumb_count"]=len(store.drive_thumbnails(pid))
             pr.update({"channel_db_id":int(b.get("channel_db_id") or 0),"bound_channel_name":clean(ch.get("channel_name")),
                        "bound_channel_id":clean(ch.get("channel_id")),"timezone_name":clean(b.get("timezone_name")) or "Asia/Karachi",
-                       "sync_interval_minutes":int(b.get("sync_interval_minutes") or 15),"channel_paused":int(b.get("paused") or 0),
+                       "sync_interval_minutes":int(b.get("sync_interval_minutes") or 10),"channel_paused":int(b.get("paused") or 0),
                        "channel_pause_reason":clean(b.get("pause_reason")),"last_sync_at":clean(b.get("last_sync_at")),"next_sync_at":clean(b.get("next_sync_at")),
                        "metadata_source":clean(b.get("metadata_source")) or "sheet",
                        "manual_title":clean(b.get("manual_title")),"manual_description":clean(b.get("manual_description")),

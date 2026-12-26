@@ -9,6 +9,9 @@ from desktop_core.modules.database import Database
 from desktop_core.modules.path_utils import DB_PATH as PC_DB_PATH
 
 from .auto_engine_v6 import V6Store, generate_queue, parse_schedule_times, target_channels, channel_profile_scheduler_tick
+from .sheets_bridge import sync_all_sheet_sources
+
+SHEET_SYNC_INTERVAL_SECONDS=600
 
 STOP=False
 GRACE_MINUTES=6
@@ -24,10 +27,14 @@ for s in (signal.SIGTERM,signal.SIGINT):
     signal.signal(s,_sig)
 
 
-def check_profile(db:Database,store:V6Store,profile:dict) -> int:
+def check_profile(db:Database,store:V6Store,profile:dict,armed:bool=True) -> int:
+    # Sheet sync + ready-job queue run every interval regardless of the
+    # upload scheduler arm; only timed generate_queue alarms need arming.
     channel_result=channel_profile_scheduler_tick(db,store,profile)
     if channel_result>=0:
         return channel_result
+    if not armed:
+        return 0
     if int(profile.get("enabled") or 0)!=1:
         return 0
     if int(profile.get("schedule_enabled") or 0)!=1:
@@ -78,12 +85,20 @@ def main() -> None:
     db=Database(PC_DB_PATH)
     store=V6Store()
     last_trash_day=None
+    last_sheet_sync=0.0
     while not STOP:
         try:
             store.heartbeat("scheduler")
-            if int(store.engine().get("scheduler_armed") or 0):
-                for profile in db.list_auto_engine_profiles():
-                    check_profile(db,store,profile)
+            armed=bool(int(store.engine().get("scheduler_armed") or 0))
+            if time.monotonic()-last_sheet_sync>=SHEET_SYNC_INTERVAL_SECONDS:
+                last_sheet_sync=time.monotonic()
+                try:
+                    result=sync_all_sheet_sources(db)
+                    db.add_log(None,"INFO",f"Auto sheet sync: {result}",None)
+                except Exception as exc:
+                    db.add_log(None,"ERROR",f"Auto sheet sync failed: {exc}",None)
+            for profile in db.list_auto_engine_profiles():
+                check_profile(db,store,profile,armed=armed)
             today=datetime.now(SCHEDULE_TZ).date().isoformat()
             if today!=last_trash_day:
                 store.purge_trash(7)
