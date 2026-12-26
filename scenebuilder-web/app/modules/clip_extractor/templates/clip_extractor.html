@@ -41,10 +41,10 @@
   <h2 id="ce-proxy-title">Proxy Settings</h2>
   <p class="ce-note" id="ce-proxy-status">Loading…</p>
   <label class="ce-check"><input type="checkbox" id="ce-proxy-enabled"> Use proxy for YouTube downloads</label>
-  <label class="ce-label" for="ce-proxy-url">Proxy (host:port:user:pass)</label>
-  <input id="ce-proxy-url" type="password" aria-describedby="ce-proxy-message" autocomplete="off" spellcheck="false"
-         placeholder="http://user:pass@host:port">
-  <p class="ce-note">Saved on the server only. The saved value is never shown again — leave blank to keep it.{% if not principal.is_admin %} Only an admin can change proxy settings.{% endif %}</p>
+  <label class="ce-label" for="ce-proxy-url">Proxies (ek line mein ek, host:port:user:pass)</label>
+  <textarea id="ce-proxy-url" rows="5" aria-describedby="ce-proxy-message" autocomplete="off" spellcheck="false"
+         placeholder="dc.decodo.com:10001:user:pass&#10;dc.decodo.com:10002:user:pass&#10;dc.decodo.com:10003:user:pass"></textarea>
+  <p class="ce-note">Har YouTube download request par agli proxy rotate hogi, ek fail ho to agli try hogi. Saved values server par hi rehti hain, dobara kabhi show nahi hoti — sirf count aur host dikhta hai. Blank chhoro to saved proxies wohi rahengi, nayi lines save karne se purani list replace ho jayegi.{% if not principal.is_admin %} Only an admin can change proxy settings.{% endif %}</p>
   <p class="ce-note" id="ce-proxy-message" role="status" aria-live="polite"></p>
   <div class="ce-row ce-actions">
     <button class="ce-btn" id="ce-proxy-test" type="button">Test Proxy</button>

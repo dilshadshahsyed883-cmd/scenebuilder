@@ -1,8 +1,9 @@
 """Transcript auto-pull: YouTube caption tracks through the saved proxy.
 
-One video per fresh yt-dlp connection, so a rotating Decodo endpoint
-gives each pull a new exit IP. Single try only: a failed video is not retried on a new
-connection, then lands in the failed list; the batch always continues.
+One video per fresh yt-dlp connection. Saved proxies rotate per
+video; a proxy-route failure tries the next saved proxy once
+(single-try per proxy). A failed video lands in the failed list;
+the batch always continues.
 Proxy value follows the extractor pattern: private 0600 yt-dlp config
 plus subprocess env, never argv, logs, errors or API responses.
 Results cache per owner by video_id; force re-pulls.
@@ -24,8 +25,9 @@ from urllib.parse import parse_qs, urlsplit
 
 from .core import data_root
 from .webhook import emit as _webhook_emit
-from .download import (CLIPCUTTER_RUNTIME, ERROR_MESSAGES, _attempt_config,
-                       deno_path, failure_kind, resolve_proxy, yt_dlp_path)
+from .download import (CLIPCUTTER_RUNTIME, ERROR_MESSAGES,
+                       PROXY_FAILOVER_KINDS, _attempt_config, deno_path,
+                       failure_kind, rotated_proxies, yt_dlp_path)
 
 MAX_URLS = 60
 TIMEOUT = 180
@@ -196,60 +198,72 @@ def _pick_caption(work: Path, vid: str, info: dict) -> tuple[Path, str, str] | N
 
 
 def fetch_transcript(url: str, attempt: int = 0) -> dict:
-    """One fresh connection. attempt 1 = retry client, new exit IP."""
+    """One fresh connection per proxy. Saved proxies rotate per video;
+    a proxy-route failure tries the next saved proxy once."""
     vid = video_id(url)
     yt_dlp = yt_dlp_path()
     if not yt_dlp:
         raise TranscriptError("yt-dlp is not installed on the server")
-    proxy = resolve_proxy()
+    candidates: list[str | None] = rotated_proxies() or [None]
     client = "default" if attempt == 0 else "tv,web_safari"
-    with tempfile.TemporaryDirectory(prefix="transcript-") as td:
-        work = Path(td)
-        config = _attempt_config(work, proxy) if proxy else None
-        env = {"PATH": f"{CLIPCUTTER_RUNTIME}:/usr/bin:/bin",
-               "HOME": td, "XDG_CONFIG_HOME": td, "XDG_CACHE_HOME": td,
-               "LANG": "C.UTF-8"}
-        if proxy:
-            env.update({k: proxy for k in
-                        ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
-                         "http_proxy", "https_proxy", "all_proxy")})
-            env["NO_PROXY"] = env["no_proxy"] = ""
-        try:
-            proc = subprocess.run(
-                _command(yt_dlp, url, work, client, config),
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE, env=env, timeout=TIMEOUT)
-        except subprocess.TimeoutExpired:
-            raise TranscriptError(
-                "Transcript pull timed out; retry this video") from None
-        info = {}
-        info_path = work / f"{vid}.info.json"
-        if info_path.is_file():
+    last_error = "Transcript pull failed"
+    for index, proxy in enumerate(candidates):
+        with tempfile.TemporaryDirectory(prefix="transcript-") as td:
+            work = Path(td)
+            config = (_attempt_config(work, proxy, f"-{index}")
+                      if proxy else None)
+            env = {"PATH": f"{CLIPCUTTER_RUNTIME}:/usr/bin:/bin",
+                   "HOME": td, "XDG_CONFIG_HOME": td, "XDG_CACHE_HOME": td,
+                   "LANG": "C.UTF-8"}
+            if proxy:
+                env.update({k: proxy for k in
+                            ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                             "http_proxy", "https_proxy", "all_proxy")})
+                env["NO_PROXY"] = env["no_proxy"] = ""
             try:
-                info = json.loads(info_path.read_text(errors="replace"))
+                proc = subprocess.run(
+                    _command(yt_dlp, url, work, client, config),
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE, env=env, timeout=TIMEOUT)
+            except subprocess.TimeoutExpired:
+                raise TranscriptError(
+                    "Transcript pull timed out; retry this video") from None
+            info = {}
+            info_path = work / f"{vid}.info.json"
+            if info_path.is_file():
+                try:
+                    info = json.loads(info_path.read_text(errors="replace"))
+                except ValueError:
+                    info = {}
+            picked = _pick_caption(work, vid, info)
+            if picked is None:
+                stderr = (proc.stderr or b"")[-65536:].lower()
+                if proc.returncode == 0 or b"no subtitles" in stderr or \
+                        b"no automatic captions" in stderr:
+                    raise TranscriptError(
+                        "No English captions available for this video")
+                kind = failure_kind(stderr)
+                last_error = ERROR_MESSAGES[kind]
+                if kind in PROXY_FAILOVER_KINDS and \
+                        index + 1 < len(candidates):
+                    continue  # next saved proxy, once
+                raise TranscriptError(last_error)
+            path, lang, kind = picked
+            raw = path.read_text(errors="replace")
+            try:
+                text = parse_json3(raw) if path.suffix == ".json3" \
+                    else parse_vtt(raw)
             except ValueError:
-                info = {}
-        picked = _pick_caption(work, vid, info)
-        if picked is None:
-            stderr = (proc.stderr or b"")[-65536:].lower()
-            if proc.returncode == 0 or b"no subtitles" in stderr or \
-                    b"no automatic captions" in stderr:
+                raise TranscriptError(
+                    "Caption file could not be parsed") from None
+            if not text.strip():
                 raise TranscriptError(
                     "No English captions available for this video")
-            raise TranscriptError(ERROR_MESSAGES[failure_kind(stderr)])
-        path, lang, kind = picked
-        raw = path.read_text(errors="replace")
-        try:
-            text = parse_json3(raw) if path.suffix == ".json3" \
-                else parse_vtt(raw)
-        except ValueError:
-            raise TranscriptError("Caption file could not be parsed") from None
-        if not text.strip():
-            raise TranscriptError("No English captions available for this video")
-        return {"video_id": vid, "title": str(info.get("title") or vid),
-                "url": f"https://www.youtube.com/watch?v={vid}",
-                "language": lang, "kind": kind, "text": text,
-                "fetched_at": int(time.time())}
+            return {"video_id": vid, "title": str(info.get("title") or vid),
+                    "url": f"https://www.youtube.com/watch?v={vid}",
+                    "language": lang, "kind": kind, "text": text,
+                    "fetched_at": int(time.time())}
+    raise TranscriptError(last_error)
 
 
 class TranscriptStore:

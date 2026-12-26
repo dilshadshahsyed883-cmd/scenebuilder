@@ -36,8 +36,8 @@
 .ce-drop strong{display:block;font-size:16px}
 .ce-drop span{color:var(--sb-muted);font-size:13px}
 .ce-label{display:block;margin:16px 0 6px;font-size:13px;font-weight:750}
-#ce-json,#ce-batch-text,#ce-transcript-text{width:100%;box-sizing:border-box;min-height:150px;border:1px solid var(--sb-border);border-radius:10px;padding:12px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px;line-height:1.55;background:var(--ce-surface-subtle);resize:vertical}
-#ce-json:focus,#ce-batch-text:focus,#ce-transcript-text:focus{border-color:var(--sb-accent);background:var(--sb-card);outline:none;box-shadow:0 0 0 3px var(--sb-accent-soft)}
+#ce-json,#ce-batch-text,#ce-transcript-text,#ce-proxy-url{width:100%;box-sizing:border-box;min-height:150px;border:1px solid var(--sb-border);border-radius:10px;padding:12px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px;line-height:1.55;background:var(--ce-surface-subtle);resize:vertical}
+#ce-json:focus,#ce-batch-text:focus,#ce-transcript-text:focus,#ce-proxy-url:focus{border-color:var(--sb-accent);background:var(--sb-card);outline:none;box-shadow:0 0 0 3px var(--sb-accent-soft)}
 .ce-actions{justify-content:flex-start;margin-top:14px}
 .ce-actions input{flex:1 1 220px;border:1px solid var(--sb-border);border-radius:9px;padding:10px 12px;font-size:13px;min-height:44px}
 .ce-btn{border:1px solid var(--sb-border);background:var(--sb-card);border-radius:9px;padding:10px 16px;min-height:44px;line-height:1.5;justify-content:center;font-weight:750;font-size:13px;color:var(--sb-text);display:inline-flex;align-items:center;gap:6px}
@@ -133,3 +133,5 @@
 .ce-parallel{display:inline-flex;gap:8px;align-items:center;font-size:12px;font-weight:750;color:var(--sb-muted)}
 .ce-parallel select{border:1px solid var(--sb-border);border-radius:8px;padding:8px 10px;font-size:13.5px;min-height:44px;font-weight:650;color:var(--sb-text);background:var(--sb-card)}
 .ce-parallel select:focus-visible{outline:2px solid var(--sb-accent,#2563eb);outline-offset:2px}
+
+#ce-proxy-url{min-height:110px}

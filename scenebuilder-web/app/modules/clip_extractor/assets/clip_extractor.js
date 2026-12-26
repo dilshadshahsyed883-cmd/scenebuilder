@@ -289,7 +289,7 @@
   function show(d) {
     enabled.checked = !!d.enabled;
     status.textContent = d.configured
-      ? `Proxy ON · ${d.masked} · source: ${d.source}`
+      ? `Proxy ON · ${d.count || 1} ${(d.count || 1) > 1 ? 'proxies rotate' : 'proxy'} · ${(d.hosts && d.hosts.length ? d.hosts : [d.masked]).join(', ')} · source: ${d.source}`
       : 'Proxy OFF / not configured — VPS downloads need a proxy.';
     const locked = !d.is_admin;
     [enabled, url, ...buttons].forEach(el => { el.disabled = locked; });
@@ -313,8 +313,12 @@
   document.getElementById('ce-proxy-test').addEventListener('click', async () => {
     note.textContent = 'Testing…';
     try {
-      const d = await call('/api/clip-extractor/proxy/test', {url: url.value.trim()});
-      note.textContent = 'Proxy OK · exit IP ' + d.exit_ip;
+      const d = await call('/api/clip-extractor/proxy/test', {urls: url.value.trim()});
+      note.textContent = (d.results && d.results.length)
+        ? d.results.map(r => r.ok
+            ? `${r.masked} OK · exit IP ${r.exit_ip}`
+            : `${r.masked} FAIL`).join(' · ')
+        : 'Proxy OK · exit IP ' + d.exit_ip;
     } catch (e) { note.textContent = e.message; }
   });
   document.getElementById('ce-proxy-clear').addEventListener('click', async () => {
@@ -449,7 +453,7 @@
   document.getElementById('ce-webhook-save').addEventListener('click', async () => {
     try {
       const d = await call('/api/clip-extractor/webhook',
-        {enabled: enabled.checked, url: url.value.trim()});
+        {enabled: enabled.checked, urls: url.value.trim()});
       show(d); url.value = '';
       if (d.secret) {
         secret.value = d.secret;

@@ -315,6 +315,66 @@ class RouteTests(unittest.TestCase):
             cleared = self.post("/api/clip-extractor/proxy/clear", {})
             self.assertEqual(cleared.status_code, 200)
 
+    def test_multiple_proxies_save_rotate_and_mask(self):
+        import os
+        from unittest import mock
+        config = Path(self.tmp.name) / "proxy.json"
+        with mock.patch.dict(os.environ,
+                             {"CLIP_EXTRACTOR_PROXY_CONFIG": str(config)}):
+            self.user["name"] = "admin-one"
+            self.app.state.identity_resolver = lambda _: Principal(
+                "admin-one", is_admin=True, is_active=True, concat_granted=True)
+            saved = self.post("/api/clip-extractor/proxy", {
+                "enabled": True,
+                "urls": "dc.decodo.com:10001:u:secret1\n"
+                        "dc.decodo.com:10002:u:secret2\n"
+                        "dc.decodo.com:10001:u:secret1\n"})
+            self.assertEqual(saved.status_code, 200, saved.text)
+            body = saved.json()
+            self.assertEqual(body["count"], 2)  # duplicate removed
+            self.assertEqual(body["hosts"],
+                             ["http://dc.decodo.com:10001",
+                              "http://dc.decodo.com:10002"])
+            self.assertNotIn("secret", saved.text)
+            # Rotation: each request starts at the next proxy.
+            first = dl.rotated_proxies()
+            second = dl.rotated_proxies()
+            third = dl.rotated_proxies()
+            self.assertNotEqual(first[0], second[0])
+            self.assertEqual(first[0], third[0])
+            self.assertEqual(sorted(first), sorted(second))
+            # Blank save keeps the saved list.
+            kept = self.post("/api/clip-extractor/proxy",
+                             {"enabled": True, "urls": ""})
+            self.assertEqual(kept.json()["count"], 2)
+            # Bad line rejected with line number, value never echoed.
+            bad = self.post("/api/clip-extractor/proxy", {
+                "enabled": True,
+                "urls": "dc.decodo.com:10001:u:secret1\nnot a proxy"})
+            self.assertEqual(bad.status_code, 400)
+            self.assertIn("line 2", bad.text)
+            self.assertNotIn("secret1", bad.text)
+            # Test button checks every saved proxy, masked results.
+            from app.modules.clip_extractor import routes as ce_routes
+            with mock.patch.object(ce_routes, "test_proxy",
+                                   return_value="203.0.113.9") as tester:
+                tested = self.post("/api/clip-extractor/proxy/test", {})
+            self.assertEqual(tester.call_count, 2)
+            self.assertEqual(len(tested.json()["results"]), 2)
+            self.assertNotIn("secret", tested.text)
+
+    def test_old_single_proxy_config_still_loads(self):
+        import os
+        from unittest import mock
+        config = Path(self.tmp.name) / "proxy.json"
+        config.write_text(json.dumps(
+            {"enabled": True, "url": "http://u:p@proxy.example:8080"}))
+        with mock.patch.dict(os.environ,
+                             {"CLIP_EXTRACTOR_PROXY_CONFIG": str(config)}):
+            self.assertEqual(dl.resolve_proxies(),
+                             ["http://u:p@proxy.example:8080"])
+            self.assertEqual(dl.proxy_status()["count"], 1)
+
     def test_youtube_batch_auto_select_then_extract(self):
         from unittest import mock
         selected = [{"source_index": 0, "url": YT, "keyword": "Cook",
@@ -667,8 +727,8 @@ class TranscriptStoreTests(unittest.TestCase):
                 {"title": "T", "automatic_captions": {"en": []}}))
             return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
-        with mock.patch.object(tr, "resolve_proxy",
-                               return_value=secret_proxy), \
+        with mock.patch.object(tr, "rotated_proxies",
+                               return_value=[secret_proxy]), \
                 mock.patch.object(tr, "yt_dlp_path",
                                   return_value="yt-dlp"), \
                 mock.patch.object(tr.subprocess, "run", fake_run):
@@ -683,8 +743,8 @@ class TranscriptStoreTests(unittest.TestCase):
                 b"407 proxy authentication required " +
                 secret_proxy.encode())
 
-        with mock.patch.object(tr, "resolve_proxy",
-                               return_value=secret_proxy), \
+        with mock.patch.object(tr, "rotated_proxies",
+                               return_value=[secret_proxy]), \
                 mock.patch.object(tr, "yt_dlp_path",
                                   return_value="yt-dlp"), \
                 mock.patch.object(tr.subprocess, "run", fail_run):
