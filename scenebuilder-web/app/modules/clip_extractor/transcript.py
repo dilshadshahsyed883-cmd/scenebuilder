@@ -1,7 +1,7 @@
 """Transcript auto-pull: YouTube caption tracks through the saved proxy.
 
 One video per fresh yt-dlp connection, so a rotating Decodo endpoint
-gives each pull a new exit IP. A failed video retries once on a new
+gives each pull a new exit IP. Single try only: a failed video is not retried on a new
 connection, then lands in the failed list; the batch always continues.
 Proxy value follows the extractor pattern: private 0600 yt-dlp config
 plus subprocess env, never argv, logs, errors or API responses.
@@ -165,7 +165,7 @@ def _command(yt_dlp: str, url: str, work: Path, client: str,
     cmd += ["--no-playlist", "--no-cache-dir", "--no-progress",
             "--no-warnings", "--no-mtime", "--no-remote-components",
             "--no-plugin-dirs", "--socket-timeout", "30",
-            "--retries", "2", "--match-filter", "!is_live",
+            "--retries", "0", "--match-filter", "!is_live",
             "--skip-download", "--write-subs", "--write-auto-subs",
             "--sub-langs", "en.*,en", "--sub-format", "json3/vtt/best",
             "--write-info-json",
@@ -343,7 +343,7 @@ class TranscriptStore:
                 if record:
                     record = {**record, "cached": True}
             if record is None:
-                for attempt in (0, 1):  # one retry, fresh connection
+                for attempt in (0,):  # single try, no retry
                     try:
                         record = self._fetch(item["url"], attempt)
                         error = ""

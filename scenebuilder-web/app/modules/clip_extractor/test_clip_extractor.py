@@ -596,7 +596,7 @@ class TranscriptParseTests(unittest.TestCase):
 
 
 class TranscriptStoreTests(unittest.TestCase):
-    def test_batch_retry_fail_continue_cache_force_isolation_zip(self):
+    def test_batch_single_try_fail_continue_cache_force_isolation_zip(self):
         with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
             store = tr.TranscriptStore(Path(tmp))
             calls = []
@@ -617,23 +617,22 @@ class TranscriptStoreTests(unittest.TestCase):
             job = _wait_job(store, "owner-a",
                             store.create_job("owner-a", urls)["id"])
             self.assertEqual(job["state"], "partial")
-            self.assertEqual((job["done"], job["failed"]), (2, 1))
-            # failed video retried once on a fresh attempt, batch continued
-            self.assertIn(("12345678901", 1), calls)
+            self.assertEqual((job["done"], job["failed"]), (1, 2))
+            # single try: no retry attempt, batch continued
+            self.assertNotIn(("12345678901", 1), calls)
             self.assertEqual(
                 [c for c in calls if c[0] == "ABCDEFGHIJK"],
-                [("ABCDEFGHIJK", 0), ("ABCDEFGHIJK", 1)])
+                [("ABCDEFGHIJK", 0)])
             result = store.result("owner-a", job["id"])
-            self.assertEqual(len(result["transcripts"]), 2)
-            self.assertEqual(len(result["failed_items"]), 1)
+            self.assertEqual(len(result["transcripts"]), 1)
+            self.assertEqual(len(result["failed_items"]), 2)
             # owner isolation
             self.assertIsNone(store.get_job("owner-b", job["id"]))
             self.assertIsNone(store.result("owner-b", job["id"]))
             # ZIP holds txt per video + index.json
             archive = zipfile.ZipFile(store.build_zip("owner-a", job["id"]))
             self.assertEqual(sorted(archive.namelist()),
-                             ["12345678901.txt", "abcdefghijk.txt",
-                              "index.json"])
+                             ["abcdefghijk.txt", "index.json"])
             self.assertIn("[00:01] hello world",
                           archive.read("abcdefghijk.txt").decode())
             # cache: same owner re-pull does not fetch the cached video

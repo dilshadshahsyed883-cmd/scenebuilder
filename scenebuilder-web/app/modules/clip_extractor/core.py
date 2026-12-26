@@ -2,7 +2,7 @@
 
 Desktop rules kept: one JSON is either all Supporting (S#C# names) or all
 B-Roll (descriptive names); mixed/invalid is rejected with a reason.
-Defaults are permanent: 1080p, parallel 2, retries 1, B-Roll Smart,
+Defaults are permanent: 1080p, parallel 2, retries 0 (single try), B-Roll Smart,
 Supporting Accurate. No cookies, no passwords, YouTube URLs only.
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ USER_QUOTA_BYTES = 5 * 1024**3
 MIN_FREE_BYTES = int(os.getenv("CLIP_EXTRACTOR_MIN_FREE_MB", "512")) * 1024**2
 RETENTION_SECONDS = 7 * 24 * 3600
 PARALLEL = 2
-RETRIES = 1
+RETRIES = 0  # single try, user decision 2026-12-26
 
 _SUPPORTING = re.compile(r"S\d+C\d+\Z", re.IGNORECASE)
 _YT_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com",
