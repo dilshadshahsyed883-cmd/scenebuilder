@@ -300,6 +300,15 @@
       updateDriveControls();
     }
   }
+  api('/production/auto-sync').then(r => { $('cr-auto-sync-drive').checked = r.enabled !== false; }).catch(() => {});
+  $('cr-auto-sync-drive').onchange = async event => {
+    try {
+      const r = await send('/production/auto-sync', {enabled: event.target.checked});
+      $('cr-drive-source-state').textContent = r.enabled
+        ? 'Auto Sync Drive on hai, har 10 minute scan hoga.'
+        : 'Auto Sync Drive off hai, manual Sync Drive phir bhi chalega.';
+    } catch (e) { event.target.checked = !event.target.checked; msg(e.message, true); }
+  };
   $('cr-edit-drive-source').onclick = async () => {
     if (driveBusy || sourceSaving || driveDialog.open) return;
     $('cr-drive-source-message').textContent = 'Loading saved link…';

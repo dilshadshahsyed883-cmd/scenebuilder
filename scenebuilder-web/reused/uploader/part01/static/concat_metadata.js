@@ -1,6 +1,28 @@
 /* Metadata-only sheet actions; delegated handlers survive uploader tab navigation. */
 (() => {
   "use strict";
+  const autoSheetInit = () => {
+    const box = document.querySelector("[data-auto-sheet-sync]");
+    if (!box || box.dataset.autoSheetReady) return;
+    box.dataset.autoSheetReady = "1";
+    fetch(box.dataset.autoSheetUrl, {credentials: "same-origin", cache: "no-store"})
+      .then(r => r.json()).then(d => { box.checked = d.enabled !== false; }).catch(() => {});
+  };
+  document.addEventListener("DOMContentLoaded", autoSheetInit);
+  setInterval(autoSheetInit, 2000);
+  document.addEventListener("change", async event => {
+    const box = event.target.closest("[data-auto-sheet-sync]");
+    if (!box) return;
+    const form = box.closest("form");
+    const csrf = form ? form.querySelector("[name=csrf_token]") : null;
+    const body = new FormData();
+    body.append("csrf_token", csrf ? csrf.value : "");
+    body.append("enabled", box.checked ? "1" : "0");
+    try {
+      const r = await fetch(box.dataset.autoSheetUrl, {method: "POST", credentials: "same-origin", body});
+      if (!r.ok) throw new Error("save failed");
+    } catch (_) { box.checked = !box.checked; }
+  });
   async function post(url, body) {
     const response = await fetch(url, {
       method: "POST", credentials: "same-origin", cache: "no-store",

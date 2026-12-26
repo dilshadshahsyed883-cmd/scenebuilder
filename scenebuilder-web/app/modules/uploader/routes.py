@@ -21,6 +21,8 @@ def _sheet_sync_once():
     mod = sys.modules.get("lum_engine.standalone_app")
     if mod is None:
         return {"skipped": "backend not loaded"}
+    if mod.store.setting("auto_sheet_sync_enabled", "1") == "0":
+        return {"skipped": "auto sheet sync off"}
     out = {}
     try:
         if mod.store.setting("sheets_sync_enabled", "0") == "1":

@@ -234,6 +234,33 @@ async def save_drive_source(request: Request, principal: Principal = Depends(cur
                                   body, _owner(principal))
 
 
+@router.get('/api/cloud-render/production/auto-sync')
+async def read_auto_sync(request: Request, principal: Principal = Depends(current_principal)):
+    manager = _manager(request, principal)
+    def _read():
+        with manager.connection() as con:
+            row = con.execute(
+                "SELECT val FROM config WHERE key='auto_drive_sync_enabled'").fetchone()
+        return {"enabled": not row or row[0] != '0'}
+    return await run_in_threadpool(_read)
+
+
+@router.post('/api/cloud-render/production/auto-sync')
+async def save_auto_sync(request: Request, principal: Principal = Depends(current_principal)):
+    _csrf(request)
+    body = await request.json()
+    enabled = bool(body.get("enabled")) if isinstance(body, dict) else True
+    manager = _manager(request, principal)
+    def _save():
+        with manager.connection() as con:
+            con.execute("INSERT INTO config(key,val) VALUES('auto_drive_sync_enabled',?) "
+                        "ON CONFLICT(key) DO UPDATE SET val=excluded.val",
+                        ('1' if enabled else '0',))
+            con.commit()
+        return {"enabled": enabled}
+    return await run_in_threadpool(_save)
+
+
 @router.post('/api/cloud-render/production/sync-drive')
 async def sync_drive_source(request: Request, principal: Principal = Depends(current_principal)):
     _csrf(request)

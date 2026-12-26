@@ -14,6 +14,15 @@ def sync_once(registry) -> dict:
     results = {}
     for key in list(registry.managers.keys()):
         manager = registry.managers[key]
+        try:
+            with manager.connection() as con:
+                row = con.execute(
+                    "SELECT val FROM config WHERE key='auto_drive_sync_enabled'").fetchone()
+            if row and row[0] == '0':
+                results[key] = {"skipped": "auto sync off"}
+                continue
+        except Exception:
+            pass
         owners = [None]
         try:
             with manager.connection() as con:

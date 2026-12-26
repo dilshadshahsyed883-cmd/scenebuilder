@@ -150,6 +150,7 @@
       <div class="concat-metadata-heading">
         <h2>Video Metadata</h2>
         <button class="lum-button secondary" type="button" data-concat-metadata-sync data-sheet-preview data-sync-url="{{ base_path }}/api/concat/metadata">Sync Sheet</button>
+        <label class="lum-check" title="Off ho to 10 minute auto sheet sync aur auto queue nahi chalega, manual Sync Sheet phir bhi chalega"><input type="checkbox" data-auto-sheet-sync data-auto-sheet-url="{{ base_path }}/api/concat/auto-sheet-sync" checked> Auto Sync Sheet</label>
       </div>
       <p class="concat-metadata-status" data-concat-metadata-status role="status" aria-live="polite">Select a video to sync its data, or leave the dropdown blank to sync all available videos. Review rows below before queueing. Manual upload remains available.</p>
       {% else %}<h2>Video Metadata</h2>{% endif %}

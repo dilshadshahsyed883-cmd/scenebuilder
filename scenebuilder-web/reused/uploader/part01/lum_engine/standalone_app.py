@@ -1738,6 +1738,20 @@ def sheets_sync(
             f"/app?tab=sheets&source_id={int(source_id)}",error=str(exc))
 
 
+@app.get(route("/api/concat/auto-sheet-sync"))
+def auto_sheet_sync_read(request: Request):
+    current_user(request)
+    return {"enabled": store.setting("auto_sheet_sync_enabled", "1") != "0"}
+
+
+@app.post(route("/api/concat/auto-sheet-sync"))
+def auto_sheet_sync_save(request: Request, csrf_token: str = Form(...),
+                         enabled: str = Form("1")):
+    user = current_user(request); require_csrf(request, csrf_token); require_heavy(user)
+    store.set_setting("auto_sheet_sync_enabled", "1" if enabled == "1" else "0")
+    return {"enabled": enabled == "1"}
+
+
 @app.post(route("/actions/sheets/sync-all"))
 def sheets_sync_all(request: Request, csrf_token: str = Form(...)):
     user = current_user(request); require_csrf(request, csrf_token); require_heavy(user)
