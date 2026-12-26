@@ -43,7 +43,13 @@ class _SheetSyncThread(threading.Thread):
             return
         while not self.stop_event.is_set():
             try:
-                print("auto sheet sync:", _sheet_sync_once(), flush=True)
+                result = _sheet_sync_once()
+                print("auto sheet sync:", result, flush=True)
+                try:
+                    from app.modules.clip_extractor.master_log import log_event
+                    log_event("sync-sheet", "info", f"sheet sync {result}")
+                except Exception:
+                    pass
             except Exception as exc:
                 print("auto sheet sync failed:", exc, flush=True)
             self.stop_event.wait(self.interval)

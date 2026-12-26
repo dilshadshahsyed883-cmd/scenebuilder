@@ -348,6 +348,13 @@ def record_event(owner_key: str, payload: dict, source: str) -> bool:
         clean["acked"] = False
         events.append(clean)
         _save_events(owner_key, events)
+    try:
+        from .master_log import log_event
+        log_event("webhook", "info",
+                  f"{clean.get('event')} job={clean.get('job_id')} status={clean.get('status')} source={source}",
+                  owner_key)
+    except Exception:
+        pass
     return True
 
 

@@ -54,7 +54,7 @@ def create_app():
                         "/concat/production", "/concat/media", "/concat/gpu-config",
                         "/concat-uploader", "/concat-uploader/", "/concat-uploader/sheets-sync",
                         "/concat-uploader/channels", "/concat-uploader/upload-engine", "/concat-uploader/queue",
-                        "/clip-extractor"}
+                        "/clip-extractor", "/master-log"}
         if exc.status_code == 401 and request.method == "GET" and page and (path == "/" or "text/html" in request.headers.get("accept", "")):
             return RedirectResponse("/auth/login", status_code=303, headers={"Cache-Control": "no-store"})
         return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)

@@ -1147,6 +1147,12 @@ def auto_queue_ready_concat() -> dict:
                     "channel_db_id": int(draft["channel_db_id"]),
                     "group_name": draft["group_name"]})
                 queued.append({"video": item["name"], "project_id": project_id})
+                try:
+                    from app.modules.clip_extractor.master_log import log_event
+                    log_event("queue", "info",
+                              f"uploader queue +1 {item['name']} project={project_id}", owner)
+                except Exception:
+                    pass
             except Exception as exc:
                 if staging:
                     Path(staging).unlink(missing_ok=True)

@@ -545,6 +545,17 @@ class Store:
         return bool(selected) or auto_only
 
     def _set_clip(self, owner, job_id, clip_id, **fields):
+        if fields.get("state") in ("done", "failed", "running"):
+            try:
+                from .master_log import log_event
+                job = self.get_job(owner, job_id) or {}
+                clip = next((c for c in job.get("clips", []) if c["id"] == clip_id), {})
+                log_event("clip", "error" if fields["state"] == "failed" else "info",
+                          f"{job.get('label','job')} · {clip.get('name', clip_id)} {fields['state']}"
+                          + (f" · {fields.get('error','')}" if fields.get("error") else "")
+                          + (" · cache" if fields.get("cached") else ""), owner)
+            except Exception:
+                pass
         def apply(job):
             for clip in job["clips"]:
                 if clip["id"] == clip_id:

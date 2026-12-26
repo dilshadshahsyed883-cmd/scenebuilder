@@ -26,6 +26,12 @@ def sync_once(registry) -> dict:
             label = owner or key
             try:
                 results[label] = manager.production.sync_drive_source(owner)
+                try:
+                    from app.modules.clip_extractor.master_log import log_event
+                    log_event("sync-drive", "info",
+                              f"drive sync added={results[label].get('added')} duplicates={results[label].get('duplicates')}", label)
+                except Exception:
+                    pass
             except HTTPException as exc:
                 if exc.status_code not in (400, 409):  # no link / already running
                     LOG.warning("auto drive sync %s: %s", label[:8], exc.detail)

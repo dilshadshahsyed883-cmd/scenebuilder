@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Master Log · SceneBuilder Web</title>
+<link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}">
+<style>.ml-wrap{max-width:1200px;margin:0 auto;padding:20px}.ml-row{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}.ml-row select,.ml-row input{padding:9px;border:1px solid #ccc;border-radius:8px}table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #e5e5e5;text-align:left;font-size:14px}.err{color:#b00020;font-weight:600}</style></head>
+<body><div class="layout"><nav id="sidebar" class="sidebar" aria-label="Main navigation">
+<a class="brand" href="/dashboard"><span>SceneBuilder <b>Web</b></span></a>
+<div class="nav-group"><a class="nav-top" href="/concat/production">SceneBuilder Studio</a></div>
+<div class="nav-group"><a class="nav-top" href="/clip-extractor">Clip Extractor</a></div>
+<div class="nav-group"><a class="nav-top current" href="/master-log" aria-current="page">Master Log</a></div>
+{% if principal.is_admin %}<div class="nav-group"><a class="nav-top" href="/admin">Admin</a></div>{% endif %}
+<div class="identity"><span>Signed in as</span><strong>{{ principal.username }}</strong></div>
+</nav><main id="content" class="content"><div class="ml-wrap">
+<h1>Master Log</h1><p>Har log instant, har 3 second refresh. Time PKT.</p>
+<div class="ml-row">
+<label>Source <select id="f-source"><option value="">All</option><option>clip</option><option>sync-drive</option><option>sync-sheet</option><option>queue</option><option>webhook</option><option>file-inbox</option><option>transcript</option></select></label>
+<label>Level <select id="f-level"><option value="">All</option><option>info</option><option>error</option></select></label>
+<label>Search <input id="f-search" type="search" placeholder="clip naam, fail wajah"></label>
+<span id="ml-status" role="status"></span></div>
+<table><thead><tr><th>Time PKT</th><th>Source</th><th>Level</th><th>Message</th></tr></thead><tbody id="ml-body"></tbody></table>
+</div></main></div>
+<script>
+const body=document.getElementById('ml-body'),status=document.getElementById('ml-status');
+async function load(){
+ const q=new URLSearchParams({source:document.getElementById('f-source').value,level:document.getElementById('f-level').value,search:document.getElementById('f-search').value,limit:300});
+ try{const r=await fetch('/api/clip-extractor/logs?'+q);const d=await r.json();
+ body.innerHTML=d.logs.map(e=>'<tr><td>'+e.time_pkt+'</td><td>'+e.source+'</td><td class="'+(e.level==='error'?'err':'')+'">'+e.level+'</td><td></td></tr>').join('');
+ [...body.rows].forEach((row,i)=>row.cells[3].textContent=d.logs[i].message);
+ status.textContent=d.logs.length+' entries · '+new Date().toLocaleTimeString();
+ }catch(e){status.textContent='refresh fail';}
+}
+['f-source','f-level','f-search'].forEach(id=>document.getElementById(id).addEventListener('input',load));
+load();setInterval(load,3000);
+</script></body></html>

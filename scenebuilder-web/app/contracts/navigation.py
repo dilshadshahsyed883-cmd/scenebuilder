@@ -23,6 +23,8 @@ UPLOADER = (
 )
 CLIP_EXTRACTOR = (Page("clip-extractor", "Clip Extractor", "/clip-extractor",
                         "clip-extractor", "Supporting and B-Roll clip extraction"),)
+MASTER_LOG = (Page("master-log", "Master Log", "/master-log",
+                   "master-log", "Har log instant"),)
 ADMIN = (Page("admin", "Admin", "/admin", "admin", "Administration and security"),)
-PAGES = DASHBOARD + CONCAT + UPLOADER + CLIP_EXTRACTOR + ADMIN
+PAGES = DASHBOARD + CONCAT + UPLOADER + CLIP_EXTRACTOR + MASTER_LOG + ADMIN
 PAGE_BY_KEY = {p.key: p for p in PAGES}

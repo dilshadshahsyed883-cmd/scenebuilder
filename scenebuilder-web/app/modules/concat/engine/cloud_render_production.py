@@ -538,6 +538,12 @@ class ProductionQueue:
                 self.media.put(con, "production_queue", "running")
         self.intake_wake.set()
         self.wake.set()
+        if added:
+            try:
+                from app.modules.clip_extractor.master_log import log_event
+                log_event("queue", "info", f"production queue +{added} ready ZIP", owner)
+            except Exception:
+                pass
         return {"added": added, "duplicates": len(candidates) - added}
 
     @staticmethod

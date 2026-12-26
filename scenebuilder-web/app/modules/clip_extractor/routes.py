@@ -14,13 +14,14 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
 from app.auth import Principal, current_principal
-from app.contracts.navigation import CLIP_EXTRACTOR
+from app.contracts.navigation import CLIP_EXTRACTOR, MASTER_LOG
 from .api_token import generate_token, revoke_token, token_status, verify_token
 from .batch import BatchError, parse_link_keyword, validate_settings
 from .core import (ClipError, MAX_JSON_BYTES, get_store, owner_key,
                    parse_payload, public_job, worker_health)
 from .transcript import TranscriptError, get_transcript_store
 from . import file_inbox
+from .master_log import read_logs
 
 _BASE = Path(__file__).resolve().parent
 _TEMPLATES = Jinja2Templates(directory=str(_BASE / "templates"))
@@ -297,6 +298,26 @@ async def download_contact(job_id: str, request: Request,
                                  "X-Content-Type-Options": "nosniff"})
 
 
+
+
+@router.get("/master-log")
+async def master_log_page(request: Request, principal: Principal = Depends(current_principal)):
+    _no_bearer(request)
+    return _TEMPLATES.TemplateResponse(
+        request=request, name="master_log.html",
+        context={"principal": principal, "page": MASTER_LOG[0]},
+        headers={"Cache-Control": "private,no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/api/clip-extractor/logs")
+async def master_logs(request: Request, principal: Principal = Depends(clip_principal)):
+    q = request.query_params
+    logs = await run_in_threadpool(
+        read_logs, principal.username, source=q.get("source", ""),
+        level=q.get("level", ""), search=q.get("search", ""),
+        limit=int(q.get("limit") or 300),
+        admin=bool(principal.is_admin and not getattr(request.state, "clip_bearer", False)))
+    return {"logs": logs}
 
 # -- VPS file inbox (Muse uploads, PC downloads signed link) ----------
 @router.post("/api/clip-extractor/files")

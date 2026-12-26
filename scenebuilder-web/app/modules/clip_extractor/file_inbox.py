@@ -51,6 +51,11 @@ def save(owner: str, filename: str, data: bytes) -> dict:
             "sha256": hashlib.sha256(data).hexdigest()}
     tmp = _file_path(fid).with_suffix(".part"); tmp.write_bytes(data); os.replace(tmp, _file_path(fid))
     _meta_path(fid).write_text(json.dumps(meta), encoding="utf-8")
+    try:
+        from .master_log import log_event
+        log_event("file-inbox", "info", f"upload {meta['filename']} {len(data)} bytes", owner)
+    except Exception:
+        pass
     return {**meta, "download_path": signed_path(fid)}
 
 def signed_path(fid: str, expires: int | None = None) -> str:

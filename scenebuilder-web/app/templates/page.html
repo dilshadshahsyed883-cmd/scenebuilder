@@ -11,6 +11,7 @@
 <div class="nav-group"><a class="nav-top {% if page.area == 'dashboard' %}current{% endif %}" href="/dashboard">Dashboard</a></div>
 <div class="nav-group"><a class="nav-top {% if page.area in ('concat', 'uploader') %}current{% endif %}" href="/concat/production" {% if page.area in ('concat', 'uploader') %}aria-current="page"{% endif %}>SceneBuilder Studio</a></div>
 <div class="nav-group"><a class="nav-top {% if page.area == 'clip-extractor' %}current{% endif %}" href="/clip-extractor" {% if page.area == 'clip-extractor' %}aria-current="page"{% endif %}>Clip Extractor</a></div>
+<div class="nav-group"><a class="nav-top {% if page.area == 'master-log' %}current{% endif %}" href="/master-log">Master Log</a></div>
 <div class="nav-group"><a class="nav-top {% if page.area == 'admin' %}current{% endif %}" href="/admin">Admin {% if not principal.is_admin %}<span class="lock">Restricted</span>{% endif %}</a></div>
 <div class="identity"><span>Signed in as</span><strong>{{ principal.username }}</strong><button id="nav-logout" class="sign-out" type="button">Sign out</button><span id="nav-logout-feedback" class="logout-feedback" role="status" hidden></span></div>
 </nav><main id="content" class="content" tabindex="-1">

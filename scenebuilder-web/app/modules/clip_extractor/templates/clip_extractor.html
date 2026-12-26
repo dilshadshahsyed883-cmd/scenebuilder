@@ -12,6 +12,7 @@
 {% if principal.is_admin %}<div class="nav-group"><a class="nav-top" href="/dashboard">Dashboard</a></div>{% endif %}
 <div class="nav-group"><a class="nav-top" href="/concat/production">SceneBuilder Studio</a></div>
 <div class="nav-group"><a class="nav-top current" href="/clip-extractor" aria-current="page">Clip Extractor</a></div>
+<div class="nav-group"><a class="nav-top" href="/master-log">Master Log</a></div>
 {% if principal.is_admin %}<div class="nav-group"><a class="nav-top" href="/admin">Admin</a></div>{% endif %}
 <div class="identity"><span>Signed in as</span><strong>{{ principal.username }}</strong><button id="nav-logout" class="sign-out" type="button">Sign out</button><span id="nav-logout-feedback" class="logout-feedback" role="status" hidden></span></div>
 </nav><main id="content" class="content" tabindex="-1">
