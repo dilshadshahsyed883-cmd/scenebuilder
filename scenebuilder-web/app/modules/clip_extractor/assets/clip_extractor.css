@@ -113,3 +113,19 @@
 @media (prefers-reduced-motion: reduce){
   .ce-drop,.ce-bar i{transition:none}
 }
+
+/* Compact queue (2026-12-26): chhote job cards, ek screen par zyada jobs */
+.ce-job{padding:10px 12px;margin-top:8px;border-radius:10px}
+.ce-job-head{align-items:center;gap:8px;flex-wrap:nowrap}
+.ce-job-head>div{display:flex;align-items:baseline;gap:8px;min-width:0;flex:1}
+.ce-job h3{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ce-job .ce-meta{font-size:11.5px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ce-status{padding:2px 9px;font-size:11px}
+.ce-bar{height:5px;margin:7px 0 4px}
+.ce-result{font-size:12px;line-height:1.35}
+.ce-job details{margin-top:2px}
+.ce-job summary{min-height:28px;padding:2px 0;font-size:12.5px}
+.ce-job-actions{gap:6px;margin-top:8px;flex-wrap:nowrap;overflow-x:auto;padding-bottom:2px}
+.ce-job-actions .ce-btn.small{padding:5px 10px;min-height:32px;font-size:12px;white-space:nowrap;flex:0 0 auto}
+.ce-table td{padding:5px 8px}
+@media(max-width:760px){.ce-job .ce-meta{display:none}.ce-job-actions{flex-wrap:wrap;overflow-x:visible}}
