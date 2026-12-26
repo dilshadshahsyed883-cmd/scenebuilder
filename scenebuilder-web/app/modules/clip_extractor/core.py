@@ -683,7 +683,7 @@ def extract_command(ffmpeg: str, clip: dict, raw: Path, part: Path) -> list[str]
     """1080p30 CFR encode; Audio off = no audio track at all."""
     duration = clip["end"] - clip["start"]
     cmd = [ffmpeg, "-y", "-v", "error", "-i", str(raw),
-           "-map", "0:v:0", "-t", f"{duration:.3f}",
+           "-map", "0:v:0?", "-t", f"{duration:.3f}",
            "-vf", "scale=1920:1080:force_original_aspect_ratio=decrease,"
                   "pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
