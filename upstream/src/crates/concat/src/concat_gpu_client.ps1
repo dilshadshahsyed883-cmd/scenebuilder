@@ -229,6 +229,43 @@ function Requires-MaskRenderer($document) {
     return $false
 }
 
+
+function Get-ReferencedMediaIds($node,$found) {
+    if ($null -eq $node) {return}
+    if ($node -is [System.Collections.IDictionary]) {
+        foreach ($key in $node.Keys) {
+            if (($key -eq "mediaId" -or $key -eq "media_id") -and $node[$key] -is [string]) {[void]$found.Add([string]$node[$key])}
+            else {Get-ReferencedMediaIds $node[$key] $found}
+        }
+        return
+    }
+    if ($node -is [System.Management.Automation.PSCustomObject]) {
+        foreach ($prop in $node.PSObject.Properties) {
+            if (($prop.Name -eq "mediaId" -or $prop.Name -eq "media_id") -and $prop.Value -is [string]) {[void]$found.Add([string]$prop.Value)}
+            else {Get-ReferencedMediaIds $prop.Value $found}
+        }
+        return
+    }
+    if ($node -is [System.Collections.IEnumerable] -and $node -isnot [string]) {
+        foreach ($item in $node) {Get-ReferencedMediaIds $item $found}
+    }
+}
+function Resolve-BundleMediaPath([string]$candidate,[string]$dir) {
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {return $candidate}
+    $stem=[IO.Path]::GetFileNameWithoutExtension($candidate)
+    $folder=[IO.Path]::GetDirectoryName($candidate)
+    $names=@("$stem.jpg","$stem.jpeg","$stem.png","$stem.webp",[IO.Path]::GetFileName($candidate))
+    foreach ($name in $names) {
+        if ($folder) { $sibling=Join-Path $folder $name; if (Test-Path -LiteralPath $sibling -PathType Leaf) {return $sibling} }
+    }
+    $root=if ([IO.Path]::GetFileName($dir.TrimEnd([char[]]'\/')) -eq "Scene_Builder_Export") {[IO.Path]::GetDirectoryName($dir.TrimEnd([char[]]'\/'))} else {$dir}
+    if ($root -and (Test-Path -LiteralPath $root -PathType Container)) {
+        $wanted=@{}; foreach ($name in $names) {$wanted[$name.ToLowerInvariant()]=$true}
+        $hit=Get-ChildItem -LiteralPath $root -Recurse -File -ErrorAction SilentlyContinue | Where-Object {$wanted.ContainsKey($_.Name.ToLowerInvariant())} | Select-Object -First 1
+        if ($hit) {return $hit.FullName}
+    }
+    return $null
+}
 function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
     $dir=Convert-ConcatFilesystemPath $dir
     $zip=Convert-ConcatFilesystemPath $zip
@@ -270,8 +307,18 @@ function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
         $project.PSObject.Properties.Remove("transitionSfxRender")
         $sfxProjection=$true
     }
-    $media=@($project.media)
+    # Permanent stale-export guard: orphan media (unreferenced stale webp
+    # entries) never pack, and a missing referenced file relinks to the
+    # same stem jpg/jpeg/png/webp inside the project before failing.
+    $referencedIds=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    Get-ReferencedMediaIds $project $referencedIds
+    $allMedia=@($project.media)
+    if ($referencedIds.Count -gt 0) {
+        $media=@($allMedia | Where-Object {-not $_.id -or $referencedIds.Contains([string]$_.id)})
+        if ($media.Count -ne $allMedia.Count) {$project.media=$media; $sfxProjection=$true}
+    } else { $media=$allMedia }
     if ($media.Count -gt 20000) { throw "Too many media records" }
+    $missingMedia=New-Object 'System.Collections.Generic.List[string]' 
     $lookup=New-Object 'System.Collections.Generic.Dictionary[string,object]' ([StringComparer]::OrdinalIgnoreCase)
     $refs=New-Object 'System.Collections.Generic.List[object]'
     $total=[long]0
@@ -280,8 +327,10 @@ function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
         $raw=Convert-ConcatFilesystemPath ([string]$media[$i].path)
         if (-not $raw) { continue }
         $candidate=if ([IO.Path]::IsPathRooted($raw)) {$raw} else {Join-Path $dir $raw}
-        $source=Convert-ConcatFilesystemPath ((Resolve-Path -LiteralPath $candidate -ErrorAction Stop).ProviderPath)
-        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing input media" }
+        $resolved=Resolve-BundleMediaPath $candidate $dir
+        if (-not $resolved) { [void]$missingMedia.Add([IO.Path]::GetFileName($candidate)); continue }
+        if ($resolved -ne $candidate) { $media[$i].path=$resolved; $sfxProjection=$true }
+        $source=Convert-ConcatFilesystemPath ((Resolve-Path -LiteralPath $resolved -ErrorAction Stop).ProviderPath)
         if (-not $lookup.ContainsKey($source)) {
             $ext=[IO.Path]::GetExtension($source).ToLowerInvariant()
             if ($ext -notmatch '^\.[a-z0-9]{1,12}$') {$ext=""}
@@ -297,6 +346,7 @@ function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
         $item=$lookup[$source]
         [void]$refs.Add(@{index=[int]$i;member=$item.member;size=$item.size;sha256=$item.sha256})
     }
+    if ($missingMedia.Count -gt 0) { throw ("Missing referenced media ("+$missingMedia.Count+"): "+(($missingMedia | Select-Object -First 10) -join ", ")) }
     $provided=Groq-BundleTranscript $project $dir $refs
     $manifestOverride=$null
     if ($sfxProjection) {

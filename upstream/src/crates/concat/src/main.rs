@@ -11,6 +11,46 @@ mod launch;
 
 use launch::Launch;
 
+
+/// One GUI instance only: two Scene Builders on one export fight over the
+/// manifest and resurrect stale media references. A second launch exits.
+struct SingleInstanceLock(std::path::PathBuf);
+impl Drop for SingleInstanceLock {
+    fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+}
+fn acquire_single_instance_lock() -> Option<SingleInstanceLock> {
+    let path = std::env::temp_dir().join("SceneBuilder-single-instance.lock");
+    for _ in 0..2 {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                use std::io::Write;
+                let _ = writeln!(file, "{}", std::process::id());
+                return Some(SingleInstanceLock(path));
+            }
+            Err(_) => {
+                let alive = std::fs::read_to_string(&path).ok()
+                    .and_then(|text| text.trim().parse::<u32>().ok())
+                    .map(|pid| {
+                        #[cfg(windows)]
+                        {
+                            std::process::Command::new("tasklist")
+                                .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+                                .output()
+                                .map(|out| String::from_utf8_lossy(&out.stdout).contains(&pid.to_string()))
+                                .unwrap_or(false)
+                        }
+                        #[cfg(not(windows))]
+                        { let _ = pid; false }
+                    })
+                    .unwrap_or(false);
+                if alive { return None; }
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    None
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     // First of all, so that even `--version` says where it crashed if it
     // does: v0.2.7-rc.4's Windows on ARM build died there with nothing
@@ -76,6 +116,10 @@ fn main() -> Result<(), slint::PlatformError> {
         .inspect_err(concat::report_startup_failure)?;
     match launch {
         Launch::Normal(project) => {
+            let Some(_lock) = acquire_single_instance_lock() else {
+                log::warn!("Scene Builder is already running; second instance exits");
+                return Ok(());
+            };
             concat::run_with_project(project).inspect_err(concat::report_startup_failure)
         }
         // Logged and returned, never put up in a dialog: a smoke run is a
