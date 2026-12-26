@@ -104,10 +104,13 @@ async def page(request: Request, principal: Principal = Depends(current_principa
     token = request.cookies.get("clip_csrf", "")
     if not _CSRF.fullmatch(token or ""):
         token = secrets.token_urlsafe(32)
+    store = get_store(request.app)
     reply = _TEMPLATES.TemplateResponse(
         request=request, name="clip_extractor.html",
         context={"principal": principal, "page": CLIP_EXTRACTOR[0],
-                 "csrf_token": token, "health": worker_health()},
+                 "csrf_token": token,
+                 "health": worker_health(
+                     store.parallel(owner_key(principal.username)))},
         headers={"Cache-Control": "private,no-store",
                  "X-Content-Type-Options": "nosniff"})
     reply.set_cookie("clip_csrf", token, secure=True, httponly=True,
@@ -145,7 +148,24 @@ async def list_jobs(request: Request, principal: Principal = Depends(clip_princi
     store = get_store(request.app)
     owner = owner_key(principal.username)
     jobs = await run_in_threadpool(store.load, owner)
-    return {"health": worker_health(), "jobs": [public_job(j) for j in jobs]}
+    return {"health": worker_health(store.parallel(owner)),
+            "jobs": [public_job(j) for j in jobs]}
+
+
+@router.post("/api/clip-extractor/settings")
+async def save_settings(request: Request,
+                        principal: Principal = Depends(clip_principal)):
+    """Parallel workers 1/2/3. Chalti job par live apply hota hai."""
+    _csrf(request)
+    data = await _body(request)
+    store = get_store(request.app)
+    owner = owner_key(principal.username)
+    try:
+        value = await run_in_threadpool(
+            store.set_parallel, owner, data.get("parallel"))
+    except ClipError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return {"parallel": value, "health": worker_health(value)}
 
 
 @router.post("/api/clip-extractor/jobs")

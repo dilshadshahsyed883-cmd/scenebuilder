@@ -1138,3 +1138,88 @@ class TextareaWidthTests(unittest.TestCase):
         for selector in ("#ce-json", "#ce-batch-text", "#ce-transcript-text"):
             self.assertIn(selector, css.split("{width:100%")[0].rsplit("\n", 1)[-1])
         self.assertIn("box-sizing:border-box", css)
+
+
+class ParallelLiveResizeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=Path.home())
+        self.store = Store(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.store.pool.shutdown(wait=True)
+        self.tmp.cleanup()
+
+    def test_parallel_default_save_and_invalid(self):
+        self.assertEqual(self.store.parallel("owner-a"), 1)
+        self.assertEqual(self.store.set_parallel("owner-a", 3), 3)
+        self.assertEqual(self.store.parallel("owner-a"), 3)
+        self.assertEqual(self.store.parallel("owner-b"), 1)
+        for bad in (0, 4, "2", True, None):
+            with self.assertRaises(ClipError):
+                self.store.set_parallel("owner-a", bad)
+
+    def test_live_resize_increase_and_decrease(self):
+        import threading
+        active = {"now": 0, "peak": 0}
+        lock = threading.Lock()
+        release = threading.Event()
+
+        def slow_extract(clip, target, procs):
+            with lock:
+                active["now"] += 1
+                active["peak"] = max(active["peak"], active["now"])
+            release.wait(timeout=10)
+            with lock:
+                active["now"] -= 1
+            target.write_bytes(b"ok")
+
+        self.store._extract = slow_extract
+        payload = [{"url": YT, "name": f"Play {i}", "start": i * 10,
+                    "end": i * 10 + 4} for i in range(4)]
+        job = self.store.create_job("owner-a", parse_payload(payload), "live")
+        for _ in range(100):
+            if active["now"] == 1:
+                break
+            time.sleep(0.05)
+        self.assertEqual(active["now"], 1)
+        self.store.set_parallel("owner-a", 3)  # increase: workers badhen
+        for _ in range(100):
+            if active["now"] == 3:
+                break
+            time.sleep(0.05)
+        self.assertEqual(active["now"], 3)
+        self.store.set_parallel("owner-a", 1)  # decrease: naye na shuru hon
+        release.set()
+        for _ in range(200):
+            done = self.store.get_job("owner-a", job["id"])
+            if done["state"] in ("done", "partial"):
+                break
+            time.sleep(0.05)
+        self.assertEqual(done["state"], "done")
+        self.assertEqual(active["peak"], 3)
+
+    def test_recover_running_job_after_restart(self):
+        self.store._extract = lambda clip, target, procs: \
+            target.write_bytes(b"ok")
+        job = self.store.create_job("owner-a", parse_payload(SUPPORTING), "x")
+        for _ in range(200):
+            if self.store.get_job("owner-a", job["id"])["state"] == "done":
+                break
+            time.sleep(0.05)
+        # Restart simulation: job running, ek clip running, cache hata do.
+        def break_it(current):
+            current["state"] = "running"
+            current["clips"][0]["state"] = "running"
+            current["clips"][1]["state"] = "pending"
+            return current
+        self.store._mutate("owner-a", job["id"], break_it)
+        for clip in job["clips"]:
+            self.store.cache_file("owner-a", clip["cache_key"]).unlink(
+                missing_ok=True)
+        self.assertEqual(self.store.recover_jobs(), 1)
+        for _ in range(200):
+            done = self.store.get_job("owner-a", job["id"])
+            if done["state"] in ("done", "partial"):
+                break
+            time.sleep(0.05)
+        self.assertEqual(done["state"], "done")

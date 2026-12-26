@@ -129,3 +129,7 @@
 .ce-job-actions .ce-btn.small{padding:5px 10px;min-height:32px;font-size:12px;white-space:nowrap;flex:0 0 auto}
 .ce-table td{padding:5px 8px}
 @media(max-width:760px){.ce-job .ce-meta{display:none}.ce-job-actions{flex-wrap:wrap;overflow-x:visible}}
+
+.ce-parallel{display:inline-flex;gap:8px;align-items:center;font-size:12px;font-weight:750;color:var(--sb-muted)}
+.ce-parallel select{border:1px solid var(--sb-border);border-radius:8px;padding:8px 10px;font-size:13.5px;min-height:44px;font-weight:650;color:var(--sb-text);background:var(--sb-card)}
+.ce-parallel select:focus-visible{outline:2px solid var(--sb-accent,#2563eb);outline-offset:2px}

@@ -239,6 +239,13 @@
           sayBatch(autoJob.error || 'Auto Select partial — queue mein wajah dekho.', true);
       }
       const health = d.health || {};
+      const parallelSel = document.getElementById('ce-parallel');
+      if (parallelSel && health.parallel
+          && document.activeElement !== parallelSel)
+        parallelSel.value = String(health.parallel);
+      const healthPill = document.getElementById('ce-health');
+      if (healthPill && health.parallel)
+        healthPill.textContent = `Worker ready \u00b7 1080p \u00b7 parallel ${health.parallel} \u00b7 gap 5-10s`;
       const pill = document.getElementById('ce-proxy-pill');
       if (pill) {
         pill.textContent = health.proxy ? 'Proxy on' : 'Proxy not configured';
@@ -248,6 +255,15 @@
       if (activeCount) timer = setTimeout(refresh, 3000);
     } catch (e) { jobsBox.innerHTML = `<div class="ce-empty">${esc(e.message)}</div>`; }
   }
+  const parallelSel = document.getElementById('ce-parallel');
+  if (parallelSel) parallelSel.addEventListener('change', async () => {
+    try {
+      const d = await api('/api/clip-extractor/settings',
+                          {parallel: Number(parallelSel.value)});
+      say(`Parallel workers ${d.parallel} set \u2014 chalti job par live apply ho gaya.`);
+      refresh();
+    } catch (e) { say(e.message, true); refresh(); }
+  });
   refresh();
 })();
 

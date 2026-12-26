@@ -2,7 +2,7 @@
 
 Desktop rules kept: one JSON is either all Supporting (S#C# names) or all
 B-Roll (descriptive names); mixed/invalid is rejected with a reason.
-Defaults are permanent: 1080p, parallel 1, 5-10s gap between clips, retries 0 (single try), JSON clips Accurate (exact timestamps),
+Defaults: 1080p, parallel 1 (user 1/2/3 change kar sakta hai, chalti job par live apply), 5-10s gap download requests ke darmiyan, retries 0 (single try), JSON clips Accurate (exact timestamps),
 Smart only for Auto Select analysis. No cookies, no passwords, YouTube URLs only.
 """
 from __future__ import annotations
@@ -34,8 +34,9 @@ MAX_CLIP_SECONDS = 180.0
 USER_QUOTA_BYTES = 5 * 1024**3
 MIN_FREE_BYTES = int(os.getenv("CLIP_EXTRACTOR_MIN_FREE_MB", "512")) * 1024**2
 RETENTION_SECONDS = 7 * 24 * 3600
-PARALLEL = 1  # ek clip aik waqt, user decision 2026-12-26
-CLIP_GAP_SECONDS = (5, 10)  # har clip ke darmiyan gap
+PARALLEL_DEFAULT = 1  # user control 1/2/3, default 1 (2026-12-26)
+PARALLEL_MAX = 3
+CLIP_GAP_SECONDS = (5, 10)  # download request starts ke darmiyan gap
 RETRIES = 0  # single try, user decision 2026-12-26
 
 _SUPPORTING = re.compile(r"S\d+C\d+\Z", re.IGNORECASE)
@@ -175,9 +176,74 @@ class Store:
     def __init__(self, root: Path | None = None):
         self.root = Path(root) if root else data_root()
         self.lock = threading.RLock()
-        self.pool = ThreadPoolExecutor(max_workers=PARALLEL, thread_name_prefix="clip-extract")
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="clip-extract")
         self.procs: dict[str, set] = {}
         self._extract = extract_clip  # tests may replace
+        self.gap_seconds = CLIP_GAP_SECONDS
+        self._gate_lock = threading.Lock()
+        self._next_download_at = 0.0
+        self._encode_cond = threading.Condition()
+        self._encode_active = 0
+
+    # -- parallel setting (live resize) --------------------------------
+    def parallel(self, owner: str) -> int:
+        try:
+            value = json.loads(
+                (self.owner_dir(owner) / "settings.json").read_text()
+            ).get("parallel", PARALLEL_DEFAULT)
+            value = int(value)
+        except (OSError, ValueError, AttributeError):
+            return PARALLEL_DEFAULT
+        return value if 1 <= value <= PARALLEL_MAX else PARALLEL_DEFAULT
+
+    def set_parallel(self, owner: str, value) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) \
+                or not 1 <= value <= PARALLEL_MAX:
+            raise ClipError("Parallel 1, 2 ya 3 ho sakta hai")
+        target = self.owner_dir(owner) / "settings.json"
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"parallel": value}))
+        tmp.replace(target)
+        try:
+            from .master_log import log_event
+            log_event("clip", "info",
+                      f"Parallel workers {value} set (chalti job par live apply)",
+                      owner)
+        except Exception:
+            pass
+        return value
+
+    def recover_jobs(self) -> int:
+        """Restart ke baad queued/running jobs dobara chalao.
+
+        Deploy restart chalti job ko orphan na kare: running clips pending
+        ho jate hain, bane hue cache se skip, baqi wahin se aage.
+        """
+        recovered = 0
+        owners = self.root / "owners"
+        if not owners.is_dir():
+            return 0
+        for owner_dir in owners.iterdir():
+            if not owner_dir.is_dir():
+                continue
+            owner = owner_dir.name
+            with self.lock:
+                jobs = self.load(owner)
+                changed = False
+                for job in jobs:
+                    if job.get("state") in ("queued", "running") \
+                            and not job.get("paused") \
+                            and not job.get("cancelled"):
+                        for clip in job.get("clips", []):
+                            if clip.get("state") == "running":
+                                clip.update(state="pending", progress=0)
+                        job["state"] = "queued"
+                        changed = True
+                        recovered += 1
+                        self.pool.submit(self._run_job, owner, job["id"])
+                if changed:
+                    self.save(owner, jobs)
+        return recovered
 
     # -- paths ---------------------------------------------------------
     def owner_dir(self, owner: str) -> Path:
@@ -422,35 +488,58 @@ class Store:
             job = self.get_job(owner, job_id)
             if job and job.get("auto_only"):
                 return
-        # Pipeline: download sequential, gap sirf ek YouTube download
-        # request ke baad agli request se pehle 5-10s. Re-encode alag
-        # thread mein parallel chalta hai, gap mein count nahi hota.
-        encode_pool = ThreadPoolExecutor(max_workers=1,
+        # Pipeline: parallel workers live resize hote hain. Setting har
+        # poll par dobara parhi jati hai: increase par naye download
+        # workers foran shuru, decrease par naye clips ruk jate hain aur
+        # chal rahe workers khatam hokar kam ho jate hain. Gap sirf
+        # download request starts ke darmiyan hai (gate), re-encode
+        # parallel chalta hai aur gap mein count nahi hota.
+        encode_pool = ThreadPoolExecutor(max_workers=PARALLEL_MAX,
                                          thread_name_prefix="clip-encode")
+        download_pool = ThreadPoolExecutor(max_workers=PARALLEL_MAX,
+                                           thread_name_prefix="clip-download")
         encode_futures = []
-        downloaded_once = False
+        download_futures = {}  # future -> clip
+        claimed = set()
         try:
             while True:
+                for future in [f for f in download_futures if f.done()]:
+                    clip = download_futures.pop(future)
+                    raw = future.result()
+                    if raw is not None:
+                        encode_futures.append(encode_pool.submit(
+                            self._encode_clip, owner, job_id, clip, raw))
                 job = self.get_job(owner, job_id)
-                if job is None or job["cancelled"] or job["paused"]:
+                if job is None:
                     break
-                clip = next((c for c in job["clips"]
-                             if c["state"] == "pending"), None)
-                if clip is None:
+                stopped = job["cancelled"] or job["paused"]
+                pending = [c for c in job["clips"]
+                           if c["state"] == "pending"
+                           and c["id"] not in claimed]
+                if not stopped:
+                    for clip in list(pending):
+                        target = self.cache_file(owner, clip["cache_key"])
+                        if target.is_file() and target.stat().st_size > 0:
+                            self._set_clip(owner, job_id, clip["id"],
+                                           state="done", progress=100,
+                                           cached=True, error="")
+                            pending.remove(clip)
+                    want = self.parallel(owner)
+                    while pending and len(download_futures) < want:
+                        clip = pending.pop(0)
+                        claimed.add(clip["id"])
+                        download_futures[download_pool.submit(
+                            self._download_gated, owner, job_id, clip)] = clip
+                if not download_futures and (stopped or not pending):
                     break
-                target = self.cache_file(owner, clip["cache_key"])
-                if target.is_file() and target.stat().st_size > 0:
-                    self._set_clip(owner, job_id, clip["id"], state="done",
-                                   progress=100, cached=True, error="")
-                    continue
-                if downloaded_once:
-                    time.sleep(random.uniform(*CLIP_GAP_SECONDS))
-                raw = self._download_clip(owner, job_id, clip)
-                downloaded_once = True
+                time.sleep(0.3)
+        finally:
+            for future, clip in list(download_futures.items()):
+                raw = future.result()
                 if raw is not None:
                     encode_futures.append(encode_pool.submit(
                         self._encode_clip, owner, job_id, clip, raw))
-        finally:
+            download_pool.shutdown(wait=True)
             for future in encode_futures:
                 future.result()
             encode_pool.shutdown(wait=True)
@@ -597,6 +686,22 @@ class Store:
             return job
         self._mutate(owner, job_id, apply)
 
+    def _download_gated(self, owner: str, job_id: str, clip: dict):
+        """Gap sirf download request starts ke darmiyan 5-10s.
+
+        Workers parallel download kar sakte hain, lekin har nayi request
+        pichli request ke start se gap ke baad hi jati hai. Re-encode is
+        gate se bahar hai, gap mein count nahi hota.
+        """
+        if self._extract is extract_clip:  # asal download; tests stub skip
+            with self._gate_lock:
+                wait = self._next_download_at - time.time()
+                if wait > 0:
+                    time.sleep(wait)
+                self._next_download_at = time.time() + random.uniform(
+                    *self.gap_seconds)
+        return self._download_clip(owner, job_id, clip)
+
     def _download_clip(self, owner: str, job_id: str, clip: dict):
         """YouTube section download only. Returns raw path for the encode
         thread, or None when cached/failed/cancelled/test-stubbed."""
@@ -635,7 +740,15 @@ class Store:
         return raw
 
     def _encode_clip(self, owner: str, job_id: str, clip: dict, raw: Path) -> None:
-        """1080p30 re-encode, download/gap ke parallel thread mein."""
+        """1080p30 re-encode, download/gap ke parallel thread mein.
+
+        Encode concurrency bhi parallel setting se bandhi hai taake
+        decrease par workers asal mein kam hon.
+        """
+        with self._encode_cond:
+            while self._encode_active >= self.parallel(owner):
+                self._encode_cond.wait(timeout=0.5)
+            self._encode_active += 1
         target = self.cache_file(owner, clip["cache_key"])
         started = time.time()
         try:
@@ -652,6 +765,9 @@ class Store:
                            encode_seconds=round(time.time() - started, 1))
         finally:
             raw.unlink(missing_ok=True)
+            with self._encode_cond:
+                self._encode_active -= 1
+                self._encode_cond.notify_all()
 
     def _run_clip(self, owner: str, job_id: str, clip: dict) -> None:
         raw = self._download_clip(owner, job_id, clip)
@@ -674,7 +790,7 @@ class Store:
             "failed": [{"name": c["name"], "error": c["error"]}
                        for c in job["clips"] if c["state"] == "failed"],
             "cached": [c["name"] for c in done if c.get("cached")],
-            "settings": {"height": 1080, "fps": 30, "parallel": PARALLEL, "clip_gap_seconds": list(CLIP_GAP_SECONDS),
+            "settings": {"height": 1080, "fps": 30, "parallel": self.parallel(owner), "clip_gap_seconds": list(CLIP_GAP_SECONDS),
                          "retries": RETRIES,
                          "mode": "Accurate" if job.get("source_type") == "json" else str((job.get("settings") or {}).get("cut") or "smart").title(),
                          **(job.get("settings") or {})},
@@ -810,13 +926,16 @@ def get_store(app) -> Store:
     with _STORE_LOCK:
         if _STORE is None:
             _STORE = Store()
+            _STORE.recover_jobs()  # restart/deploy ke baad chalti jobs resume
         app.state.clip_extractor_store = _STORE
         return _STORE
 
 
-def worker_health() -> dict:
+def worker_health(parallel: int = PARALLEL_DEFAULT) -> dict:
     return {"yt_dlp": bool(yt_dlp_path()),
             "ffmpeg": bool(shutil.which("ffmpeg")
                            or Path("/usr/bin/ffmpeg").is_file()),
             "proxy": proxy_configured(),
-            "parallel": PARALLEL, "clip_gap_seconds": list(CLIP_GAP_SECONDS), "retries": RETRIES, "height": 1080}
+            "parallel": parallel, "parallel_max": PARALLEL_MAX,
+            "clip_gap_seconds": list(CLIP_GAP_SECONDS), "retries": RETRIES,
+            "height": 1080}
