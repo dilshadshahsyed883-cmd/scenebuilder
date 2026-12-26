@@ -519,7 +519,7 @@ class Store:
                 if not stopped:
                     for clip in list(pending):
                         target = self.cache_file(owner, clip["cache_key"])
-                        if target.is_file() and target.stat().st_size > 0:
+                        if target.is_file() and target.stat().st_size > 0 and _has_video_stream(target):
                             self._set_clip(owner, job_id, clip["id"],
                                            state="done", progress=100,
                                            cached=True, error="")
@@ -706,7 +706,7 @@ class Store:
         """YouTube section download only. Returns raw path for the encode
         thread, or None when cached/failed/cancelled/test-stubbed."""
         target = self.cache_file(owner, clip["cache_key"])
-        if target.is_file() and target.stat().st_size > 0:
+        if target.is_file() and target.stat().st_size > 0 and _has_video_stream(target):
             self._set_clip(owner, job_id, clip["id"], state="done", progress=100,
                            cached=True, error="")
             return None
@@ -870,7 +870,7 @@ def extract_command(ffmpeg: str, clip: dict, raw: Path, part: Path) -> list[str]
     """1080p30 CFR encode; Audio off = no audio track at all."""
     duration = clip["end"] - clip["start"]
     cmd = [ffmpeg, "-y", "-v", "error", "-i", str(raw),
-           "-map", "0:v:0?", "-t", f"{duration:.3f}",
+           "-map", "0:v:0", "-t", f"{duration:.3f}",
            "-vf", "scale=1920:1080:force_original_aspect_ratio=decrease,"
                   "pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
@@ -882,18 +882,38 @@ def extract_command(ffmpeg: str, clip: dict, raw: Path, part: Path) -> list[str]
     return cmd
 
 
+def _has_video_stream(path: Path) -> bool:
+    """True sirf jab file mein asal video stream ho (audio-only reject)."""
+    ffprobe = shutil.which("ffprobe") or ("/usr/bin/ffprobe"
+                                           if Path("/usr/bin/ffprobe").is_file() else None)
+    if not ffprobe:
+        return False
+    try:
+        out = subprocess.run(
+            [ffprobe, "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return "video" in out.stdout
+
+
 def encode_clip_file(clip: dict, raw: Path, target: Path, procs: set) -> None:
     """Exact 1080p30 CFR H.264/AAC re-encode of a downloaded section."""
     ffmpeg = shutil.which("ffmpeg") or ("/usr/bin/ffmpeg"
                                          if Path("/usr/bin/ffmpeg").is_file() else None)
     if not ffmpeg:
         raise ClipError("ffmpeg is not installed on the server")
+    if not _has_video_stream(raw):
+        raise ClipError("Downloaded section has no video stream (audio-only); clip failed")
     part = target.with_suffix(".part")
     part.unlink(missing_ok=True)
     try:
         _run(extract_command(ffmpeg, clip, raw, part), procs)
         if not part.is_file() or part.stat().st_size == 0:
             raise ClipError("Encode produced no file")
+        if not _has_video_stream(part):
+            raise ClipError("Encoded clip has no video stream; clip failed")
         part.replace(target)
     finally:
         part.unlink(missing_ok=True)
