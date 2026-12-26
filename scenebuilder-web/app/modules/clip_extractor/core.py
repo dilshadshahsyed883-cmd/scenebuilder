@@ -2,8 +2,8 @@
 
 Desktop rules kept: one JSON is either all Supporting (S#C# names) or all
 B-Roll (descriptive names); mixed/invalid is rejected with a reason.
-Defaults are permanent: 1080p, parallel 1, 5-10s gap between clips, retries 0 (single try), B-Roll Smart,
-Supporting Accurate. No cookies, no passwords, YouTube URLs only.
+Defaults are permanent: 1080p, parallel 1, 5-10s gap between clips, retries 0 (single try), JSON clips Accurate (exact timestamps),
+Smart only for Auto Select analysis. No cookies, no passwords, YouTube URLs only.
 """
 from __future__ import annotations
 
@@ -149,7 +149,7 @@ def parse_payload(data) -> dict:
             "clips must be imported as separate JSON files")
     kind = kinds.pop()
     for seg in segments:
-        seg["mode"] = "Accurate" if kind == "supporting" else "Smart"
+        seg["mode"] = "Accurate"  # JSON timestamps exact hain, Smart sirf Auto Select
         seg["cache_key"] = hashlib.sha256(
             f"{seg['url']}|{seg['start']}|{seg['end']}|{seg['name']}".encode()).hexdigest()
     return {"kind": kind, "count": len(segments),
@@ -422,18 +422,46 @@ class Store:
             job = self.get_job(owner, job_id)
             if job and job.get("auto_only"):
                 return
-        while True:
-            job = self.get_job(owner, job_id)
-            if job is None or job["cancelled"] or job["paused"]:
-                return
-            clip = next((c for c in job["clips"] if c["state"] == "pending"), None)
-            if clip is None:
-                break
-            self._run_clip(owner, job_id, clip)
-            nxt = self.get_job(owner, job_id)
-            if nxt and not nxt["cancelled"] and not nxt["paused"] and any(
-                    c["state"] == "pending" for c in nxt["clips"]):
-                time.sleep(random.uniform(*CLIP_GAP_SECONDS))
+        # Pipeline: download sequential, gap sirf ek YouTube download
+        # request ke baad agli request se pehle 5-10s. Re-encode alag
+        # thread mein parallel chalta hai, gap mein count nahi hota.
+        encode_pool = ThreadPoolExecutor(max_workers=1,
+                                         thread_name_prefix="clip-encode")
+        encode_futures = []
+        downloaded_once = False
+        try:
+            while True:
+                job = self.get_job(owner, job_id)
+                if job is None or job["cancelled"] or job["paused"]:
+                    break
+                clip = next((c for c in job["clips"]
+                             if c["state"] == "pending"), None)
+                if clip is None:
+                    break
+                target = self.cache_file(owner, clip["cache_key"])
+                if target.is_file() and target.stat().st_size > 0:
+                    self._set_clip(owner, job_id, clip["id"], state="done",
+                                   progress=100, cached=True, error="")
+                    continue
+                if downloaded_once:
+                    time.sleep(random.uniform(*CLIP_GAP_SECONDS))
+                raw = self._download_clip(owner, job_id, clip)
+                downloaded_once = True
+                if raw is not None:
+                    encode_futures.append(encode_pool.submit(
+                        self._encode_clip, owner, job_id, clip, raw))
+        finally:
+            for future in encode_futures:
+                future.result()
+            encode_pool.shutdown(wait=True)
+        job = self.get_job(owner, job_id)
+        if job is None or job["cancelled"] or job["paused"]:
+            def settle(current):
+                current["state"] = ("cancelled" if current["cancelled"]
+                                    else "paused")
+                return current
+            self._mutate(owner, job_id, settle)
+            return
         def finish(job):
             if job["cancelled"]:
                 job["state"] = "cancelled"
@@ -569,29 +597,66 @@ class Store:
             return job
         self._mutate(owner, job_id, apply)
 
-    def _run_clip(self, owner: str, job_id: str, clip: dict) -> None:
+    def _download_clip(self, owner: str, job_id: str, clip: dict):
+        """YouTube section download only. Returns raw path for the encode
+        thread, or None when cached/failed/cancelled/test-stubbed."""
         target = self.cache_file(owner, clip["cache_key"])
         if target.is_file() and target.stat().st_size > 0:
             self._set_clip(owner, job_id, clip["id"], state="done", progress=100,
                            cached=True, error="")
-            return
+            return None
         self._set_clip(owner, job_id, clip["id"], state="running", progress=10)
-        error = ""
-        for attempt in range(RETRIES + 1):
-            job = self.get_job(owner, job_id)
-            if job is None or job["cancelled"]:
-                return
-            self._set_clip(owner, job_id, clip["id"], attempts=attempt + 1,
-                           progress=10 + attempt * 40)
+        if self._extract is not extract_clip:  # tests stub _extract
             try:
                 self._extract(clip, target, self.procs.setdefault(job_id, set()))
                 self._set_clip(owner, job_id, clip["id"], state="done",
                                progress=100, cached=False, error="")
-                return
-            except Exception as exc:  # per-clip failure, queue continues
-                error = str(exc)[:300]
-                target.with_suffix(".part").unlink(missing_ok=True)
-        self._set_clip(owner, job_id, clip["id"], state="failed", progress=0, error=error)
+            except Exception as exc:
+                self._set_clip(owner, job_id, clip["id"], state="failed",
+                               progress=0, error=str(exc)[:300])
+            return None
+        raw = target.with_suffix(".raw.mp4")
+        raw.unlink(missing_ok=True)
+        started = time.time()
+        try:
+            job = self.get_job(owner, job_id)
+            if job is None or job["cancelled"]:
+                return None
+            self._set_clip(owner, job_id, clip["id"], attempts=1, progress=10)
+            download_section(clip, raw, self.procs.setdefault(job_id, set()))
+        except Exception as exc:  # per-clip failure, queue continues
+            raw.unlink(missing_ok=True)
+            self._set_clip(owner, job_id, clip["id"], state="failed",
+                           progress=0, error=str(exc)[:300],
+                           download_seconds=round(time.time() - started, 1))
+            return None
+        self._set_clip(owner, job_id, clip["id"], progress=60,
+                       download_seconds=round(time.time() - started, 1))
+        return raw
+
+    def _encode_clip(self, owner: str, job_id: str, clip: dict, raw: Path) -> None:
+        """1080p30 re-encode, download/gap ke parallel thread mein."""
+        target = self.cache_file(owner, clip["cache_key"])
+        started = time.time()
+        try:
+            self._set_clip(owner, job_id, clip["id"], progress=80)
+            encode_clip_file(clip, raw, target,
+                             self.procs.setdefault(job_id, set()))
+            self._set_clip(owner, job_id, clip["id"], state="done",
+                           progress=100, cached=False, error="",
+                           encode_seconds=round(time.time() - started, 1))
+        except Exception as exc:
+            target.with_suffix(".part").unlink(missing_ok=True)
+            self._set_clip(owner, job_id, clip["id"], state="failed",
+                           progress=0, error=str(exc)[:300],
+                           encode_seconds=round(time.time() - started, 1))
+        finally:
+            raw.unlink(missing_ok=True)
+
+    def _run_clip(self, owner: str, job_id: str, clip: dict) -> None:
+        raw = self._download_clip(owner, job_id, clip)
+        if raw is not None:
+            self._encode_clip(owner, job_id, clip, raw)
 
     # -- output --------------------------------------------------------
     def build_zip(self, owner: str, job_id: str) -> Path | None:
@@ -611,7 +676,7 @@ class Store:
             "cached": [c["name"] for c in done if c.get("cached")],
             "settings": {"height": 1080, "fps": 30, "parallel": PARALLEL, "clip_gap_seconds": list(CLIP_GAP_SECONDS),
                          "retries": RETRIES,
-                         "mode": "Accurate" if job["kind"] == "supporting" else "Smart",
+                         "mode": "Accurate" if job.get("source_type") == "json" else str((job.get("settings") or {}).get("cut") or "smart").title(),
                          **(job.get("settings") or {})},
             "selection": job.get("selection"),
             "source_failures": job.get("failures", []),
@@ -701,31 +766,36 @@ def extract_command(ffmpeg: str, clip: dict, raw: Path, part: Path) -> list[str]
     return cmd
 
 
-def extract_clip(clip: dict, target: Path, procs: set) -> None:
-    """Proxy-routed section download (ClipCutter pattern), then exact
-    1080p30 CFR H.264/AAC re-encode. Smart and Accurate share the precise
-    seek; both preserve exact names/timing."""
+def encode_clip_file(clip: dict, raw: Path, target: Path, procs: set) -> None:
+    """Exact 1080p30 CFR H.264/AAC re-encode of a downloaded section."""
     ffmpeg = shutil.which("ffmpeg") or ("/usr/bin/ffmpeg"
                                          if Path("/usr/bin/ffmpeg").is_file() else None)
     if not ffmpeg:
         raise ClipError("ffmpeg is not installed on the server")
-    raw = target.with_suffix(".raw.mp4")
     part = target.with_suffix(".part")
-    for stale in (raw, part):
-        stale.unlink(missing_ok=True)
-    duration = clip["end"] - clip["start"]
+    part.unlink(missing_ok=True)
     try:
-        try:
-            download_section(clip, raw, procs)
-        except DownloadError as exc:
-            raise ClipError(str(exc)) from None
         _run(extract_command(ffmpeg, clip, raw, part), procs)
         if not part.is_file() or part.stat().st_size == 0:
             raise ClipError("Encode produced no file")
         part.replace(target)
     finally:
-        raw.unlink(missing_ok=True)
         part.unlink(missing_ok=True)
+
+
+def extract_clip(clip: dict, target: Path, procs: set) -> None:
+    """Proxy-routed section download, then re-encode. JSON clips Accurate
+    (exact timestamps); Smart sirf Auto Select analysis ke liye hai."""
+    raw = target.with_suffix(".raw.mp4")
+    raw.unlink(missing_ok=True)
+    try:
+        try:
+            download_section(clip, raw, procs)
+        except DownloadError as exc:
+            raise ClipError(str(exc)) from None
+        encode_clip_file(clip, raw, target, procs)
+    finally:
+        raw.unlink(missing_ok=True)
 
 
 _STORE: Store | None = None

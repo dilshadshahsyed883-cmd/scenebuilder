@@ -32,7 +32,7 @@ class ParseTests(unittest.TestCase):
     def test_broll_flat(self):
         parsed = parse_payload(BROLL)
         self.assertEqual((parsed["kind"], parsed["broll"]), ("broll", 1))
-        self.assertEqual(parsed["segments"][0]["mode"], "Smart")
+        self.assertEqual(parsed["segments"][0]["mode"], "Accurate")  # JSON exact, Smart sirf Auto Select
 
     def test_mixed_rejected(self):
         mixed = {"version": 1, "videos": [{"url": YT, "segments": [
