@@ -1074,6 +1074,85 @@ def copyright_delete_profile(request: Request,csrf_token: str = Form(...), profi
     return redirect("/app?tab=profiles",message="Saved profile deleted; queued videos and upload history preserved")
 
 
+
+def auto_queue_ready_concat() -> dict:
+    """Sheet sync ke baad ready video khud uploader queue mein.
+
+    Only exact video_name match, exact group/channel, valid schedule and
+    visibility queue. Reserved sources dedupe. Visibility/schedule sheet
+    wali hi rehti hai; public publish ka faisla sheet/user ka hai, yahan
+    sirf queue add hota hai.
+    """
+    if os.getenv("LUM_ENGINE_INSTANCE") != "concat":
+        return {"skipped": "not concat"}
+    origin = os.getenv("CONCAT_PUBLIC_ORIGIN", "https://concat.scenebuilder.online")
+    cloud_root = os.getenv("CONCAT_CLOUD_RENDER_ROOT", "")
+    if not cloud_root:
+        return {"skipped": "cloud root not configured"}
+    with store.connect() as conn:
+        owners = [(r[0], r[1]) for r in conn.execute(
+            "SELECT owner_username, sheet_id FROM concat_metadata_sheets")]
+    queued, skipped = [], []
+    for owner, sheet_id in owners:
+        user = {"username": owner}
+        try:
+            rows = tenant_fetch_sheet_csv(sheet_id, None)
+            ids, fingerprints = store.concat_reserved_sources(owner)
+            items = list_available_concat_media(
+                owner, cloud_root=Path(cloud_root), origin=origin,
+                reserved_ids=ids, reserved_sha=fingerprints)
+            groups = [g["group_name"] for g in studio_tenants.current_groups(user)]
+            membership = db.channel_group_names_map()
+            channels = []
+            for identity in sorted(studio_tenants.current_channel_ids(user)):
+                channel = db.get_channel(identity)
+                if channel:
+                    channels.append({
+                        "id": identity, "channel_id": channel.get("channel_id") or "",
+                        "channel_name": channel.get("channel_name") or "",
+                        "groups": [n.strip() for n in str(membership.get(identity) or "")
+                                   .replace(";", ",").replace("|", ",").split(",")
+                                   if n.strip().casefold() in {g.casefold() for g in groups}]})
+        except Exception as exc:
+            skipped.append({"owner": owner, "error": str(exc)[:200]}); continue
+        for item in items:
+            draft, errors = upload_settings_for_video(rows, item["name"], channels, groups)
+            if errors:
+                skipped.append({"video": item["name"], "errors": errors}); continue
+            staging = ""
+            try:
+                staging, original, size, fingerprint = stage_concat_link(
+                    item["link"], owner, STAGING_ROOT,
+                    cloud_root=Path(cloud_root), origin=origin)
+                if fingerprint.lower() in fingerprints:
+                    Path(staging).unlink(missing_ok=True); continue
+                thumb_path, thumb_sha, thumb_id = "", "", ""
+                thumbnail, _msg = ThumbnailLibrary(store).match(owner, item["name"])
+                if thumbnail:
+                    thumb_path, thumb_sha = ThumbnailLibrary(store).stage(owner, thumbnail["id"])
+                    thumb_id = thumbnail["id"]
+                project_id = store.create_project({
+                    "owner_username": owner, "ui_mode": "concat",
+                    "source_mode": "local_file", "drive_url": "",
+                    "thumbnail_path": thumb_path, "library_thumbnail_id": thumb_id,
+                    "library_thumbnail_sha": thumb_sha, "staging_path": staging,
+                    "source_file_name": original, "source_file_size": size,
+                    "source_fingerprint": fingerprint, "source_origin": "concat_link",
+                    "concat_job_id": item["id"], "vps_folder": "",
+                    "title": draft["title"], "description": draft["description"],
+                    "tags": "", "category_id": "22",
+                    "privacy_status": draft["privacy_status"],
+                    "app_upload_at": concat_upload_at(draft["app_upload_at"], draft["timezone_name"]),
+                    "publish_at": "", "made_for_kids": False, "playlist_id": "",
+                    "channel_db_id": int(draft["channel_db_id"]),
+                    "group_name": draft["group_name"]})
+                queued.append({"video": item["name"], "project_id": project_id})
+            except Exception as exc:
+                if staging:
+                    Path(staging).unlink(missing_ok=True)
+                skipped.append({"video": item["name"], "error": str(exc)[:200]})
+    return {"queued": queued, "skipped": skipped}
+
 @app.post(route("/actions/add-video"))
 async def add_video(
     request: Request, csrf_token: str = Form(...), drive_url: str = Form(""), title: str = Form(...),

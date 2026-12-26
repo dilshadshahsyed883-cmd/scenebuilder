@@ -4,6 +4,8 @@ from pathlib import Path
 
 from fastapi.templating import Jinja2Templates
 import os
+import sys
+import threading
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import RedirectResponse
@@ -14,16 +16,57 @@ from app.ui import render_page
 from .gateway import backend_for, backend_for_app, resource_response, shutdown_backend
 
 
+def _sheet_sync_once():
+    """Sheet sync + ready-job queue, every 10 minutes (see thread below)."""
+    mod = sys.modules.get("lum_engine.standalone_app")
+    if mod is None:
+        return {"skipped": "backend not loaded"}
+    out = {}
+    try:
+        if mod.store.setting("sheets_sync_enabled", "0") == "1":
+            out["sheets"] = mod.web_sync_all_sheet_sources(mod.db)
+    except Exception as exc:
+        out["sheets_error"] = str(exc)[:200]
+    try:
+        out["auto_queue"] = mod.auto_queue_ready_concat()
+    except Exception as exc:
+        out["auto_queue_error"] = str(exc)[:200]
+    return out
+
+
+class _SheetSyncThread(threading.Thread):
+    def __init__(self, interval=600):
+        super().__init__(name="concat-auto-sheet-sync", daemon=True)
+        self.interval, self.stop_event = interval, threading.Event()
+    def run(self):
+        if self.stop_event.wait(45):
+            return
+        while not self.stop_event.is_set():
+            try:
+                print("auto sheet sync:", _sheet_sync_once(), flush=True)
+            except Exception as exc:
+                print("auto sheet sync failed:", exc, flush=True)
+            self.stop_event.wait(self.interval)
+    def stop(self):
+        self.stop_event.set()
+
+
 @asynccontextmanager
 async def _lifecycle(app):
     # Readiness must include the REAL uploader, not just the outer Concat
     # web shell. A broken backend now fails service startup and the guarded
     # release health gate rolls back instead of publishing a live 503 page.
     try:
+        sheet_thread = None
         if os.environ.get("CONCAT_UPLOADER_ENABLED") == "1":
             await backend_for_app(app)
+            sheet_thread = _SheetSyncThread()
+            sheet_thread.start()
+            app.state.auto_sheet_sync = sheet_thread
         yield
     finally:
+        if sheet_thread is not None:
+            sheet_thread.stop()
         await shutdown_backend(app)
 
 

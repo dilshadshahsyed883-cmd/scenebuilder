@@ -44,7 +44,7 @@ class AutoSyncThread(threading.Thread):
             return
         while not self.stop_event.is_set():
             try:
-                LOG.info("auto drive sync: %s", sync_once(self.registry))
+                print("auto drive sync:", sync_once(self.registry), flush=True)
             except Exception as exc:
                 LOG.warning("auto drive sync loop failed: %s", exc)
             self.stop_event.wait(self.interval)
