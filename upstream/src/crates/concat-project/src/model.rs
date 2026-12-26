@@ -1845,7 +1845,7 @@ impl Default for TextAccent {
 }
 impl TextAccent {
     /// Default background accent for text.
-    pub fn backdrop()->Self{Self{color:"#000000".into(),width:0.45,height:0.22,opacity:0.65,feather:0.65,..Self::default()}}
+    pub fn backdrop()->Self{Self{color:"#000000".into(),width:1.0,height:1.0,offset_x:0.0,offset_y:0.0,opacity:0.80,feather:0.60,..Self::default()}}
     /// Normalize accent values to their supported ranges.
     pub fn tidy(mut self)->Self{
         fn bound(v:f64,lo:f64,hi:f64,default:f64)->f64{if v.is_finite(){v.clamp(lo,hi)}else{default}}

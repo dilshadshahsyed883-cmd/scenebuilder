@@ -8176,7 +8176,7 @@ impl Studio {
                 ClipField::DecorationOffsetY => { text.decoration.get_or_insert_with(model::TextAccent::default).offset_y = value.clamp(-0.5,0.5); }
                 ClipField::DecorationOpacity => { text.decoration.get_or_insert_with(model::TextAccent::default).opacity = value.clamp(0.0,1.0); }
                 ClipField::DecorationFeather => { text.decoration.get_or_insert_with(model::TextAccent::default).feather = value.clamp(0.0,1.0); }
-                ClipField::BackdropKind => { text.backdrop.get_or_insert_with(model::TextAccent::backdrop).kind = value.round().clamp(0.0,3.0) as u8; }
+                ClipField::BackdropKind => { let kind=value.round().clamp(0.0,3.0) as u8; let backdrop=text.backdrop.get_or_insert_with(model::TextAccent::backdrop); backdrop.kind=kind; if kind==2 { let d=model::TextAccent::backdrop(); backdrop.color=d.color; backdrop.width=d.width; backdrop.height=d.height; backdrop.offset_x=d.offset_x; backdrop.offset_y=d.offset_y; backdrop.opacity=d.opacity; backdrop.feather=d.feather; } }
                 ClipField::BackdropWidth => { text.backdrop.get_or_insert_with(model::TextAccent::backdrop).width = value.clamp(0.01,1.0); }
                 ClipField::BackdropHeight => { text.backdrop.get_or_insert_with(model::TextAccent::backdrop).height = value.clamp(0.002,1.0); }
                 ClipField::BackdropSpacing => { text.backdrop.get_or_insert_with(model::TextAccent::backdrop).spacing = value.clamp(0.0,0.2); }

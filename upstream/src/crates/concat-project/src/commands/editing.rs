@@ -300,6 +300,77 @@ fn regroup_existing(
     Ok(())
 }
 
+/// S#C# supporting clip name, with or without a file extension.
+fn is_supporting_caption_name(name: &str) -> bool {
+    let stem = name.trim().rsplit(|c| c == '/' || c == '\\').next().unwrap_or(name);
+    let stem = stem.rsplit_once('.').map_or(stem, |(stem, _)| stem);
+    let Some(rest) = stem.strip_prefix(|c| c == 'S' || c == 's') else { return false; };
+    let Some((scene, clip)) = rest.split_once(|c| c == 'C' || c == 'c') else { return false; };
+    !scene.is_empty() && !clip.is_empty()
+        && scene.bytes().all(|b| b.is_ascii_digit())
+        && clip.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Which dedicated caption lane a generated-captions source belongs to,
+/// mirroring HyperFame: narration captions and supporting-clip captions
+/// each keep their own track, so generating one never overwrites or
+/// shifts the other. Unclassified sources keep the legacy placement.
+fn caption_lane_role(project: &Project, source: &Clip) -> Option<&'static str> {
+    let mut hint = source.track_id.to_lowercase();
+    if let Some(track) = project.active().track(&source.track_id) {
+        for key in ["name", "label", "role", "title"] {
+            if let Some(value) = track.extra.get(key).and_then(serde_json::Value::as_str) {
+                hint.push(' ');
+                hint.push_str(&value.to_lowercase());
+            }
+        }
+    }
+    if source.kind == ClipKind::Video
+        && (is_supporting_caption_name(&source.name) || hint.contains("supporting"))
+    {
+        return Some("supporting");
+    }
+    if source.kind == ClipKind::Audio
+        || source.extra.get("captionRole").and_then(serde_json::Value::as_str) == Some("narration")
+        || hint.contains("narration")
+        || hint.contains("voiceover")
+        || hint.contains("voice-over")
+    {
+        return Some("narration");
+    }
+    None
+}
+
+/// Find the role's caption lane by its HyperFame name, or open it at the top.
+fn caption_lane(project: &mut Project, mint: &mut IdMint, role: &str) -> String {
+    let name = if role == "supporting" {
+        "Studio Captions \u{2014} Supporting Clips"
+    } else {
+        "Studio Captions \u{2014} Narration"
+    };
+    if let Some(track) = project.active().tracks.iter().find(|track| {
+        track.visible
+            && track.extra.get("locked").and_then(serde_json::Value::as_bool) != Some(true)
+            && ["name", "label"].iter().any(|key| {
+                track.extra.get(*key).and_then(serde_json::Value::as_str) == Some(name)
+            })
+    }) {
+        return track.id.clone();
+    }
+    let id = mint.next("t");
+    let mut extra = serde_json::Map::new();
+    extra.insert("name".into(), serde_json::Value::String(name.into()));
+    extra.insert("kind".into(), serde_json::Value::String("text".into()));
+    extra.insert("captionLaneRole".into(), serde_json::Value::String(role.into()));
+    project.active_mut().tracks.push(crate::model::Track {
+        id: id.clone(),
+        visible: true,
+        muted: false,
+        extra,
+    });
+    id
+}
+
 pub(super) fn apply(
     project: &mut Project,
     mint: &mut IdMint,
@@ -1278,14 +1349,28 @@ pub(super) fn apply(
                 .and_then(|position| position.get("offsetY"))
                 .and_then(serde_json::Value::as_f64)
                 .filter(|y| y.is_finite() && (0.0..=0.45).contains(y));
+            let lane_role = caption_lane_role(&staged, source);
             staged.active_mut().clips.retain(|c| {
                 c.extra
                     .get("gpuCaptionSource")
                     .and_then(serde_json::Value::as_str)
                     != Some(artifact.source_clip_id.as_str())
             });
+            // Narration and supporting captions keep separate lanes, as in
+            // HyperFame, so one source's captions never land on, shift, or
+            // replace the other's.
+            let lane = lane_role.map(|role| caption_lane(&mut staged, mint, role));
             let mut created = None;
-            for command in commands {
+            for mut command in commands {
+                let intended_start = match &mut command {
+                    Command::AddTextClip { track_id, start, .. } => {
+                        if let Some(lane) = &lane {
+                            *track_id = Some(lane.clone());
+                        }
+                        Some(*start)
+                    }
+                    _ => None,
+                };
                 let outcome = super::apply(&mut staged, mint, command)?;
                 if let Some(id) = &outcome.created_id
                     && let Some(index) = staged.active().clips.iter().position(|c| &c.id == id)
@@ -1295,6 +1380,19 @@ pub(super) fn apply(
                         "gpuCaptionSource".into(),
                         serde_json::Value::String(artifact.source_clip_id.clone()),
                     );
+                    if let (Some(role), Some(lane), Some(start)) =
+                        (lane_role, lane.as_ref(), intended_start)
+                    {
+                        // Exact speech timing on the role's own lane; the
+                        // generic placement may have shifted the cue to the
+                        // nearest free gap.
+                        clip.track_id = lane.clone();
+                        clip.start = start;
+                        clip.extra.insert(
+                            "captionLaneRole".into(),
+                            serde_json::Value::String(role.into()),
+                        );
+                    }
                     if let (Some(saved), Some(generated)) =
                         (saved_style.as_ref(), clip.text.as_ref())
                     {
@@ -2484,6 +2582,45 @@ mod interaction_tests {
             assert_eq!(p.active().clips.len(), 2);
         }
         assert!(!p.extra.contains_key("gpuCaptionRequest"));
+    }
+    #[test]
+    fn narration_and_supporting_captions_keep_separate_lanes() {
+        let mut p = Project::new();
+        for (id, track, kind, name, media) in [
+            ("voice", "T3", ClipKind::Audio, "section_001.mp3", "m1"),
+            ("sup", "T1", ClipKind::Video, "S1C1.mp4", "m2"),
+        ] {
+            let mut clip = Clip::blank(id, track, kind, name, 2.0, 3.0);
+            clip.media_id = media.into();
+            p.media.push(MediaItem {
+                id: media.into(),
+                path: name.into(),
+                kind: if kind == ClipKind::Audio { MediaKind::Audio } else { MediaKind::Video },
+                duration: Some(3.0),
+                ..Default::default()
+            });
+            p.active_mut().clips.push(Arc::new(clip));
+        }
+        let mut mint = IdMint::default();
+        mint.adopt_project(&p);
+        let artifact = |source: &str| serde_json::json!({"version":1,"sourceClipId":source,"timelineStartMs":2000,"preset":"yellow-bar","cues":[{"text":"Hello","startMs":0,"endMs":1000,"words":[]}]});
+        for source in ["voice", "sup", "voice"] {
+            apply(&mut p, &mut mint, Command::ImportGpuCaptions { artifact: artifact(source) }).unwrap();
+        }
+        let captions: Vec<_> = p.active().clips.iter()
+            .filter(|c| c.extra.contains_key("gpuCaptionSource")).collect();
+        assert_eq!(captions.len(), 2, "re-importing narration keeps supporting captions");
+        let lane_of = |source: &str| captions.iter()
+            .find(|c| c.extra["gpuCaptionSource"] == source).unwrap();
+        let (narration, supporting) = (lane_of("voice"), lane_of("sup"));
+        assert_ne!(narration.track_id, supporting.track_id);
+        assert_eq!(narration.start, 2.0);
+        assert_eq!(supporting.start, 2.0);
+        let names: Vec<_> = p.active().tracks.iter()
+            .filter_map(|t| t.extra.get("name").and_then(serde_json::Value::as_str))
+            .collect();
+        assert!(names.contains(&"Studio Captions \u{2014} Narration"), "{names:?}");
+        assert!(names.contains(&"Studio Captions \u{2014} Supporting Clips"), "{names:?}");
     }
 }
 
