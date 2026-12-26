@@ -2,7 +2,7 @@
 
 Desktop rules kept: one JSON is either all Supporting (S#C# names) or all
 B-Roll (descriptive names); mixed/invalid is rejected with a reason.
-Defaults are permanent: 1080p, parallel 2, retries 0 (single try), B-Roll Smart,
+Defaults are permanent: 1080p, parallel 1, 5-10s gap between clips, retries 0 (single try), B-Roll Smart,
 Supporting Accurate. No cookies, no passwords, YouTube URLs only.
 """
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import re
 import shutil
 import sys
@@ -33,7 +34,8 @@ MAX_CLIP_SECONDS = 180.0
 USER_QUOTA_BYTES = 5 * 1024**3
 MIN_FREE_BYTES = int(os.getenv("CLIP_EXTRACTOR_MIN_FREE_MB", "512")) * 1024**2
 RETENTION_SECONDS = 7 * 24 * 3600
-PARALLEL = 2
+PARALLEL = 1  # ek clip aik waqt, user decision 2026-12-26
+CLIP_GAP_SECONDS = (5, 10)  # har clip ke darmiyan gap
 RETRIES = 0  # single try, user decision 2026-12-26
 
 _SUPPORTING = re.compile(r"S\d+C\d+\Z", re.IGNORECASE)
@@ -428,6 +430,10 @@ class Store:
             if clip is None:
                 break
             self._run_clip(owner, job_id, clip)
+            nxt = self.get_job(owner, job_id)
+            if nxt and not nxt["cancelled"] and not nxt["paused"] and any(
+                    c["state"] == "pending" for c in nxt["clips"]):
+                time.sleep(random.uniform(*CLIP_GAP_SECONDS))
         def finish(job):
             if job["cancelled"]:
                 job["state"] = "cancelled"
@@ -603,7 +609,7 @@ class Store:
             "failed": [{"name": c["name"], "error": c["error"]}
                        for c in job["clips"] if c["state"] == "failed"],
             "cached": [c["name"] for c in done if c.get("cached")],
-            "settings": {"height": 1080, "fps": 30, "parallel": PARALLEL,
+            "settings": {"height": 1080, "fps": 30, "parallel": PARALLEL, "clip_gap_seconds": list(CLIP_GAP_SECONDS),
                          "retries": RETRIES,
                          "mode": "Accurate" if job["kind"] == "supporting" else "Smart",
                          **(job.get("settings") or {})},
@@ -743,4 +749,4 @@ def worker_health() -> dict:
             "ffmpeg": bool(shutil.which("ffmpeg")
                            or Path("/usr/bin/ffmpeg").is_file()),
             "proxy": proxy_configured(),
-            "parallel": PARALLEL, "retries": RETRIES, "height": 1080}
+            "parallel": PARALLEL, "clip_gap_seconds": list(CLIP_GAP_SECONDS), "retries": RETRIES, "height": 1080}

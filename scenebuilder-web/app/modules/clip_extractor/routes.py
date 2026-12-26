@@ -207,6 +207,32 @@ async def download_zip(job_id: str, request: Request,
                                  "X-Content-Type-Options": "nosniff"})
 
 
+
+@router.get("/api/clip-extractor/jobs/{job_id}/failed-json")
+async def download_failed_json(job_id: str, request: Request,
+                               principal: Principal = Depends(clip_principal)):
+    """Sirf fail/pending clips ka JSON, PC HyperFame Import JSON ke liye."""
+    store = get_store(request.app)
+    job = await run_in_threadpool(
+        store.get_job, owner_key(principal.username), job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    grouped: dict[str, list[dict]] = {}
+    for clip in job.get("clips") or []:
+        if clip.get("state") not in ("failed", "pending"):
+            continue
+        grouped.setdefault(clip["url"], []).append(
+            {"name": clip["name"], "start": clip["start"], "end": clip["end"]})
+    payload = {"version": 1, "videos": [
+        {"url": url, "segments": segs} for url, segs in grouped.items()]}
+    name = re.sub(r"[^A-Za-z0-9 _-]+", "", job.get("label") or "").strip() or "clips"
+    return Response(json.dumps(payload, indent=2),
+                    media_type="application/json",
+                    headers={"Content-Disposition":
+                             f'attachment; filename="{name}-failed.json"',
+                             "Cache-Control": "private,no-store",
+                             "X-Content-Type-Options": "nosniff"})
+
 # -- YouTube Batch + Auto Select ---------------------------------------
 def _batch(data: dict):
     try:

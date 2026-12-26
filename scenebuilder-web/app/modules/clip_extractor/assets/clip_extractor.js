@@ -213,6 +213,7 @@
         <button class="ce-btn small" onclick="ceDeleteSelected('${job.id}')">Delete Selected</button>
         ${job.done || job.has_json ? `<a class="ce-btn small primary" href="/api/clip-extractor/jobs/${job.id}/zip">Download ZIP${job.done ? ` (${job.done})` : ''}</a>` : ''}
         ${job.has_json ? `<a class="ce-btn small" href="/api/clip-extractor/jobs/${job.id}/json">Selected JSON</a>` : ''}
+        ${(job.failed || job.total > job.done + job.failed) ? `<a class="ce-btn small" href="/api/clip-extractor/jobs/${job.id}/failed-json">Export Failed JSON</a>` : ''}
         ${job.has_contact ? `<a class="ce-btn small" href="/api/clip-extractor/jobs/${job.id}/contact-sheet">Contact sheet</a>` : ''}
         <button class="ce-btn small danger" onclick="if(confirm('Delete this job? Cached clips stay for re-import.'))ceAct('${job.id}','delete_job')">Delete Job</button>
       </div></article>`;

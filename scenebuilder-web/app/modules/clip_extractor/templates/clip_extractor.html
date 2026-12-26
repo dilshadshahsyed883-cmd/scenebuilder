@@ -21,10 +21,10 @@
   <div>
     <div class="eyebrow">SceneBuilder Web / Clip Extractor</div>
     <h1>Clip Extractor</h1>
-    <p class="lead">Supporting aur B-Roll clips VPS par 1080p30 cut hote hain, do aik saath, aur aik ZIP mein milte hain.</p>
+    <p class="lead">Supporting aur B-Roll clips VPS par 1080p30 cut hote hain, aik aik karke, har clip ke darmiyan 5-10 second gap, aur aik ZIP mein milte hain.</p>
   </div>
   <div class="ce-head-actions">
-    <span class="ce-pill ok" id="ce-health">{% if health.yt_dlp and health.ffmpeg %}Worker ready · 1080p · parallel 2{% else %}Worker missing {% if not health.yt_dlp %}yt-dlp {% endif %}{% if not health.ffmpeg %}ffmpeg{% endif %}{% endif %}</span>
+    <span class="ce-pill ok" id="ce-health">{% if health.yt_dlp and health.ffmpeg %}Worker ready · 1080p · parallel 1 · gap 5-10s{% else %}Worker missing {% if not health.yt_dlp %}yt-dlp {% endif %}{% if not health.ffmpeg %}ffmpeg{% endif %}{% endif %}</span>
     <span class="ce-pill {% if health.proxy %}ok{% else %}warn{% endif %}" id="ce-proxy-pill">Proxy {% if health.proxy %}on{% else %}not configured{% endif %}</span>
     <button class="ce-btn small" id="ce-proxy-open" type="button">Proxy Settings</button>
     <button class="ce-btn small" id="ce-token-open" type="button">Muse Access</button>
@@ -144,7 +144,7 @@
     <button class="ce-btn" id="ce-preview" type="button">Check JSON</button>
     <button class="ce-btn primary" id="ce-start" type="button">Add to Queue &amp; Start</button>
   </div>
-  <p class="ce-note" id="ce-message" role="status" aria-live="polite">Defaults permanent hain: 1080p30 CFR · parallel 2 · retry 0 (single try) · B-Roll Smart · Supporting Accurate · bane hue clips cache se skip.</p>
+  <p class="ce-note" id="ce-message" role="status" aria-live="polite">Defaults permanent hain: 1080p30 CFR · parallel 1 · gap 5-10s · retry 0 (single try) · B-Roll Smart · Supporting Accurate · bane hue clips cache se skip.</p>
 </section>
 
 <section class="ce-card" id="ce-transcript" data-ce-panel="transcript" role="tabpanel" aria-labelledby="ce-tab-transcript" hidden>
